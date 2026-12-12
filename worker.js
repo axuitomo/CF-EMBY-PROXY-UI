@@ -98,7 +98,7 @@ function on(o) {
     }
   };
 }
-function Il(o, e = 8192) {
+function Ml(o, e = 8192) {
   const t = Math.max(2, Math.floor(Number(e) || 8192)), r = Math.max(1, Math.min(32, Math.floor(t / 256))), a = Math.max(16, Math.min(512, Math.floor(t / Math.max(4, r * 2)))), n = 4, s = Math.max(8, Math.min(256, Math.floor(t / 32))), i = /* @__PURE__ */ new WeakSet();
   let c = 0, l = !1;
   const d = (f, m = 0) => {
@@ -141,7 +141,7 @@ function Il(o, e = 8192) {
   const u = JSON.stringify({ truncated: !0 });
   return u.length <= t ? u : "{}";
 }
-var Ka = "20.4";
+var Ka = "20.5";
 function ie(o = "") {
   const e = String(o || "");
   let t = 2166136261;
@@ -177,7 +177,7 @@ async function Hn(o = "") {
   const e = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(o || "")));
   return [...new Uint8Array(e)].map((t) => t.toString(16).padStart(2, "0")).join("");
 }
-function St(o) {
+function _t(o) {
   const e = Array.isArray(o) ? o : String(o || "").split(/[\\r\\n,，;；|]+/), t = /* @__PURE__ */ new Set(), r = [];
   for (const a of e) {
     const n = String(a || "").trim();
@@ -199,7 +199,7 @@ function go(o) {
 function oe(o) {
   return go(o)?.hostname || "";
 }
-function rr(o = []) {
+function ar(o = []) {
   const e = Array.isArray(o) ? o : [o], t = [], r = /* @__PURE__ */ new Set();
   for (const a of e) {
     const n = String(a || "").trim();
@@ -207,7 +207,7 @@ function rr(o = []) {
   }
   return t;
 }
-function $(o) {
+function B(o) {
   return !!o && typeof o == "object" && !Array.isArray(o);
 }
 function me(o, e, t, r) {
@@ -220,7 +220,7 @@ function me(o, e, t, r) {
   } else return e;
   return Number.isFinite(a) ? Math.min(r, Math.max(t, Math.floor(a))) : e;
 }
-function Ml(o, e, t, r) {
+function Pl(o, e, t, r) {
   const a = Number(o);
   return Number.isFinite(a) ? Math.min(r, Math.max(t, a)) : e;
 }
@@ -230,7 +230,7 @@ function ma(o, e) {
 function xa(o) {
   return String(o || "").replace(/[\\%_]/g, "\\$&");
 }
-function Pl(o) {
+function xl(o) {
   const e = String(o || "").trim();
   return e ? /^(?:\d{1,3}\.){3}\d{1,3}$/.test(e) ? !0 : /^[0-9a-f:]+$/i.test(e) && e.includes(":") : !1;
 }
@@ -238,7 +238,7 @@ function ns(o) {
   const e = String(o || "").trim();
   return e ? /^[a-z]{3,4}$/i.test(e) : !1;
 }
-function xl() {
+function Ol() {
   return {
     phase: 0,
     lastRunAt: 0,
@@ -255,7 +255,7 @@ function xl() {
     }
   };
 }
-function Ol() {
+function vl() {
   const o = on(() => ({ namespaces: /* @__PURE__ */ new Map() }));
   let e = "default";
   const t = (r, a = "default") => {
@@ -279,7 +279,7 @@ function Ol() {
     }
   };
 }
-function vl() {
+function Fl() {
   const o = on(() => ({
     KvDataMutationChain: Promise.resolve(),
     KvTidyMutationChain: Promise.resolve()
@@ -296,20 +296,20 @@ function vl() {
     }
   };
 }
-function mr(o = globalThis) {
+function pr(o = globalThis) {
   try {
     return o?.caches?.default ?? null;
   } catch {
     return null;
   }
 }
-function Bn(o = globalThis) {
+function $n(o = globalThis) {
   return o.crypto.subtle;
 }
 function os(o) {
   return String(o || "").trim();
 }
-function Fl(o = [], e = {}) {
+function Ul(o = [], e = {}) {
   const t = /* @__PURE__ */ Object.create(null), r = /* @__PURE__ */ new Map();
   for (const s of o) {
     const i = os(s?.name) || "anonymous", c = s?.handlers && typeof s.handlers == "object" ? s.handlers : s;
@@ -332,7 +332,7 @@ function Fl(o = [], e = {}) {
     }
   });
 }
-function Ul(o) {
+function kl(o) {
   function e(r, a = null) {
     if (typeof r != "function") {
       const i = r;
@@ -354,7 +354,7 @@ function Ul(o) {
     runTidyMutation: t
   });
 }
-function kl() {
+function Hl() {
   return on(() => ({
     LogQueue: [],
     LogDedupe: /* @__PURE__ */ new Map(),
@@ -365,24 +365,24 @@ function kl() {
     runtimeConfig: null
   }));
 }
-function pr(o = "") {
+function gr(o = "") {
   return String(o || "").trim().toLowerCase().split(";", 1)[0].trim();
 }
 function sn(o = "") {
-  const e = pr(o);
+  const e = gr(o);
   return e === "application/json" || e === "text/json" || /^application\/[a-z0-9!#$&^_.+-]+\+json$/i.test(e);
 }
 function fi(o = "") {
-  const e = pr(o);
+  const e = gr(o);
   return e === "text/html" || e === "application/xhtml+xml";
 }
-function Hl(o = "", e = "text/html") {
-  const t = pr(e);
+function $l(o = "", e = "text/html") {
+  const t = gr(e);
   if (!fi(t)) return !1;
   const [r, a] = t.split("/", 2);
   let n = -1, s = 0;
   for (const i of String(o || "").split(",")) {
-    const [c, ...l] = i.split(";"), [d, u] = pr(c).split("/", 2);
+    const [c, ...l] = i.split(";"), [d, u] = gr(c).split("/", 2);
     let f = -1;
     if (d === r && u === a ? f = 2 : d === r && u === "*" ? f = 1 : d === "*" && u === "*" && (f = 0), f < n || f < 0) continue;
     let m = 1;
@@ -412,7 +412,7 @@ var Bl = Object.freeze({
   503: "Service Unavailable",
   504: "Gateway Timeout"
 });
-function $n(o, e, t = {}) {
+function Bn(o, e, t = {}) {
   const r = e?.response, a = Math.max(400, Number(t.status) || 502), n = String(t.statusText || Bl[a] || "Error").trim(), s = new Headers(r?.headers || {});
   [
     "Accept-Ranges",
@@ -451,12 +451,12 @@ function $n(o, e, t = {}) {
     })
   };
 }
-function $l(o, e, t = {}) {
+function Kl(o, e, t = {}) {
   const r = e?.response;
   if (!r || o?.requestTraits?.isApiRequest !== !0 || r.status === 101 || r.status === 204 || r.status === 205 || r.status === 304) return e;
   const a = typeof t.sanitizePath == "function" ? t.sanitizePath : (l) => String(l || "/"), n = r.headers.get("Content-Type");
-  if ((o?.requestMethod === "GET" || o?.requestMethod === "HEAD") && a(o?.proxyPath || "/") === "/" && Hl(o?.request?.headers?.get("Accept"), n) || !fi(n)) return e;
-  const s = typeof t.buildErrorState == "function" ? t.buildErrorState : $n, i = Number(r.status) || 0, c = i >= 400;
+  if ((o?.requestMethod === "GET" || o?.requestMethod === "HEAD") && a(o?.proxyPath || "/") === "/" && $l(o?.request?.headers?.get("Accept"), n) || !fi(n)) return e;
+  const s = typeof t.buildErrorState == "function" ? t.buildErrorState : Bn, i = Number(r.status) || 0, c = i >= 400;
   return s(o, e, {
     status: c ? i : void 0,
     statusText: c && String(r.statusText || "").trim() || void 0,
@@ -465,11 +465,11 @@ function $l(o, e, t = {}) {
     guardValue: "html-document",
     details: {
       upstreamStatus: r.status,
-      contentType: pr(n) || "missing"
+      contentType: gr(n) || "missing"
     }
   });
 }
-var Kl = "playback-info", mi = /* @__PURE__ */ new WeakSet();
+var zl = "playback-info", mi = /* @__PURE__ */ new WeakSet();
 function ho(o) {
   if (!o || typeof o != "object" || Array.isArray(o)) return !1;
   const e = Object.getPrototypeOf(o);
@@ -487,7 +487,7 @@ function yo(o = "") {
 function So({ response: o, bodyText: e, bodyBytes: t, payload: r }) {
   if (!o || !ho(r)) return null;
   const a = Object.freeze({
-    contract: Kl,
+    contract: zl,
     response: o,
     bodyText: String(e || ""),
     bodyBytes: Math.max(0, Number(t) || 0),
@@ -495,7 +495,7 @@ function So({ response: o, bodyText: e, bodyBytes: t, payload: r }) {
   });
   return mi.add(a), a;
 }
-function nr(o) {
+function or(o) {
   return mi.has(o) && o?.contract === "playback-info" && !!o.response && typeof o.bodyText == "string" && Number.isFinite(o.bodyBytes) && o.bodyBytes >= 0 && ho(o.payload);
 }
 function Tn(o, e) {
@@ -505,16 +505,16 @@ function Tn(o, e) {
     details: Object.freeze({
       reason: e,
       upstreamStatus: Number(o?.status) || 0,
-      contentType: pr(o?.headers?.get?.("Content-Type")) || "missing"
+      contentType: gr(o?.headers?.get?.("Content-Type")) || "missing"
     })
   });
 }
-var zl = 262144;
-async function Wl(o, e = {}) {
+var Wl = 262144;
+async function Gl(o, e = {}) {
   const t = String(e.requestMethod || "GET").toUpperCase();
   if (!o || !(o.status >= 200 && o.status < 300) || t === "HEAD" || o.status === 204 || o.status === 205 || !o.body) return Object.freeze({ kind: "skip" });
   if (!sn(o.headers.get("Content-Type"))) return Tn(o, "unsupported_content_type");
-  const r = Number(e.maxBytes), a = Number.isFinite(r) && r > 0 ? Math.floor(r) : zl, n = await we(o.clone(), a);
+  const r = Number(e.maxBytes), a = Number.isFinite(r) && r > 0 ? Math.floor(r) : Wl, n = await we(o.clone(), a);
   if (n.exceeded) return Tn(o, Number(n.bytes) > a ? "body_too_large" : "body_read_failed");
   const s = yo(n.text);
   return s ? Object.freeze({
@@ -637,8 +637,8 @@ function gi(o, e = {}) {
     rewriteState: "not_needed"
   };
 }
-function Gl(o, e = {}) {
-  if (!nr(o)) return {
+function Vl(o, e = {}) {
+  if (!or(o)) return {
     kind: "invalid",
     reason: "invalid_representation"
   };
@@ -670,11 +670,11 @@ function Gl(o, e = {}) {
     rewriteState: "applied"
   };
 }
-var Vl = new TextEncoder();
+var jl = new TextEncoder();
 function Kn(o) {
-  return Vl.encode(String(o || "")).byteLength;
+  return jl.encode(String(o || "")).byteLength;
 }
-function jl(o, e) {
+function ql(o, e) {
   const t = Number(o?.status);
   if (!(t >= 200 && t < 300) || t === 204 || t === 205) return null;
   let r;
@@ -694,7 +694,7 @@ function jl(o, e) {
     payload: i
   } : null;
 }
-var ql = class {
+var Xl = class {
   constructor(o = {}) {
     if (!(o.entries instanceof Map)) throw new TypeError("PlaybackInfoCacheStore requires a Map");
     this.entries = o.entries, this.now = typeof o.now == "function" ? o.now : Date.now, this.maxEntries = Math.max(1, Number(o.maxEntries) || 1), this.maxEntryBytes = Math.max(1, Number(o.maxEntryBytes) || 1), this.maxTotalBytes = Math.max(1, Number(o.maxTotalBytes) || 1);
@@ -722,7 +722,7 @@ var ql = class {
     }
   }
   set(o, e, t = {}) {
-    if (!o || !nr(e)) return !1;
+    if (!o || !or(e)) return !1;
     const r = e.response;
     if (!(r.status >= 200 && r.status < 300) || r.status === 204 || r.status === 205 || !sn(r.headers.get("Content-Type"))) return !1;
     const a = Number(e.bodyBytes), n = Math.max(Number.isFinite(a) && a > 0 ? a : 0, Kn(e.bodyText)), s = e.payload;
@@ -775,7 +775,7 @@ var ql = class {
     }) : (this.entries.delete(o), null);
   }
 };
-function Xl() {
+function Yl() {
   return {
     NodeCache: /* @__PURE__ */ new Map(),
     PlaybackRouteHotCache: /* @__PURE__ */ new Map(),
@@ -793,10 +793,10 @@ function Xl() {
       node: null,
       playbackRoute: null
     },
-    CleanupState: xl()
+    CleanupState: Ol()
   };
 }
-var _t = on(Xl), be = (o = null) => _t.get(o), or = kl(), Wa = Ol(), zn = vl(), { runDataMutation: ar, runTidyMutation: Yl } = Ul(zn), te = {
+var bt = on(Yl), be = (o = null) => bt.get(o), sr = Hl(), Wa = vl(), zn = Fl(), { runDataMutation: nr, runTidyMutation: Jl } = kl(zn), te = {
   ProxyFailoverStateCache: /* @__PURE__ */ new Map(),
   CryptoKeyCache: /* @__PURE__ */ new Map(),
   PlaybackInfoResponseCache: /* @__PURE__ */ new Map(),
@@ -825,9 +825,9 @@ for (const o of [
 ]) Object.defineProperty(te, o, {
   enumerable: !0,
   configurable: !1,
-  get: () => _t.current()[o],
+  get: () => bt.current()[o],
   set: (e) => {
-    _t.current()[o] = e;
+    bt.current()[o] = e;
   }
 });
 for (const o of ["ConfigCache", "RuntimeConfigCacheGeneration"]) Object.defineProperty(te, o, {
@@ -854,9 +854,9 @@ var qe = {
 for (const o of ["CleanupState"]) Object.defineProperty(qe, o, {
   enumerable: !0,
   configurable: !1,
-  get: () => _t.current()[o],
+  get: () => bt.current()[o],
   set: (e) => {
-    _t.current()[o] = e;
+    bt.current()[o] = e;
   }
 });
 for (const o of ["KvDataMutationChain", "KvTidyMutationChain"]) Object.defineProperty(qe, o, {
@@ -881,7 +881,7 @@ var ae = {
   CfDashboardCacheDbReady: /* @__PURE__ */ new WeakMap(),
   CfRuntimeCacheDbReady: /* @__PURE__ */ new WeakMap()
 };
-function Jl(o) {
+function Ql(o) {
   const e = {}, t = {};
   for (const r of o) for (const a of Object.keys(r)) t[a] = {
     enumerable: !0,
@@ -893,7 +893,7 @@ function Jl(o) {
   };
   return Object.defineProperties(e, t);
 }
-var Ql = Jl([
+var Zl = Ql([
   te,
   qe,
   ae
@@ -913,7 +913,7 @@ function cn(o) {
   const e = String(o?.code || "").trim(), t = Number(o?.status);
   return !!e || Number.isFinite(t) && t >= 400 && t <= 599;
 }
-function Zl(o, e = {}) {
+function eu(o, e = {}) {
   const t = Ie(e?.status, 500), r = String(e?.code || "INTERNAL_ERROR").trim().toUpperCase() || "INTERNAL_ERROR", a = String(e?.message || "Server Error").trim() || "Server Error", n = cn(o);
   return {
     status: n ? Ie(o?.status, t) : t,
@@ -923,7 +923,7 @@ function Zl(o, e = {}) {
   };
 }
 function hi(o = "get", e = {}, t = "unknown_error") {
-  const r = $(e) ? e : {}, a = {
+  const r = B(e) ? e : {}, a = {
     dependency: "KV",
     operation: String(o || "").trim().toLowerCase() === "list" ? "list" : "get",
     reason: String(t || "unknown_error").trim() || "unknown_error"
@@ -933,22 +933,22 @@ function hi(o = "get", e = {}, t = "unknown_error") {
 function Ro(o) {
   return cn(o) && String(o?.code || "").trim().toUpperCase() === "KV_READ_FAILED" && String(o?.details?.dependency || "").trim().toUpperCase() === "KV";
 }
-function eu(o, e = "INTERNAL_ERROR", t = "Server Error", r = "admin.read.kv_read_failed") {
+function tu(o, e = "INTERNAL_ERROR", t = "Server Error", r = "admin.read.kv_read_failed") {
   if (!Ro(o)) return o;
-  const a = xe(e, t, 503, { ...$(o?.details) ? o.details : {} });
+  const a = xe(e, t, 503, { ...B(o?.details) ? o.details : {} });
   return Ne(r, a, a.details), a;
 }
-function gt(o, e, t, r = "admin.read") {
+function ht(o, e, t, r = "admin.read") {
   if (!Ro(o)) return o;
   const a = String(o?.details?.operation || "").trim().toLowerCase() === "list" ? "list" : "get";
-  return eu(o, e, t, `${String(r || "admin.read").trim() || "admin.read"}.kv_${a}_failed`);
+  return tu(o, e, t, `${String(r || "admin.read").trim() || "admin.read"}.kv_${a}_failed`);
 }
 function Ne(o, e, t = null, r = "warn") {
-  const a = r === "error" ? "error" : "warn", n = String(o || "runtime_failure").trim() || "runtime_failure", s = $(t) ? { ...t } : {}, i = String(e?.code || "").trim(), c = Number(e?.status);
+  const a = r === "error" ? "error" : "warn", n = String(o || "runtime_failure").trim() || "runtime_failure", s = B(t) ? { ...t } : {}, i = String(e?.code || "").trim(), c = Number(e?.status);
   i && (s.errorCode = i), Number.isFinite(c) && (s.errorStatus = Math.floor(c)), Object.keys(s).length > 0 ? console[a](`[${n}] ${le(e)}`, s) : console[a](`[${n}] ${le(e)}`);
 }
 function Lt(o, e = null, t = "info") {
-  const r = String(o || "admin.event").trim() || "admin.event", a = $(e) ? { ...e } : {}, n = [
+  const r = String(o || "admin.event").trim() || "admin.event", a = B(e) ? { ...e } : {}, n = [
     "info",
     "warn",
     "error"
@@ -980,7 +980,7 @@ var yi = 4194304, ln = 65536, Si = Object.freeze({
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS, HEAD",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Emby-Authorization, X-Emby-Token, X-Emby-Client, X-Emby-Device-Id, X-Emby-Device-Name, X-Emby-Client-Version, X-MediaBrowser-Authorization, X-MediaBrowser-Token"
 });
-function Br(o, e) {
+function $r(o, e) {
   const t = o.get("Vary");
   if (!t) {
     o.set("Vary", e);
@@ -993,10 +993,10 @@ function Me(o) {
   return Object.entries(Si).forEach(([e, t]) => o.set(e, t)), o;
 }
 function Z(o) {
-  return Array.isArray(o) || $(o) ? JSON.stringify(o) : o === void 0 ? "" : JSON.stringify(o);
+  return Array.isArray(o) || B(o) ? JSON.stringify(o) : o === void 0 ? "" : JSON.stringify(o);
 }
-var B = () => Date.now(), _i = (o) => new Promise((e) => setTimeout(e, Math.max(0, Number(o) || 0)));
-function tu(o) {
+var $ = () => Date.now(), _i = (o) => new Promise((e) => setTimeout(e, Math.max(0, Number(o) || 0)));
+function ru(o) {
   let e = !1, t = () => {
   };
   const r = setTimeout(() => {
@@ -1011,7 +1011,7 @@ function tu(o) {
     }
   };
 }
-var ru = Object.freeze({
+var au = Object.freeze({
   JwtExpiry: 2592e3,
   LoginLockDuration: 900,
   MaxLoginAttempts: 5
@@ -1041,7 +1041,7 @@ var ru = Object.freeze({
   CleanupBudgetMs: 1,
   CleanupChunkSize: 64,
   CleanupMinIntervalMs: 1e3
-}), au = Object.freeze({
+}), nu = Object.freeze({
   EnableHostPrefixProxy: !1,
   MultiLinkCopyPanelEnabled: !1,
   DashboardShowD1WriteHotspot: !1,
@@ -1049,7 +1049,7 @@ var ru = Object.freeze({
   UiRadiusPx: 10,
   AdminUiSkin: "classic",
   NodePanelPingAutoSort: !1
-}), nu = Object.freeze({
+}), ou = Object.freeze({
   LogRetentionDays: 7,
   LogRetentionDaysMax: 365,
   LogFlushDelayMinutes: 20,
@@ -1076,7 +1076,7 @@ var ru = Object.freeze({
   LogQueueOverflowDropCount: 256,
   LogDedupeMax: 2048,
   LogDedupeTrimTarget: 1024
-}), ou = Object.freeze({
+}), su = Object.freeze({
   ScheduledLeaseMinMs: 3e4,
   ScheduledLeaseMs: 3e5,
   ScheduleUtcOffsetMinutes: 480,
@@ -1107,7 +1107,7 @@ var ru = Object.freeze({
   DefaultPlaybackInfoMode: "passthrough",
   DefaultRealClientIpMode: "forward",
   DefaultMediaAuthMode: "auto"
-}), su = Object.freeze({
+}), iu = Object.freeze({
   DnsHistoryLimit: 5,
   DnsIpProbeCacheTtlSec: 600,
   DnsIpProbeTimeoutMs: 2500,
@@ -1116,23 +1116,23 @@ var ru = Object.freeze({
   DnsIpSourceConcurrency: 4,
   DnsIpSourceFetchMaxBytes: 2097152,
   DnsIpSourceIpLimit: 5
-}), iu = Object.freeze({
+}), cu = Object.freeze({
   CfQuotaPlanCacheMinutes: 60,
   CfQuotaPlanOverride: ""
-}), cu = Object.freeze({
+}), lu = Object.freeze({
   AssetHash: `v${Ka}`,
   Version: Ka
-}), lu = Object.freeze({
-  ...ru,
-  ...xt,
+}), uu = Object.freeze({
   ...au,
+  ...xt,
   ...nu,
   ...ou,
-  ...Ve,
   ...su,
+  ...Ve,
   ...iu,
-  ...cu
-}), H = Object.freeze({ Defaults: lu });
+  ...cu,
+  ...lu
+}), H = Object.freeze({ Defaults: uu });
 function ke(o) {
   return me(o, H.Defaults.ScheduleUtcOffsetMinutes, -720, 840);
 }
@@ -1156,7 +1156,7 @@ function Ir(o = "") {
   const [t, r] = e.split(":");
   return (Number(t) || 0) * 60 + (Number(r) || 0);
 }
-function uu(o = "") {
+function du(o = "") {
   const e = String(o || "").trim().match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})$/);
   return e ? {
     dateKey: e[1],
@@ -1166,7 +1166,7 @@ function uu(o = "") {
     clockTime: ""
   };
 }
-function du(o, e = H.Defaults.ScheduleUtcOffsetMinutes) {
+function fu(o, e = H.Defaults.ScheduleUtcOffsetMinutes) {
   const t = ke(e), r = o.getUTCFullYear(), a = String(o.getUTCMonth() + 1).padStart(2, "0"), n = String(o.getUTCDate()).padStart(2, "0"), s = String(o.getUTCHours()).padStart(2, "0"), i = String(o.getUTCMinutes()).padStart(2, "0"), c = String(o.getUTCSeconds()).padStart(2, "0"), l = String(o.getUTCMilliseconds()).padStart(3, "0"), d = t >= 0 ? "+" : "-", u = Math.abs(t);
   return `${r}-${a}-${n}T${s}:${i}:${c}.${l}${d}${String(Math.floor(u / 60)).padStart(2, "0")}:${String(u % 60).padStart(2, "0")}`;
 }
@@ -1184,7 +1184,7 @@ function wa(o = /* @__PURE__ */ new Date(), e = H.Defaults.ScheduleUtcOffsetMinu
     second: Number(f),
     millisecond: Number(m),
     minuteOfDay: p * 60 + g,
-    localIso: du(s, t)
+    localIso: fu(s, t)
   };
 }
 function ss(o = /* @__PURE__ */ new Date(), e = H.Defaults.ScheduleUtcOffsetMinutes) {
@@ -1205,7 +1205,7 @@ function lt(o = /* @__PURE__ */ new Date(), e = H.Defaults.ScheduleUtcOffsetMinu
     endTs: i
   };
 }
-function fu(o = /* @__PURE__ */ new Date(), e = H.Defaults.ScheduleUtcOffsetMinutes) {
+function mu(o = /* @__PURE__ */ new Date(), e = H.Defaults.ScheduleUtcOffsetMinutes) {
   const t = ct(o, e);
   return {
     ...t,
@@ -1216,11 +1216,11 @@ function To(o = H.Defaults.ScheduleUtcOffsetMinutes) {
   const e = ke(o), t = e >= 0 ? "+" : "-", r = Math.abs(e);
   return `UTC${t}${String(Math.floor(r / 60)).padStart(2, "0")}:${String(r % 60).padStart(2, "0")}`;
 }
-function mu(o = {}, e = "") {
+function pu(o = {}, e = "") {
   const t = o?.fixedQueue && typeof o.fixedQueue == "object" ? o.fixedQueue : {};
   let r = String(t.localDateKey || "").trim(), a = Dt(t.executedSlots || [], []);
   if (!r) {
-    const n = uu(o?.lastPlannedSlot || "");
+    const n = du(o?.lastPlannedSlot || "");
     n.dateKey && n.dateKey === e && (r = n.dateKey, a = Dt([...a, n.clockTime], []));
   }
   return !e || r !== e ? {
@@ -1231,8 +1231,8 @@ function mu(o = {}, e = "") {
     executedSlots: a
   };
 }
-function pu(o = {}, e = [], t = H.Defaults.ScheduleUtcOffsetMinutes, r = /* @__PURE__ */ new Date()) {
-  const a = wa(r, t), n = Dt(e, []), s = mu(o, a.dateKey);
+function gu(o = {}, e = [], t = H.Defaults.ScheduleUtcOffsetMinutes, r = /* @__PURE__ */ new Date()) {
+  const a = wa(r, t), n = Dt(e, []), s = pu(o, a.dateKey);
   if (!n.length) return {
     due: !1,
     context: a,
@@ -1270,11 +1270,11 @@ function Pr(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "inherit" ? "inherit" : e === "rewrite" ? "rewrite" : e === "passthrough" ? "passthrough" : "inherit";
 }
-function sr(o = "") {
+function ir(o = "") {
   return String(o || "").trim().toLowerCase() === "host_prefix" ? "host_prefix" : "kv_route";
 }
 function Ze(o = "") {
-  return sr(o) === "host_prefix";
+  return ir(o) === "host_prefix";
 }
 function bi(o = "") {
   const e = String(o || "").trim().toLowerCase();
@@ -1287,7 +1287,7 @@ function Ao(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "strip" ? "strip" : e === "disable" || e === "none" ? "disable" : "forward";
 }
-function $r(o) {
+function Br(o) {
   return me(o, H.Defaults.DnsIpSourceIpLimit, 1, 1e3);
 }
 function un(o = "") {
@@ -1564,7 +1564,7 @@ function La(o = "") {
     return Number.isInteger(a) && a >= 0 && a <= 255;
   });
 }
-function gu(o = "") {
+function hu(o = "") {
   if (!La(o)) return !1;
   const [e = 0, t = 0] = String(o || "").trim().split(".").map((r) => Number(r));
   return e === 10 || e === 127 || e === 169 && t === 254 || e === 172 && t >= 16 && t <= 31 ? !0 : e === 192 && t === 168;
@@ -1601,7 +1601,7 @@ function Co(o = "", e = {}) {
   for (; (c = Wn.exec(t)) !== null && !i(c[0]); ) ;
   return a;
 }
-function hu(o = null) {
+function yu(o = null) {
   const e = Array.isArray(o?.Answer) ? o.Answer : [], t = /* @__PURE__ */ new Set(), r = [];
   for (const a of e) {
     const n = String(a?.data || "").trim(), s = Qe(n);
@@ -1617,7 +1617,7 @@ function hu(o = null) {
 function An(o = "") {
   return String(o || "").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;/gi, "'");
 }
-function yu(o = "") {
+function Su(o = "") {
   const e = /* @__PURE__ */ new Map(), t = String(o || ""), r = t.match(/\[[0-9a-f:]{2,}\]/gi) || [];
   for (const n of r) {
     const s = String(n || "").replace(/^\[|\]$/g, "").trim();
@@ -1630,18 +1630,18 @@ function yu(o = "") {
   }
   return [...e.values()];
 }
-function Su(o = "") {
+function _u(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "联通" ? "联通" : e === "电信" ? "电信" : e === "移动" ? "移动" : e === "多线" ? "多线" : e === "ipv6" ? "ipv6" : "";
 }
 function cs(o = "", e = "") {
-  const t = Su(e);
+  const t = _u(e);
   return t ? String(o || "").trim().toLowerCase() === t.toLowerCase() : !0;
 }
-function _u(o = "", e = "") {
+function bu(o = "", e = "") {
   const t = /* @__PURE__ */ new Map(), r = (s, i = "") => {
     const c = String(s || "").trim(), l = Qe(c);
-    if (!l || gu(c)) return;
+    if (!l || hu(c)) return;
     const d = c.toLowerCase(), u = Wr(i), f = t.get(d);
     if (!f) {
       t.set(d, {
@@ -1661,7 +1661,7 @@ function _u(o = "", e = "") {
     if (i.length < 3) continue;
     const c = An(String(i[1] || "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
     if (!cs(c, e)) continue;
-    const l = yu(An(String(i[2] || "").replace(/<[^>]+>/g, " "))).find((d) => Qe(d)) || "";
+    const l = Su(An(String(i[2] || "").replace(/<[^>]+>/g, " "))).find((d) => Qe(d)) || "";
     l && r(l, c);
   }
   if (!t.size) {
@@ -1673,10 +1673,10 @@ function _u(o = "", e = "") {
   }
   return [...t.values()];
 }
-function bu(o = "", e = {}) {
+function Eu(o = "", e = {}) {
   return Co(o, e);
 }
-function Eu(o = "") {
+function Ru(o = "") {
   const e = String(o || "").trim().toUpperCase(), t = Ei[e];
   return e ? t ? {
     coloCode: e,
@@ -1695,7 +1695,7 @@ function Eu(o = "") {
     countryName: "未知"
   };
 }
-function Ru(o = "") {
+function Tu(o = "") {
   const e = String(o || "").trim().toUpperCase();
   if (!e || e === "UNKNOWN") return "未知";
   if (is[e]) return is[e];
@@ -1714,7 +1714,7 @@ function Ti(o = "") {
   const t = e.match(/-([A-Za-z]{3,4})$/);
   return t ? String(t[1] || "").trim().toUpperCase() : "";
 }
-function Tu(o = "") {
+function Au(o = "") {
   return `dns-ip-source-${ie(o || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)}`;
 }
 function Rt(o = "") {
@@ -1767,7 +1767,7 @@ var Ai = Object.freeze([Object.freeze({
     sourceType: "url",
     url: "https://raw.githubusercontent.com/hubbylei/bestcf/main/bestcf.txt"
   })
-]), Au = Object.freeze([
+]), Cu = Object.freeze([
   Object.freeze({
     label: "CM优选域名集合",
     url: "https://cf.090227.xyz/"
@@ -1780,14 +1780,14 @@ var Ai = Object.freeze([Object.freeze({
     label: "VPS789 域名优选",
     url: "https://vps789.com/cfip/?remarks=domain"
   })
-]), Cu = Object.freeze([Object.freeze({
+]), wu = Object.freeze([Object.freeze({
   label: "VPS789 优选IP",
   url: "https://vps789.com/cfip/"
 }), Object.freeze({
   label: "Wetest IPv4 优选",
   url: "https://www.wetest.vip/page/cloudflare/address_v4.html"
 })]);
-function wu(o = "") {
+function Lu(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "builtin" ? "builtin" : e === "preset" ? "preset" : "custom";
 }
@@ -1795,15 +1795,15 @@ function wi(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "preferred" ? "preferred" : e === "all" ? "all" : "";
 }
-function Lu(o = "") {
+function Nu(o = "") {
   return String(o || "").trim().toLowerCase().replace(/[^a-z0-9_:-]+/g, "_");
 }
-function Nu(o = "") {
+function Du(o = "") {
   const e = wi(o);
   return Ai.find((t) => t.id === e) || null;
 }
-function Du(o = "") {
-  const e = Lu(o);
+function Iu(o = "") {
+  const e = Nu(o);
   return e && Ci.find((t) => t.id === e) || null;
 }
 function Rr() {
@@ -1820,8 +1820,8 @@ function Rr() {
       sourceType: o.sourceType,
       value: "domain" in o ? o.domain : o.url
     })),
-    preferredDomainLinks: Au.map((o) => ({ ...o })),
-    preferredIpLinks: Cu.map((o) => ({ ...o }))
+    preferredDomainLinks: Cu.map((o) => ({ ...o })),
+    preferredIpLinks: wu.map((o) => ({ ...o }))
   };
 }
 function Wr(o = "") {
@@ -1829,7 +1829,7 @@ function Wr(o = "") {
   return e.includes("联通") ? "联通" : e.includes("电信") ? "电信" : e.includes("移动") ? "移动" : e.includes("多线") ? "多线" : e.includes("ipv6") ? "ipv6" : "";
 }
 function Li(o = {}) {
-  const e = wu(o?.sourceKind || o?.source_kind || ""), t = e === "builtin" ? Nu(o?.builtinId || o?.builtin_id || o?.presetId || o?.preset_id || o?.name) : null, r = e === "preset" ? Du(o?.presetId || o?.preset_id || o?.builtinId || o?.builtin_id || o?.name) : null, a = t || r || null, n = Rt(a?.sourceType || o?.sourceType || o?.source_type || ""), s = a && "url" in a ? a.url : "", i = a && "domain" in a ? a.domain : "", c = String(s || o?.url || "").trim(), l = oe(i || o?.domain || ""), d = String(o?.name || a?.label || "").trim();
+  const e = Lu(o?.sourceKind || o?.source_kind || ""), t = e === "builtin" ? Du(o?.builtinId || o?.builtin_id || o?.presetId || o?.preset_id || o?.name) : null, r = e === "preset" ? Iu(o?.presetId || o?.preset_id || o?.builtinId || o?.builtin_id || o?.name) : null, a = t || r || null, n = Rt(a?.sourceType || o?.sourceType || o?.source_type || ""), s = a && "url" in a ? a.url : "", i = a && "domain" in a ? a.domain : "", c = String(s || o?.url || "").trim(), l = oe(i || o?.domain || ""), d = String(o?.name || a?.label || "").trim();
   return {
     sourceKind: e,
     builtinId: t?.id || "",
@@ -1845,10 +1845,10 @@ function Ni(o = {}) {
   const e = Li(o);
   return Rt(e.sourceType) === "domain" ? oe(e.domain || "") : String(e.url || "").trim();
 }
-function ir(o = {}) {
+function cr(o = {}) {
   return !!Ni(o);
 }
-function gr(o = {}, e = {}) {
+function hr(o = {}, e = {}) {
   const t = String(o?.ip || o?.content || "").trim(), r = Qe(t);
   if (!t || !r) return null;
   const a = String(e.updatedAt || /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString()), n = String(o?.sourceKind || o?.source_kind || e.sourceKind || "manual").trim().toLowerCase() || "manual", s = String(o?.sourceLabel || o?.source_label || e.sourceLabel || "").trim(), i = Wr(o?.lineLabel || o?.line_label || e.lineLabel || ""), c = String(o?.remark || "").trim();
@@ -1867,7 +1867,7 @@ function gr(o = {}, e = {}) {
 function It(o = {}, e = 0) {
   const t = /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(), r = Li(o), a = r.sourceKind, n = Rt(r.sourceType), s = String(r.builtinId || o?.builtinId || o?.builtin_id || "").trim(), i = String(r.presetId || o?.presetId || o?.preset_id || "").trim(), c = String(r.resolvedLabel || "").trim(), l = String(r.url || "").trim(), d = oe(r.domain || ""), u = n === "domain" ? d : l, f = String(o?.name || c || "").trim(), m = o?.enabled, p = m == null ? !0 : !(m === !1 || m === 0 || String(m).trim() === "0");
   return {
-    id: String(o?.id || Tu(`${a}|${s}|${i}|${n}|${u}|${e}`)),
+    id: String(o?.id || Au(`${a}|${s}|${i}|${n}|${u}|${e}`)),
     name: f || c || `抓取源 ${Number(e) + 1}`,
     url: l,
     domain: d,
@@ -1877,7 +1877,7 @@ function It(o = {}, e = 0) {
     builtinId: s,
     enabled: p,
     sortOrder: Math.max(0, Number.parseInt(String(o?.sortOrder ?? o?.sort_order ?? e), 10) || 0),
-    ipLimit: $r(o?.ipLimit ?? o?.ip_limit),
+    ipLimit: Br(o?.ipLimit ?? o?.ip_limit),
     lastFetchAt: String(o?.lastFetchAt || o?.last_fetch_at || ""),
     lastFetchStatus: String(o?.lastFetchStatus || o?.last_fetch_status || ""),
     lastFetchCount: Math.max(0, Number(o?.lastFetchCount ?? o?.last_fetch_count) || 0),
@@ -1885,10 +1885,10 @@ function It(o = {}, e = 0) {
     updatedAt: String(o?.updatedAt || o?.updated_at || t)
   };
 }
-function hr(o = []) {
+function yr(o = []) {
   const e = [], t = /* @__PURE__ */ new Map();
   for (const r of Array.isArray(o) ? o : []) {
-    const a = gr(r);
+    const a = hr(r);
     if (!a) continue;
     const n = String(a.ip || "").trim().toLowerCase();
     if (!n) continue;
@@ -1905,8 +1905,8 @@ function hr(o = []) {
   }
   return e;
 }
-function Iu(o = {}) {
-  const e = gr(o);
+function Mu(o = {}) {
+  const e = hr(o);
   return e ? {
     ...e,
     probeStatus: "pending",
@@ -1920,14 +1920,14 @@ function Iu(o = {}) {
   } : null;
 }
 function wo(o = []) {
-  return hr(o).map((e) => Iu(e)).filter(Boolean);
+  return yr(o).map((e) => Mu(e)).filter(Boolean);
 }
 function fn(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "success" ? "success" : e === "failed" ? "failed" : "empty";
 }
 function Di(o = {}, e = {}) {
-  const t = It(e), r = hr(o?.items || []).slice(0, $r(t?.ipLimit)), a = fn(o?.status || (r.length ? "success" : "empty"));
+  const t = It(e), r = yr(o?.items || []).slice(0, Br(t?.ipLimit)), a = fn(o?.status || (r.length ? "success" : "empty"));
   return {
     id: String(o?.id || t?.id || ""),
     name: String(o?.name || t?.name || ""),
@@ -1954,7 +1954,7 @@ function Ii(o = []) {
     };
   });
 }
-function Mu(o = []) {
+function Pu(o = []) {
   const e = Array.isArray(o) ? o : [];
   return e.length ? e.some((t) => fn(t?.status) !== "failed") : !0;
 }
@@ -1965,17 +1965,17 @@ function Ga(o) {
 function Ua(o = [], e = H.Defaults.DnsIpSourceFetchMaxBytes) {
   return ie(Z({
     maxBytes: me(e, H.Defaults.DnsIpSourceFetchMaxBytes, 1024, 8388608),
-    enabledSources: (Array.isArray(o) ? o : []).map((t, r) => It(t, r)).filter((t) => t.enabled === !0 && ir(t)).map((t) => ({
+    enabledSources: (Array.isArray(o) ? o : []).map((t, r) => It(t, r)).filter((t) => t.enabled === !0 && cr(t)).map((t) => ({
       id: String(t.id || ""),
       name: String(t.name || ""),
       sourceType: Rt(t.sourceType),
       target: Ni(t),
-      ipLimit: $r(t.ipLimit),
+      ipLimit: Br(t.ipLimit),
       enabled: t.enabled !== !1
     }))
   }));
 }
-function Pu(o = "") {
+function xu(o = "") {
   return String(o || "").trim().toLowerCase() === "shared_snapshot" ? "shared_snapshot" : "local_pool";
 }
 function Mi(o = []) {
@@ -1993,7 +1993,7 @@ function Mi(o = []) {
 }
 function ls(o = [], e = /* @__PURE__ */ new Set()) {
   const t = [], r = [];
-  for (const a of hr(o)) {
+  for (const a of yr(o)) {
     const n = String(a?.ip || "").trim();
     if (n) {
       if (e.has(n.toLowerCase())) {
@@ -2008,8 +2008,8 @@ function ls(o = [], e = /* @__PURE__ */ new Set()) {
     removedItems: r
   };
 }
-function xu(o = {}, e = []) {
-  const { deleteKeySet: t } = Mi(e), r = hr(o?.items || []), a = Array.isArray(o?.sourceResults) ? o.sourceResults : [];
+function Ou(o = {}, e = []) {
+  const { deleteKeySet: t } = Mi(e), r = yr(o?.items || []), a = Array.isArray(o?.sourceResults) ? o.sourceResults : [];
   if (!t.size) return {
     deletedCount: 0,
     deletedIps: [],
@@ -2056,7 +2056,7 @@ function Cn(o = []) {
     coloCount: r.size
   };
 }
-function Ou(o = [], e = []) {
+function vu(o = [], e = []) {
   const t = Array.isArray(o) ? o : [], r = Array.isArray(e) ? e : [];
   return {
     currentHost: Cn(t),
@@ -2064,19 +2064,19 @@ function Ou(o = [], e = []) {
     combined: Cn([...t, ...r])
   };
 }
-function vu(o = "") {
+function Fu(o = "") {
   const e = String(o || "").trim().toLowerCase();
   if (!e) return "";
   const t = e.endsWith(".") ? e.slice(0, -1) : e;
   return !t || t.length > 253 || t.endsWith(".") || /\s|[:/@*?#\\]/.test(t) || La(t) || dn(t) || t.split(".").some((r) => !Na(r)) ? "" : t;
 }
 function je(o) {
-  return vu(o?.HOST);
+  return Fu(o?.HOST);
 }
 function Gr(o) {
   return oe(o?.LEGACY_HOST);
 }
-function Fu(o) {
+function Uu(o) {
   const e = je(o), t = Gr(o), r = Lo(t, e);
   return r?.prefix ? {
     name: String(r.prefix || "").trim().toLowerCase(),
@@ -2102,7 +2102,7 @@ function Pi(o = "") {
   const e = String(o || "").trim();
   return !e || Xt(e) ? "" : "CNAME 指向必须是合法主机名，不能包含协议、端口、路径、通配符、空格或 IP 地址";
 }
-function Uu(o = "", e = "defaultHostPrefixCnameTarget") {
+function ku(o = "", e = "defaultHostPrefixCnameTarget") {
   const t = Pi(o);
   if (t)
     throw xe("HOST_PREFIX_CNAME_TARGET_INVALID", t, 400, {
@@ -2140,7 +2140,7 @@ function No(o, e = {}) {
   let r = 0;
   return e.wildcard || (r += 100), o.includes(".workers.dev") && (r -= 20), t === "/" || t === "/*" ? r += 20 : t.endsWith("*") ? r += 10 : t && (r += 4), r += o.split(".").length * 4, r -= Math.min(t.length, 30), r;
 }
-var ku = "https://admin-local-index.invalid", Hu = "local-", Bu = "bundled", $u = "sys:admin_index_upload:v1:", Ku = "sys:admin_index_active:v2";
+var Hu = "https://admin-local-index.invalid", $u = "local-", Bu = "bundled", Ku = "sys:admin_index_upload:v1:", zu = "sys:admin_index_active:v2";
 function xr(o = "") {
   const e = String(o || "").trim();
   if (!e) return "";
@@ -2151,13 +2151,13 @@ function xr(o = "") {
     return "";
   }
 }
-function zu(o = "") {
+function Wu(o = "") {
   const e = String(o || "").trim();
   return !(!e || /[\x00-\x20~^:?*[\\\]]/.test(e) || e.includes("..") || e.includes("@{") || e.includes("//") || e.startsWith("/") || e.endsWith("/") || e.endsWith(".") || e.endsWith(".lock"));
 }
-function pt(o = "") {
+function gt(o = "") {
   const e = String(o || "").trim();
-  return zu(e) ? e : "";
+  return Wu(e) ? e : "";
 }
 function Nt(o = "") {
   const e = String(o || "").trim().toLowerCase();
@@ -2165,7 +2165,7 @@ function Nt(o = "") {
 }
 function Vr(o = "") {
   const e = Nt(o);
-  return e ? `${ku}/${e}/index.html` : "";
+  return e ? `${Hu}/${e}/index.html` : "";
 }
 function et(o = "") {
   const e = xr(o);
@@ -2179,14 +2179,14 @@ function et(o = "") {
 }
 function Do(o = "") {
   const e = Nt(o);
-  return e ? `${Hu}${e}` : "";
+  return e ? `${$u}${e}` : "";
 }
-function Wu(o = "") {
+function Gu(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e.startsWith("local-") ? Nt(e.slice(6)) : "";
 }
-function ht(o = null, e = {}) {
-  const t = xr(($(e) ? e : {}).indexUrl), r = et(t), a = !!r, n = a ? Vr(r) : "";
+function yt(o = null, e = {}) {
+  const t = xr((B(e) ? e : {}).indexUrl), r = et(t), a = !!r, n = a ? Vr(r) : "";
   return {
     effectiveRef: r,
     effectiveRefType: a ? "local_upload" : "",
@@ -2204,8 +2204,8 @@ function ht(o = null, e = {}) {
     gateState: n ? "shell_ready" : "setup_required"
   };
 }
-function Gu(o = {}) {
-  const e = String($(o) && o.indexUrl || "").trim();
+function Vu(o = {}) {
+  const e = String(B(o) && o.indexUrl || "").trim();
   if (!(!e || et(e)))
     throw xe("ADMIN_INDEX_SOURCE_UPLOAD_ONLY", "管理台 HTML 仅支持本地上传，请通过启动门或 Worker 和 HTML 更新面板提交 .html 文件", 400, { field: "indexUrl" });
 }
@@ -2226,7 +2226,7 @@ function vi(o = {}) {
       reason: "invalid_hostname"
     });
 }
-function Vu(o = {}, e = null) {
+function ju(o = {}, e = null) {
   if (o?.enableHostPrefixProxy !== !0) return;
   const t = Oi(o, e);
   if (vi(t), !(t.missingFields.length <= 0))
@@ -2246,20 +2246,20 @@ function ua(o = {}, e = null) {
 function wn(o = [], e = {}, t = null) {
   return (Array.isArray(o) ? o : [o]).some((r) => Ze(r?.nextNode?.entryMode)) ? ua(e, t) : null;
 }
-var ju = Ve.PingTimeoutMs, qu = Ve.UpstreamTimeoutMs, Gn = Ve.UpstreamRetryAttempts, Fi = Ve.HedgeProbePath, us = "/emby/system/info/public", Xu = "/emby/system/ping", Yu = "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7", Vn = "Hills/1.10.0 (android; 16)";
-function Ju(o = "") {
+var qu = Ve.PingTimeoutMs, Xu = Ve.UpstreamTimeoutMs, Gn = Ve.UpstreamRetryAttempts, Fi = Ve.HedgeProbePath, us = "/emby/system/info/public", Yu = "/emby/system/ping", Ju = "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7", Vn = "Hills/1.10.0 (android; 16)";
+function Qu(o = "") {
   return String(o || "").trim() || Vn;
 }
 function Io(o = "") {
   return {
     Accept: "*/*",
-    "Accept-Language": Yu,
+    "Accept-Language": Ju,
     "Cache-Control": "no-store",
     Pragma: "no-cache",
-    "User-Agent": Ju(o)
+    "User-Agent": Qu(o)
   };
 }
-var Qu = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", Mo = Ve.HedgeProbeTimeoutMs, Ui = Ve.HedgeProbeParallelism, ki = Ve.HedgeWaitTimeoutMs, Hi = Ve.HedgeLockTtlMs, sa = Ve.HedgePreferredTtlSec, Bi = Ve.HedgeFailureCooldownSec, $i = Ve.HedgeWakeJitterMs, Ki = Ve.BufferedRetryBodyMaxBytes, Zu = Ve.MetadataPrewarmTimeoutMs, ed = Ve.PrewarmCacheTtl, td = xt.PlaybackInfoCacheTtlSec, Po = xt.PlaybackInfoCacheEntryMaxBytes, rd = xt.PlaybackInfoCacheTotalMaxBytes, zi = xt.VideoProgressForwardIntervalSec, ad = xt.VideoProgressSnapshotMaxBytes, Wi = xt.CacheTtlImagesDays, nd = xt.PlaybackRouteHotCacheTtlMs, cr = xt.PlaybackRouteHotCacheMax, od = 3e4, sd = 256, Gi = 12582912, id = Gi - 65536, cd = 2e6, Yt = 19e5, ds = 50, Vi = 524288, ld = 4, xo = 8388608, Ln = 262144, jn = 32, fs = 64, ms = 65536, ps = 128, gs = 8192, Tr = 4096, ud = Object.freeze([
+var Zu = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", Mo = Ve.HedgeProbeTimeoutMs, Ui = Ve.HedgeProbeParallelism, ki = Ve.HedgeWaitTimeoutMs, Hi = Ve.HedgeLockTtlMs, sa = Ve.HedgePreferredTtlSec, $i = Ve.HedgeFailureCooldownSec, Bi = Ve.HedgeWakeJitterMs, Ki = Ve.BufferedRetryBodyMaxBytes, ed = Ve.MetadataPrewarmTimeoutMs, td = Ve.PrewarmCacheTtl, rd = xt.PlaybackInfoCacheTtlSec, Po = xt.PlaybackInfoCacheEntryMaxBytes, ad = xt.PlaybackInfoCacheTotalMaxBytes, zi = xt.VideoProgressForwardIntervalSec, nd = xt.VideoProgressSnapshotMaxBytes, Wi = xt.CacheTtlImagesDays, od = xt.PlaybackRouteHotCacheTtlMs, lr = xt.PlaybackRouteHotCacheMax, sd = 3e4, id = 256, Gi = 12582912, cd = Gi - 65536, ld = 2e6, Yt = 19e5, ds = 50, Vi = 524288, ud = 4, xo = 8388608, Ln = 262144, jn = 32, fs = 64, ms = 65536, ps = 128, gs = 8192, Tr = 4096, dd = Object.freeze([
   "displayName",
   "remark",
   "tag",
@@ -2268,12 +2268,12 @@ var Qu = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, l
   "secret",
   "hostPrefixCnameTarget",
   "hedgeProbePath"
-]), hs = 500, Oa = 1e4, Or = 25e3, va = 1e4, dd = 1e4, Nn = 1e4, fd = 6e5, md = 12e4, st = 2, Fa = 2;
+]), hs = 500, Oa = 1e4, Or = 25e3, va = 1e4, fd = 1e4, Nn = 1e4, md = 6e5, pd = 12e4, st = 2, Fa = 2;
 function Dn(o = "") {
   const e = String(o || "").trim().toUpperCase();
   return e.includes("INT") ? "INTEGER" : e.includes("CHAR") || e.includes("CLOB") || e.includes("TEXT") ? "TEXT" : e.includes("REAL") || e.includes("FLOA") || e.includes("DOUB") ? "REAL" : !e || e.includes("BLOB") ? "BLOB" : "NUMERIC";
 }
-var jr = /\.(?:jpg|jpeg|gif|png|svg|ico|webp)$/i, pd = /\.(?:js|css|woff2?|ttf|otf|map|webmanifest)$/i, yr = /\.(?:srt|ass|vtt|sub)$/i, qr = /(?:\/Images\/|\/Icons\/|\/Branding\/|\/emby\/covers\/)/i, bt = /\.(?:m3u8|mpd)$/i, ji = /\.(?:ts|m4s)$/i, gd = /\.(?:mp4|m4v|mp3|m4a|m4b|flac|aac|ogg|oga|opus|wav|wma|ogv|webm|mkv|mov|avi|wmv|flv)$/i, hd = /\/videos\/[^/]+\/(?:stream|original|download|file)\b/i, yd = /\/audio\/[^/]+\/(?:stream|original|download|file|universal)\b/i, qn = /* @__PURE__ */ new Set([
+var jr = /\.(?:jpg|jpeg|gif|png|svg|ico|webp)$/i, gd = /\.(?:js|css|woff2?|ttf|otf|map|webmanifest)$/i, Sr = /\.(?:srt|ass|vtt|sub)$/i, qr = /(?:\/Images\/|\/Icons\/|\/Branding\/|\/emby\/covers\/)/i, Et = /\.(?:m3u8|mpd)$/i, ji = /\.(?:ts|m4s)$/i, hd = /\.(?:mp4|m4v|mp3|m4a|m4b|flac|aac|ogg|oga|opus|wav|wma|ogv|webm|mkv|mov|avi|wmv|flv)$/i, yd = /\/videos\/[^/]+\/(?:stream|original|download|file)\b|\/api\/stream\/[^/]+/i, Sd = /\/audio\/[^/]+\/(?:stream|original|download|file|universal)\b/i, qn = /* @__PURE__ */ new Set([
   "host",
   "x-real-ip",
   "x-forwarded-for",
@@ -2289,7 +2289,7 @@ var jr = /\.(?:jpg|jpeg|gif|png|svg|ico|webp)$/i, pd = /\.(?:js|css|woff2?|ttf|o
   "proxy-authenticate",
   "trailer",
   "expect"
-]), Sd = /* @__PURE__ */ new Set([
+]), _d = /* @__PURE__ */ new Set([
   "cf-connecting-ip",
   "cf-connecting-ipv6",
   "cf-ipcountry",
@@ -2310,7 +2310,7 @@ var jr = /\.(?:jpg|jpeg|gif|png|svg|ico|webp)$/i, pd = /\.(?:js|css|woff2?|ttf|o
   "cf-visitor",
   "cf-ray",
   "cf-pseudo-ipv4"
-]), _d = /* @__PURE__ */ new Set([
+]), bd = /* @__PURE__ */ new Set([
   "access-control-allow-origin",
   "access-control-allow-methods",
   "access-control-allow-headers",
@@ -2328,7 +2328,7 @@ var jr = /\.(?:jpg|jpeg|gif|png|svg|ico|webp)$/i, pd = /\.(?:js|css|woff2?|ttf|o
   "te",
   "trailer",
   "transfer-encoding"
-]), Oo = "legacy_proxy_ctx", bd = 86400, ha = [Oo, "emby_web_bypass"], Ed = /* @__PURE__ */ new Set([
+]), Oo = "legacy_proxy_ctx", Ed = 86400, ha = [Oo, "emby_web_bypass"], Rd = /* @__PURE__ */ new Set([
   "users",
   "items",
   "videos",
@@ -2411,7 +2411,7 @@ function mn(o = "/admin") {
 function vo(o) {
   return mn(ut(o));
 }
-function Rd(o) {
+function Td(o) {
   const e = ut(o), t = re(e).toLowerCase(), r = [], a = t.split("/").filter(Boolean).map((n) => Pt(n).toLowerCase());
   return a.length === 1 && a[0] && r.push({
     name: a[0],
@@ -2423,9 +2423,9 @@ function Rd(o) {
     reason: "legacy_admin_login"
   }), r;
 }
-function Td(o, e) {
+function Ad(o, e) {
   const t = String(o || "").trim().toLowerCase();
-  return t && Rd(e).find((r) => r.name === t) || null;
+  return t && Td(e).find((r) => r.name === t) || null;
 }
 function Yi(o = {}) {
   return String(o?.name || "").trim() ? String(o?.target || "").trim() ? !0 : Array.isArray(o?.lines) && o.lines.length > 0 : !1;
@@ -2434,7 +2434,7 @@ function ys(o, e) {
   const t = Array.isArray(o) ? o : [o];
   for (const r of t) {
     if (!Yi(r) || Ze(r?.entryMode)) continue;
-    const a = Td(r?.name, e);
+    const a = Ad(r?.name, e);
     if (a)
       return {
         ...a,
@@ -2443,7 +2443,7 @@ function ys(o, e) {
   }
   return null;
 }
-function Ad(o = {}, e = null) {
+function Cd(o = {}, e = null) {
   if (!Ze(o?.entryMode)) return null;
   const t = String(o?.name || "").trim().toLowerCase();
   if (!t) return {
@@ -2456,7 +2456,7 @@ function Ad(o = {}, e = null) {
     message: "域名前缀仅支持小写字母、数字、连字符，且不能以下划线、点或连字符结尾",
     name: t
   };
-  const r = Fu(e);
+  const r = Uu(e);
   if (r && r.name === t) return {
     code: "HOST_PREFIX_RESERVED_BY_LEGACY_HOST",
     message: "该域名前缀已被旧部署子域兼容入口保留，请更换后重试",
@@ -2479,19 +2479,19 @@ function Ss(o, e = null) {
   const t = Array.isArray(o) ? o : [o];
   for (const r of t) {
     if (!Yi(r)) continue;
-    const a = Ad(r, e);
+    const a = Cd(r, e);
     if (a) return a;
   }
   return null;
 }
-function Cd(o) {
+function wd(o) {
   const e = ut(o);
   return e === "/" ? "/" : e;
 }
 function Ce(o) {
   return String(o ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
-function lr(o) {
+function ur(o) {
   return JSON.stringify(o).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 }
 function We(o, e = null) {
@@ -2523,17 +2523,17 @@ function ia(o) {
 function ja(o) {
   return Ti(String(o?.headers?.get?.("CF-RAY") || o?.headers?.get?.("cf-ray") || "").trim());
 }
-function wd(o) {
+function Ld(o) {
   return String(o?.cf?.country || "").trim().toUpperCase() || "UNKNOWN";
 }
-function Ld(o) {
-  const e = wd(o);
+function Nd(o) {
+  const e = Ld(o);
   return {
     countryCode: e,
-    countryName: Ru(e)
+    countryName: Tu(e)
   };
 }
-function Nd(o = {}, e = {}) {
+function Dd(o = {}, e = {}) {
   const { statusPort: t } = o, r = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><link rel="icon" href="/favicon.ico" sizes="any"><title>Emby Proxy Admin Shell</title><script id="admin-bootstrap" type="application/json">__ADMIN_BOOTSTRAP_JSON__<\/script><style>:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#0f172a 0,#020617 44%,#020617 100%);color:#e2e8f0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}a{color:inherit;text-decoration:none}.admin-fallback-shell{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 18px}.admin-fallback-card{width:min(100%,980px);border:1px solid rgba(51,65,85,.92);border-radius:30px;background:rgba(15,23,42,.94);box-shadow:0 32px 96px rgba(2,6,23,.52);padding:28px;backdrop-filter:blur(20px)}.admin-fallback-pill{display:inline-flex;align-items:center;gap:8px;border-radius:999px;padding:8px 14px;background:rgba(59,130,246,.12);border:1px solid rgba(96,165,250,.32);color:#bfdbfe;font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase}.admin-fallback-title{margin:20px 0 0;font-size:clamp(1.9rem,4vw,3rem);line-height:1.08;color:#fff}.admin-fallback-copy{margin:14px 0 0;max-width:54rem;color:#cbd5e1;font-size:15px;line-height:1.8}.admin-fallback-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:24px}.admin-fallback-stat{border:1px solid rgba(51,65,85,.9);border-radius:22px;background:rgba(2,6,23,.48);padding:16px}.admin-fallback-k{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#64748b}.admin-fallback-v{margin-top:10px;font-size:15px;line-height:1.7;color:#f8fafc;word-break:break-word}.admin-fallback-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}.admin-fallback-btn{display:inline-flex;align-items:center;justify-content:center;border-radius:16px;padding:12px 18px;font-size:14px;font-weight:700;transition:transform .18s ease,background-color .18s ease,border-color .18s ease}.admin-fallback-btn:hover{transform:translateY(-1px)}.admin-fallback-btn-primary{background:#2563eb;color:#fff;border:1px solid rgba(147,197,253,.7);box-shadow:0 12px 28px rgba(37,99,235,.24)}.admin-fallback-btn-primary:hover{background:#1d4ed8;border-color:#93c5fd}.admin-fallback-btn-secondary{background:rgba(15,23,42,.5);color:#e2e8f0;border:1px solid rgba(51,65,85,.95)}.admin-fallback-btn-secondary:hover{background:rgba(30,41,59,.85)}.admin-fallback-panel{margin-top:24px;border:1px solid rgba(51,65,85,.9);border-radius:24px;background:rgba(2,6,23,.4);padding:20px}.admin-fallback-panel h2{margin:0;font-size:15px;color:#fff}.admin-fallback-panel p{margin:10px 0 0;font-size:14px;line-height:1.7;color:#cbd5e1}.admin-fallback-panel details{margin-top:16px}.admin-fallback-panel summary{cursor:pointer;color:#93c5fd;font-weight:700}.admin-fallback-panel pre{overflow:auto;margin:12px 0 0;padding:14px;border-radius:18px;background:#020617;color:#cbd5e1;font-size:12px;line-height:1.6}.admin-fallback-note{margin-top:16px;color:#94a3b8;font-size:13px;line-height:1.7}@media (max-width:640px){.admin-fallback-shell{padding:18px 12px}.admin-fallback-card,.admin-fallback-stat,.admin-fallback-panel{border-radius:22px}.admin-fallback-card{padding:22px}.admin-fallback-actions{flex-direction:column}.admin-fallback-btn{width:100%}}</style></head><body><main class="admin-fallback-shell"><section class="admin-fallback-card"><div class="admin-fallback-pill">Admin Shell</div><h1 class="admin-fallback-title">管理台壳层正在处理中</h1><p class="admin-fallback-copy">Worker 继续负责管理台壳、登录与统一后台 API；页面主体会根据当前状态注入设置页、远端壳或错误态内容。</p>__INIT_HEALTH_BANNER____ADMIN_APP_ROOT__</section></main></body></html>';
   let a = -1;
   const n = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -2658,7 +2658,7 @@ function Nd(o = {}, e = {}) {
     return z ? String(V || "").trim() === "embedded_fallback" ? "active" : "retained" : "missing";
   }
   function He(z, V = We(z), J = {}) {
-    const G = ht(z, J), ne = G.indexUrl, ce = ue(), _e = !!ne, ve = !!(z?.ASSETS && typeof z.ASSETS.fetch == "function"), dt = !_e && ve ? "shell_ready" : G.gateState, Xe = ce > 0;
+    const G = yt(z, J), ne = G.indexUrl, ce = ue(), _e = !!ne, ve = !!(z?.ASSETS && typeof z.ASSETS.fetch == "function"), ft = !_e && ve ? "shell_ready" : G.gateState, Xe = ce > 0;
     let wt = "";
     if (ne) try {
       wt = new URL(ne).origin;
@@ -2667,10 +2667,10 @@ function Nd(o = {}, e = {}) {
     }
     return {
       mode: _e ? "remote-preferred" : ve ? "embedded" : "setup_required",
-      lifecycleState: de(_e, dt),
+      lifecycleState: de(_e, ft),
       embeddedFallbackState: Xe ? "retained" : "missing",
       retirementState: he(Xe),
-      gateState: dt,
+      gateState: ft,
       indexUrl: G.indexUrl,
       indexUrlSource: G.indexUrlSource,
       effectiveRef: G.effectiveRef,
@@ -2688,18 +2688,18 @@ function Nd(o = {}, e = {}) {
     };
   }
   function Ot(z, V = {}) {
-    return ht(z, V).indexUrl;
+    return yt(z, V).indexUrl;
   }
   function Oe(z = {}) {
-    const V = $(z.shellState) ? z.shellState : {}, J = $(z.initHealth) ? z.initHealth : {}, G = $(z.indexState) ? z.indexState : {}, ne = String(z.remoteShellIndexUrl || V.remoteShellIndexUrl || G.indexUrl || "").trim(), ce = String(z.mode || "").trim().toLowerCase(), _e = ce === "remote" ? "remote" : ce === "gate" ? "gate" : "embedded", ve = V.remoteShellConfigured === !0 || !!ne, dt = V.embeddedFallbackAvailable === !0, Xe = V.finalUiHtmlRetired !== !1, wt = String(z.routeState || "").trim() || (_e === "remote" ? "remote_active" : _e === "gate" ? "setup_gate" : "embedded_active"), ra = String(z.lifecycleState || V.lifecycleState || "").trim() || de(ve, z.gateState || V.gateState || G.gateState || ""), Bt = String(z.embeddedFallbackState || V.embeddedFallbackState || "").trim() || Ae(dt, wt), Ll = String(z.retirementState || V.retirementState || "").trim() || he(dt, Xe), Nl = String(z.gateState || V.gateState || G.gateState || (ne ? "shell_ready" : "setup_required")).trim() || "setup_required";
+    const V = B(z.shellState) ? z.shellState : {}, J = B(z.initHealth) ? z.initHealth : {}, G = B(z.indexState) ? z.indexState : {}, ne = String(z.remoteShellIndexUrl || V.remoteShellIndexUrl || G.indexUrl || "").trim(), ce = String(z.mode || "").trim().toLowerCase(), _e = ce === "remote" ? "remote" : ce === "gate" ? "gate" : "embedded", ve = V.remoteShellConfigured === !0 || !!ne, ft = V.embeddedFallbackAvailable === !0, Xe = V.finalUiHtmlRetired !== !1, wt = String(z.routeState || "").trim() || (_e === "remote" ? "remote_active" : _e === "gate" ? "setup_gate" : "embedded_active"), ra = String(z.lifecycleState || V.lifecycleState || "").trim() || de(ve, z.gateState || V.gateState || G.gateState || ""), $t = String(z.embeddedFallbackState || V.embeddedFallbackState || "").trim() || Ae(ft, wt), Nl = String(z.retirementState || V.retirementState || "").trim() || he(ft, Xe), Dl = String(z.gateState || V.gateState || G.gateState || (ne ? "shell_ready" : "setup_required")).trim() || "setup_required";
     return {
       ...V,
       mode: _e,
       effectiveMode: ye(_e, wt),
-      gateState: Nl,
+      gateState: Dl,
       lifecycleState: ra,
-      embeddedFallbackState: Bt,
-      retirementState: Ll,
+      embeddedFallbackState: $t,
+      retirementState: Nl,
       sourceType: String(z.sourceType || "").trim().toLowerCase() || (_e === "remote" ? "remote_fetch" : _e === "gate" ? "setup_gate" : "embedded_local"),
       routeState: wt,
       indexUrl: String(z.indexUrl || V.indexUrl || G.indexUrl || ne).trim(),
@@ -2714,25 +2714,25 @@ function Nd(o = {}, e = {}) {
       reason: String(z.reason || "").trim(),
       requestPath: String(z.requestPath || "").trim(),
       initHealthOk: J.ok === !0,
-      initHealthMissing: [...new Set((Array.isArray(J.missing) ? J.missing : []).map((Dl) => String(Dl || "").trim()).filter(Boolean))],
-      fallbackRetained: dt,
+      initHealthMissing: [...new Set((Array.isArray(J.missing) ? J.missing : []).map((Il) => String(Il || "").trim()).filter(Boolean))],
+      fallbackRetained: ft,
       templateMode: String(V.embeddedTemplateMode || V.embeddedTemplateSource || "").trim() || u,
       finalUiHtmlRetired: Xe,
       updatedAt: String(z.updatedAt || "").trim() || /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString()
     };
   }
   async function ea(z, V = {}, J = null) {
-    const G = $(V.shellState) ? V.shellState : He(z, V.initHealth, V.config || {}), ne = Oe({
+    const G = B(V.shellState) ? V.shellState : He(z, V.initHealth, V.config || {}), ne = Oe({
       ...V,
       shellState: G
-    }), ce = t.resolveOpsStatusStores(z).db, { updatedAt: _e, ...ve } = ne, dt = ie(Z(ve)), Xe = ce ? ae.AdminShellStatusWriteState.get(ce) : null, wt = Math.max(1e3, Number(H.Defaults.AdminShellStatusStableWriteIntervalMs) || 1e3);
-    if (V.throttleStableWrites === !0 && Xe?.fingerprint === dt) {
+    }), ce = t.resolveOpsStatusStores(z).db, { updatedAt: _e, ...ve } = ne, ft = ie(Z(ve)), Xe = ce ? ae.AdminShellStatusWriteState.get(ce) : null, wt = Math.max(1e3, Number(H.Defaults.AdminShellStatusStableWriteIntervalMs) || 1e3);
+    if (V.throttleStableWrites === !0 && Xe?.fingerprint === ft) {
       if (Xe.writePromise) return Xe.writePromise;
-      if (B() - (Number(Xe.writtenAt) || 0) < wt) return null;
+      if ($() - (Number(Xe.writtenAt) || 0) < wt) return null;
     }
-    const ra = ge(Promise.resolve(t.patchOpsStatus(z, { adminShell: ne }, J)).then((Bt) => ({
+    const ra = ge(Promise.resolve(t.patchOpsStatus(z, { adminShell: ne }, J)).then(($t) => ({
       ok: !0,
-      result: Bt
+      result: $t
     })), "admin.shell_status_patch", {
       requestPath: ne.requestPath,
       mode: ne.mode,
@@ -2740,23 +2740,23 @@ function Nd(o = {}, e = {}) {
     }, {
       ok: !1,
       result: null
-    }).then((Bt) => (!ce || ae.AdminShellStatusWriteState.get(ce)?.writePromise !== ra || (Bt?.ok === !0 ? ae.AdminShellStatusWriteState.set(ce, {
-      fingerprint: dt,
-      writtenAt: B(),
+    }).then(($t) => (!ce || ae.AdminShellStatusWriteState.get(ce)?.writePromise !== ra || ($t?.ok === !0 ? ae.AdminShellStatusWriteState.set(ce, {
+      fingerprint: ft,
+      writtenAt: $(),
       writePromise: null
-    }) : Xe ? ae.AdminShellStatusWriteState.set(ce, Xe) : ae.AdminShellStatusWriteState.delete(ce)), Bt?.result ?? null));
+    }) : Xe ? ae.AdminShellStatusWriteState.set(ce, Xe) : ae.AdminShellStatusWriteState.delete(ce)), $t?.result ?? null));
     return ce && ae.AdminShellStatusWriteState.set(ce, {
-      fingerprint: dt,
+      fingerprint: ft,
       writtenAt: 0,
       writePromise: ra
     }), ra;
   }
   function at(z = {}, V, J = {}, G = We(V)) {
-    const ne = $(z) ? z : {}, ce = ht(V, J), _e = He(V, G, J);
+    const ne = B(z) ? z : {}, ce = yt(V, J), _e = He(V, G, J);
     return {
       ...ne,
       adminShell: Oe({
-        ...$(ne.adminShell) ? ne.adminShell : {},
+        ...B(ne.adminShell) ? ne.adminShell : {},
         shellState: _e,
         initHealth: G,
         indexState: ce,
@@ -2766,9 +2766,9 @@ function Nd(o = {}, e = {}) {
         indexUrlSource: ce.indexUrlSource,
         effectiveRef: ce.effectiveRef,
         effectiveRefType: ce.effectiveRefType,
-        mode: $(ne.adminShell) && String(ne.adminShell.mode || "").trim() ? ne.adminShell.mode : ce.indexUrl ? "remote" : "gate",
-        routeState: $(ne.adminShell) && String(ne.adminShell.routeState || "").trim() ? ne.adminShell.routeState : ce.indexUrl ? "remote_ready_idle" : "setup_gate",
-        sourceType: $(ne.adminShell) && String(ne.adminShell.sourceType || "").trim() ? ne.adminShell.sourceType : ce.indexUrl ? "runtime_status" : "setup_gate"
+        mode: B(ne.adminShell) && String(ne.adminShell.mode || "").trim() ? ne.adminShell.mode : ce.indexUrl ? "remote" : "gate",
+        routeState: B(ne.adminShell) && String(ne.adminShell.routeState || "").trim() ? ne.adminShell.routeState : ce.indexUrl ? "remote_ready_idle" : "setup_gate",
+        sourceType: B(ne.adminShell) && String(ne.adminShell.sourceType || "").trim() ? ne.adminShell.sourceType : ce.indexUrl ? "runtime_status" : "setup_gate"
       })
     };
   }
@@ -2837,7 +2837,7 @@ function Nd(o = {}, e = {}) {
       </div>`;
   }
   function ta(z = {}, V = {}, J = {}, G = {}, ne = {}) {
-    const ce = String(z.adminPath || "/admin").trim() || "/admin", _e = ne?.isLocalUpload === !0, ve = lr({ adminPath: ce });
+    const ce = String(z.adminPath || "/admin").trim() || "/admin", _e = ne?.isLocalUpload === !0, ve = ur({ adminPath: ce });
     return `<style>
         .admin-gate-shell{max-width:720px;margin:0 auto;padding:48px 20px 64px;color:#0f172a}
         .admin-gate-card{background:#fff;border:1px solid #dbe3ee;border-radius:8px;box-shadow:0 18px 50px rgba(15,23,42,.1);overflow:hidden}
@@ -2961,15 +2961,15 @@ function Nd(o = {}, e = {}) {
         });
       <\/script>`;
   }
-  function $e(z = "{}", V = "", J = _) {
+  function Be(z = "{}", V = "", J = _) {
     return !Array.isArray(d) || d.length !== c.length + 1 ? "" : p(d, {
       [g]: String(z || "{}"),
       [h]: String(V || ""),
       [y]: String(J || _)
     });
   }
-  function Qt(z = {}, V = null, J = _) {
-    const G = $(z) ? z : {}, ne = $(V) ? V : $(G.initHealth) ? G.initHealth : {}, ce = {
+  function Zt(z = {}, V = null, J = _) {
+    const G = B(z) ? z : {}, ne = B(V) ? V : B(G.initHealth) ? G.initHealth : {}, ce = {
       templateRevision: String(l).trim() || "admin-shell",
       adminPath: String(G.adminPath || "").trim(),
       loginPath: String(G.loginPath || "").trim(),
@@ -3000,7 +3000,7 @@ function Nd(o = {}, e = {}) {
   }
   function Ut(z, V = "", J = {}) {
     const G = Ft(z, V), ne = new URL(G.url);
-    return ne.searchParams.set("transform", D), ne.searchParams.set("bootstrap", ie(Z($(J) ? J : {}))), new Request(ne.toString(), { method: "GET" });
+    return ne.searchParams.set("transform", D), ne.searchParams.set("bootstrap", ie(Z(B(J) ? J : {}))), new Request(ne.toString(), { method: "GET" });
   }
   function kt(z = "", V = "no-store, max-age=0") {
     const J = new Headers({
@@ -3024,7 +3024,7 @@ function Nd(o = {}, e = {}) {
   function Ht(z, V) {
     return String(z?.headers?.get?.("If-None-Match") || "").trim() ? vt(z, V?.headers?.get?.("ETag") || "") : Er(z, V?.headers?.get?.("Last-Modified") || "");
   }
-  function Zt(z, V = "no-store, max-age=0") {
+  function er(z, V = "no-store, max-age=0") {
     const J = new Headers({ "Cache-Control": String(V || "no-store, max-age=0") }), G = ot(z?.headers?.get?.("ETag") || ""), ne = Ct(z?.headers?.get?.("Last-Modified") || "");
     G && J.set("ETag", At(G)), ne && J.set("Last-Modified", ne);
     const ce = String(z?.headers?.get?.("X-Admin-Shell-Revision") || "").trim();
@@ -3090,8 +3090,8 @@ function Nd(o = {}, e = {}) {
     describeAdminRemoteShellFailureReason: nt,
     buildAdminRemoteShellErrorContent: br,
     buildAdminIndexSetupContent: ta,
-    renderAdminHtmlShell: $e,
-    buildAdminHtmlVariantEtag: Qt,
+    renderAdminHtmlShell: Be,
+    buildAdminHtmlVariantEtag: Zt,
     formatAdminHtmlEtag: At,
     normalizeEtagToken: ot,
     requestHasMatchingEtag: vt,
@@ -3101,10 +3101,10 @@ function Nd(o = {}, e = {}) {
     normalizeAdminHttpDateHeader: Ct,
     requestHasMatchingLastModified: Er,
     requestMatchesAdminHtmlResponse: Ht,
-    buildConditionalNotModifiedResponseFromStoredResponse: Zt
+    buildConditionalNotModifiedResponseFromStoredResponse: er
   };
 }
-function Dd(o = {}, e = {}) {
+function Id(o = {}, e = {}) {
   function t(U = "{}") {
     return `${s(U)}${r}`;
   }
@@ -3344,7 +3344,7 @@ function Dd(o = {}, e = {}) {
     return M ? `${ie(M)}.${k}` : "";
   }
   function D(U = "/admin", F = "", M = "") {
-    const k = re(U || "/admin").replace(/\/+$/, "") || "/admin", j = pt(F), q = String(M || "").trim();
+    const k = re(U || "/admin").replace(/\/+$/, "") || "/admin", j = gt(F), q = String(M || "").trim();
     return !j || !q ? "" : `${k}/${e.ADMIN_RELEASE_PROXY_PATH_SEGMENT}/${encodeURIComponent(j)}/${e.ADMIN_RELEASE_VENDOR_PATH_SEGMENT}/${encodeURIComponent(q)}`;
   }
   function P(U = "", F = {}) {
@@ -3355,7 +3355,7 @@ function Dd(o = {}, e = {}) {
     })).filter((k) => k.assetKey && k.upstreamUrl).filter((k, j, q) => q.findIndex((Y) => Y.assetKey === k.assetKey) === j);
     return {
       version: 1,
-      releaseTag: pt(F.releaseTag),
+      releaseTag: gt(F.releaseTag),
       sourceUrl: xr(F.sourceUrl || F.baseUrl || ""),
       entries: M
     };
@@ -3363,7 +3363,7 @@ function Dd(o = {}, e = {}) {
   function E(U = "", F = {}, M = {}) {
     const k = String(U || "");
     if (!k) return k;
-    const j = String(M.adminPath || "/admin").trim() || "/admin", q = pt(M.releaseTag), Y = new Map((Array.isArray(F?.entries) ? F.entries : []).map((he) => [String(he?.upstreamUrl || "").trim(), String(he?.assetKey || "").trim()]));
+    const j = String(M.adminPath || "/admin").trim() || "/admin", q = gt(M.releaseTag), Y = new Map((Array.isArray(F?.entries) ? F.entries : []).map((he) => [String(he?.upstreamUrl || "").trim(), String(he?.assetKey || "").trim()]));
     if (!q || Y.size === 0) return k;
     let Q = null;
     try {
@@ -3392,10 +3392,10 @@ function Dd(o = {}, e = {}) {
     return de;
   }
   function L(U = {}) {
-    const F = $(U) ? U : {};
+    const F = B(U) ? U : {};
     return {
       version: Number(F.version) || 1,
-      releaseTag: pt(F.releaseTag),
+      releaseTag: gt(F.releaseTag),
       sourceUrl: xr(F.sourceUrl),
       entries: (Array.isArray(F.entries) ? F.entries : []).map((M) => ({
         assetKey: String(M?.assetKey || "").trim(),
@@ -3526,7 +3526,7 @@ function Dd(o = {}, e = {}) {
     return !M || M.includes("text/html") || M.includes("application/xhtml+xml") ? !0 : F ? M.startsWith("text/plain") || M.startsWith("application/octet-stream") : !1;
   }
   function X(U = {}) {
-    const F = $(U.bootstrap) ? U.bootstrap : {}, M = $(U.initHealth) ? U.initHealth : $(F.initHealth) ? F.initHealth : {};
+    const F = B(U.bootstrap) ? U.bootstrap : {}, M = B(U.initHealth) ? U.initHealth : B(F.initHealth) ? F.initHealth : {};
     return `admin-remote-shell-${ie(Z({
       templateRevision: "admin-remote-shell",
       sourceHash: ie(String(U.sourceUrl || "").trim()),
@@ -3628,7 +3628,7 @@ function qa(o) {
   const e = gn(o);
   e.RuntimeConfigCacheGeneration += 1, e.ConfigCache = null;
 }
-function Id(o, e) {
+function Md(o, e) {
   const t = gn(o);
   t.RuntimeConfigCacheGeneration += 1, t.ConfigCache = {
     data: e,
@@ -3642,10 +3642,10 @@ async function Jn(o, e) {
   });
   return te.AdminRemoteShellCacheMutationChains.set(t, r), await r;
 }
-function Md(o = {}, e = {}) {
+function Pd(o = {}, e = {}) {
   function t(E = "", L = {}) {
     const A = e.buildAdminHtmlResponseHeaders(L.variantEtag || "", e.ADMIN_REMOTE_SHELL_EDGE_CACHE_CONTROL), N = Number.parseInt(String(L.cachedAt || ""), 10);
-    A.set(e.ADMIN_REMOTE_SHELL_CACHED_AT_HEADER, String(Number.isFinite(N) && N > 0 ? N : B()));
+    A.set(e.ADMIN_REMOTE_SHELL_CACHED_AT_HEADER, String(Number.isFinite(N) && N > 0 ? N : $()));
     const v = e.normalizeEtagToken(L.originEtag || "");
     v && A.set(e.ADMIN_REMOTE_SHELL_SOURCE_ETAG_HEADER, v);
     const w = e.normalizeAdminHttpDateHeader(L.originLastModified || "");
@@ -3676,7 +3676,7 @@ function Md(o = {}, e = {}) {
   async function a(E, L, A, N) {
     const v = await we(E, e.ADMIN_REMOTE_SHELL_MAX_BYTES);
     if (v.exceeded) throw new Error("legacy remote admin shell too large");
-    const w = v.text, x = e.applyAdminRemoteBootstrapMarkup(w, lr(A)), I = E.headers.get(e.ADMIN_REMOTE_SHELL_SOURCE_ETAG_HEADER) || "", O = e.normalizeAdminHttpDateHeader(E.headers.get(e.ADMIN_REMOTE_SHELL_SOURCE_LAST_MODIFIED_HEADER) || ""), W = e.normalizeAdminHttpDateHeader(E.headers.get("Last-Modified") || "") || O;
+    const w = v.text, x = e.applyAdminRemoteBootstrapMarkup(w, ur(A)), I = E.headers.get(e.ADMIN_REMOTE_SHELL_SOURCE_ETAG_HEADER) || "", O = e.normalizeAdminHttpDateHeader(E.headers.get(e.ADMIN_REMOTE_SHELL_SOURCE_LAST_MODIFIED_HEADER) || ""), W = e.normalizeAdminHttpDateHeader(E.headers.get("Last-Modified") || "") || O;
     return t(x, {
       variantEtag: e.buildAdminRemoteShellVariantEtag({
         html: x,
@@ -3703,11 +3703,11 @@ function Md(o = {}, e = {}) {
     });
   }
   function s(E = "", L = "") {
-    const A = new URL(`/${encodeURIComponent(pt(E) || "release")}`, e.ADMIN_RELEASE_VENDOR_MANIFEST_CACHE_KEY_ORIGIN);
+    const A = new URL(`/${encodeURIComponent(gt(E) || "release")}`, e.ADMIN_RELEASE_VENDOR_MANIFEST_CACHE_KEY_ORIGIN);
     return A.searchParams.set("source", ie(String(L || "").trim())), new Request(A.toString(), { method: "GET" });
   }
   function i(E = "", L = "", A = "") {
-    const N = new URL(`/${encodeURIComponent(pt(E) || "release")}/${encodeURIComponent(String(L || "").trim())}`, e.ADMIN_RELEASE_VENDOR_CACHE_KEY_ORIGIN);
+    const N = new URL(`/${encodeURIComponent(gt(E) || "release")}/${encodeURIComponent(String(L || "").trim())}`, e.ADMIN_RELEASE_VENDOR_CACHE_KEY_ORIGIN);
     return N.searchParams.set("source", ie(String(A || "").trim())), N.searchParams.set("schema", "2"), new Request(N.toString(), { method: "GET" });
   }
   function c(E = {}, L = "") {
@@ -3715,7 +3715,7 @@ function Md(o = {}, e = {}) {
       "Content-Type": "application/json;charset=UTF-8",
       "Cache-Control": e.ADMIN_REMOTE_SHELL_EDGE_CACHE_CONTROL
     }), N = String(L || E?.sourceUrl || "").trim();
-    return A.set(e.ADMIN_RELEASE_VENDOR_CACHED_AT_HEADER, String(B())), N && A.set(e.ADMIN_RELEASE_VENDOR_SOURCE_HASH_HEADER, ie(N)), new Response(JSON.stringify(E), {
+    return A.set(e.ADMIN_RELEASE_VENDOR_CACHED_AT_HEADER, String($())), N && A.set(e.ADMIN_RELEASE_VENDOR_SOURCE_HASH_HEADER, ie(N)), new Response(JSON.stringify(E), {
       status: 200,
       headers: A
     });
@@ -3744,7 +3744,7 @@ function Md(o = {}, e = {}) {
     }
   }
   async function f(E = "", L = "") {
-    const A = pt(E), N = xr(L);
+    const A = gt(E), N = xr(L);
     if (!A || !N) return null;
     const v = await Ge(N, { method: "GET" });
     if (!v.ok) throw new Error(`release index fetch failed: HTTP ${v.status}`);
@@ -3784,7 +3784,7 @@ function Md(o = {}, e = {}) {
     if (!w) return null;
     try {
       return {
-        releaseTag: pt(decodeURIComponent(String(w[1] || ""))),
+        releaseTag: gt(decodeURIComponent(String(w[1] || ""))),
         assetKey: String(decodeURIComponent(String(w[2] || "")) || "").trim()
       };
     } catch {
@@ -3801,7 +3801,7 @@ function Md(o = {}, e = {}) {
   }
   function S(E) {
     const L = _(E);
-    return L ? B() - L >= e.ADMIN_REMOTE_SHELL_REVALIDATE_MS : !0;
+    return L ? $() - L >= e.ADMIN_REMOTE_SHELL_REVALIDATE_MS : !0;
   }
   function R(E = "", L = "", A = {}) {
     const N = String(E || ""), v = String(A.sourceLabel || "admin shell").trim() || "admin shell", w = String(A.contentType || "").trim().toLowerCase(), x = new TextEncoder().encode(N).length;
@@ -3819,14 +3819,14 @@ function Md(o = {}, e = {}) {
     };
   }
   function b(E = "", L = {}, A = {}, N = "", v = {}) {
-    const w = R(E, N, v), x = pt(v.assetRevision || v.releaseTag), I = x ? e.normalizeAdminReleaseVendorManifestRecord(e.buildAdminReleaseVendorManifest(w.html, {
+    const w = R(E, N, v), x = gt(v.assetRevision || v.releaseTag), I = x ? e.normalizeAdminReleaseVendorManifestRecord(e.buildAdminReleaseVendorManifest(w.html, {
       releaseTag: x,
       sourceUrl: N
     })) : null, O = I?.entries?.length ? e.rewriteAdminRemoteShellAssetUrlsToProxy(w.html, I, {
       adminPath: String(v.adminPath || L?.adminPath || "/admin").trim() || "/admin",
       releaseTag: x,
       sourceUrl: N
-    }) : w.html, W = e.applyAdminRemoteBootstrapMarkup(O, lr(L)), X = e.normalizeAdminHttpDateHeader(v.lastModified || "") || /* @__PURE__ */ (/* @__PURE__ */ new Date()).toUTCString(), U = String(v.originEtag || "").trim();
+    }) : w.html, W = e.applyAdminRemoteBootstrapMarkup(O, ur(L)), X = e.normalizeAdminHttpDateHeader(v.lastModified || "") || /* @__PURE__ */ (/* @__PURE__ */ new Date()).toUTCString(), U = String(v.originEtag || "").trim();
     return {
       storedResponse: t(W, {
         variantEtag: e.buildAdminRemoteShellVariantEtag({
@@ -3973,7 +3973,7 @@ function Md(o = {}, e = {}) {
     loadAdminRemoteShellColdCache: P
   };
 }
-function Pd(o = {}, e = {}) {
+function xd(o = {}, e = {}) {
   const { indexRepository: t } = o, r = /* @__PURE__ */ new WeakMap(), a = 4;
   function n(_, S) {
     return r.get(_)?.get(S) || null;
@@ -3991,14 +3991,14 @@ function Pd(o = {}, e = {}) {
   async function c(_, S, R, b = We(S), T = {}) {
     const C = S?.ASSETS;
     if (!C || typeof C.fetch != "function") return null;
-    const D = new URL("/index.html", _.url), P = e.buildAdminShellState(S, b, T), E = e.buildAdminBootstrapPayload(S, b, T), L = ht(S, T), A = D.toString(), N = await C.fetch(new Request(D, {
+    const D = new URL("/index.html", _.url), P = e.buildAdminShellState(S, b, T), E = e.buildAdminBootstrapPayload(S, b, T), L = yt(S, T), A = D.toString(), N = await C.fetch(new Request(D, {
       method: "GET",
       headers: { Accept: "text/html" }
     }));
     if (!N?.ok) throw new Error(`bundled admin shell fetch failed: HTTP ${Number(N?.status) || 0}`);
     const v = Number.parseInt(String(N.headers.get("Content-Length") || ""), 10);
     if (Number.isFinite(v) && v > e.ADMIN_REMOTE_SHELL_MAX_BYTES) throw new Error(`bundled admin shell too large: ${v} bytes`);
-    const w = String(N.headers.get("ETag") || "").trim(), x = String(N.headers.get("Last-Modified") || "").trim(), I = ie(lr(E)), O = n(C, A);
+    const w = String(N.headers.get("ETag") || "").trim(), x = String(N.headers.get("Last-Modified") || "").trim(), I = ie(ur(E)), O = n(C, A);
     let W = null;
     if (O && (w || x) && O.bootstrapKey === I && O.assetEtag === w && O.assetLastModified === x && (W = i(O)), !W) {
       const U = await we(N, e.ADMIN_REMOTE_SHELL_MAX_BYTES);
@@ -4047,7 +4047,7 @@ function Pd(o = {}, e = {}) {
     return R && typeof R.waitUntil == "function" ? R.waitUntil(X) : await X, e.requestMatchesAdminHtmlResponse(_, W) ? e.buildConditionalNotModifiedResponseFromStoredResponse(W, e.ADMIN_REMOTE_SHELL_BROWSER_CACHE_CONTROL) : e.buildAdminRemoteShellClientResponse(W, _.method);
   }
   async function l(_, S, R, b = We(S), T = {}, C = "index_url_not_configured") {
-    const D = ht(S, T), P = e.buildAdminShellState(S, b, T), E = e.buildAdminBootstrapPayload(S, b, T), L = lr(E), A = Xn(b), N = new URL(_.url).pathname;
+    const D = yt(S, T), P = e.buildAdminShellState(S, b, T), E = e.buildAdminBootstrapPayload(S, b, T), L = ur(E), A = Xn(b), N = new URL(_.url).pathname;
     await e.patchAdminShellRuntimeStatus(S, {
       shellState: P,
       initHealth: b,
@@ -4069,7 +4069,7 @@ function Pd(o = {}, e = {}) {
     return S === "1" || S === "true";
   }
   async function u(_, S, R, b = We(S), T = {}, C = {}) {
-    const D = e.buildAdminShellState(S, b, C), P = e.buildAdminBootstrapPayload(S, b, C), E = ht(S, C), L = lr(P), A = Xn(b), N = new URL(_.url).pathname, v = {
+    const D = e.buildAdminShellState(S, b, C), P = e.buildAdminBootstrapPayload(S, b, C), E = yt(S, C), L = ur(P), A = Xn(b), N = new URL(_.url).pathname, v = {
       ...T,
       shellState: D,
       initHealth: b,
@@ -4088,7 +4088,7 @@ function Pd(o = {}, e = {}) {
     return new Response(_.method === "HEAD" ? null : x, { headers: e.buildAdminHtmlResponseHeaders("", "no-store, max-age=0") });
   }
   async function f(_, S, R, b = We(S), T = e.resolveAdminShellIndexUrl(S), C = {}) {
-    const D = mr(), P = e.buildAdminShellState(S, b, C), E = e.buildAdminBootstrapPayload(S, b, C), L = ht(S, C), A = {
+    const D = pr(), P = e.buildAdminShellState(S, b, C), E = e.buildAdminBootstrapPayload(S, b, C), L = yt(S, C), A = {
       releaseTag: L.assetRevision || L.releaseTag,
       assetRevision: L.assetRevision || L.releaseTag,
       adminPath: E.adminPath,
@@ -4194,10 +4194,10 @@ function Pd(o = {}, e = {}) {
     return R === S ? _ : new TextEncoder().encode(R);
   }
   async function h(_, S, R, b = null, T = {}) {
-    const C = pt(b?.releaseTag), D = String(b?.assetKey || "").trim();
+    const C = gt(b?.releaseTag), D = String(b?.assetKey || "").trim();
     if (!C || !D) return m("Release vendor asset not found", 404);
     if (C === e.ADMIN_BUNDLED_INDEX_ASSET_REVISION) return y(_, S, D);
-    const P = mr(), E = Wu(C);
+    const P = pr(), E = Gu(C);
     if (!E) return m("Local index vendor asset not found", 404);
     const L = await t.getAdminIndexUploadRecord(t.getKV(S), E);
     if (!L) return m("Local index vendor asset not found", 404);
@@ -4230,7 +4230,7 @@ function Pd(o = {}, e = {}) {
     const U = await kn(O, e.ADMIN_RELEASE_VENDOR_MAX_BYTES), F = U.bytes;
     if (U.exceeded || !F || F > e.ADMIN_RELEASE_VENDOR_MAX_BYTES) return m(`Release vendor asset payload invalid: ${F} bytes`, 502);
     const M = new Headers({ "Cache-Control": x }), k = e.normalizeEtagToken(O.headers.get("ETag") || ""), j = e.normalizeAdminHttpDateHeader(O.headers.get("Last-Modified") || "");
-    W && M.set("Content-Type", W), k && M.set("ETag", e.formatAdminHtmlEtag(k)), j && M.set("Last-Modified", j), M.set(e.ADMIN_RELEASE_VENDOR_CACHED_AT_HEADER, String(B())), M.set(e.ADMIN_RELEASE_VENDOR_SOURCE_HASH_HEADER, ie(v.upstreamUrl));
+    W && M.set("Content-Type", W), k && M.set("ETag", e.formatAdminHtmlEtag(k)), j && M.set("Last-Modified", j), M.set(e.ADMIN_RELEASE_VENDOR_CACHED_AT_HEADER, String($())), M.set(e.ADMIN_RELEASE_VENDOR_SOURCE_HASH_HEADER, ie(v.upstreamUrl));
     const q = new Response(g(U.bodyBytes), {
       status: 200,
       headers: M
@@ -4308,7 +4308,7 @@ function K(o, e, t = 400, r = null, a = {}) {
   };
   return r != null && (n.error.details = r), ee(n, t, a);
 }
-async function xd(o) {
+async function Od(o) {
   const e = new Headers(o.headers || {});
   if (e.set("Content-Type", "application/json; charset=utf-8"), e.set("Cache-Control", "no-store, max-age=0"), Object.entries(la).forEach(([c, l]) => e.set(c, l)), Me(e), o.ok) return new Response(o.body, {
     status: o.status,
@@ -4353,7 +4353,7 @@ function rc(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "summary" || e === "kv" || e === "d1" ? e : "";
 }
-function Od(o = []) {
+function vd(o = []) {
   const e = [], t = /* @__PURE__ */ new Set();
   for (const r of Array.isArray(o) ? o : [o]) {
     const a = rc(r);
@@ -4361,53 +4361,53 @@ function Od(o = []) {
   }
   return e;
 }
-function vd(o = {}) {
+function Fd(o = {}) {
   return tc.some(({ configKey: e }) => ma(o, e));
 }
 function ac(o = {}, e = o) {
   const t = o && typeof o == "object" ? o : {}, r = e && typeof e == "object" ? e : {};
-  return t.tgDailyReportEnabled === !0 && !vd(r);
+  return t.tgDailyReportEnabled === !0 && !Fd(r);
 }
-function Fd(o = {}, e = {}) {
+function Ud(o = {}, e = {}) {
   const t = o && typeof o == "object" ? o : {};
   return ac(t, e && typeof e == "object" ? e : {}) ? (t.tgDailyReportSummaryEnabled = !0, t.tgDailyReportKvEnabled = !1, t.tgDailyReportD1Enabled = !1, t) : (t.tgDailyReportSummaryEnabled = t.tgDailyReportSummaryEnabled === !0, t.tgDailyReportKvEnabled = t.tgDailyReportKvEnabled === !0, t.tgDailyReportD1Enabled = t.tgDailyReportD1Enabled === !0, t);
 }
 function nc(o = {}, e = o, t = {}) {
-  const r = o && typeof o == "object" ? o : {}, a = Od(t?.reportKinds);
+  const r = o && typeof o == "object" ? o : {}, a = vd(t?.reportKinds);
   if (a.length > 0) return a;
   const n = tc.filter(({ configKey: s }) => r[s] === !0).map(({ kind: s }) => s);
   return n.length > 0 ? n : t?.fallbackAllWhenLegacy === !0 && ac(r, e) ? ["summary"] : [];
 }
-function Ud(o = {}) {
+function kd(o = {}) {
   return vr(o?.routingDecisionMode);
 }
 function Fr(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "legacy" || e === "simplified" ? e : "inherit";
 }
-function kd(o = {}, e = {}) {
+function Hd(o = {}, e = {}) {
   const t = Fr(o?.routingDecisionMode);
-  return t === "inherit" ? Ud(e) : t;
+  return t === "inherit" ? kd(e) : t;
 }
-function ur(o) {
+function dr(o) {
   const e = String(o ?? "").trim();
   if (!e) return "";
   if (!/^\d{1,5}$/.test(e)) return null;
   const t = Number(e);
   return !Number.isInteger(t) || t < 1 || t > 65535 ? null : String(t);
 }
-function Hd(o) {
+function $d(o) {
   return o === "http:" ? "80" : o === "https:" ? "443" : "";
 }
 function Bd(o) {
   const e = String(o?.username || ""), t = String(o?.password || "");
   return !e && !t ? "" : `${e}${t ? `:${t}` : ""}@`;
 }
-function $d(o, e = "") {
+function Kd(o, e = "") {
   if (!(o instanceof URL)) return "";
   const t = String(o.protocol || "").trim().toLowerCase();
   if (!["http:", "https:"].includes(t)) return "";
-  const r = ur(e);
+  const r = dr(e);
   if (r === null) return "";
   const a = String(o.hostname || "").trim();
   if (!a) return "";
@@ -4420,13 +4420,13 @@ function bs(o, e = "", t = "") {
   try {
     const a = new URL(r);
     if (!["http:", "https:"].includes(a.protocol)) return null;
-    const n = ur(a.port), s = ur(e), i = ur(t);
-    return n === null || s === null || i === null ? null : $d(a, n || s || i || Hd(a.protocol)) || null;
+    const n = dr(a.port), s = dr(e), i = dr(t);
+    return n === null || s === null || i === null ? null : Kd(a, n || s || i || $d(a.protocol)) || null;
   } catch {
     return null;
   }
 }
-function Kd(o = "") {
+function zd(o = "") {
   const e = String(o || "").trim();
   if (!e) return !1;
   try {
@@ -4451,7 +4451,7 @@ function Es(o = "") {
   if (!e) return !1;
   try {
     const t = new URL(e);
-    return ["http:", "https:"].includes(t.protocol) ? !Kd(e) : !1;
+    return ["http:", "https:"].includes(t.protocol) ? !zd(e) : !1;
   } catch {
     return !1;
   }
@@ -4483,10 +4483,10 @@ function hn(o) {
 function ze(o) {
   return rt(o) ? String(o.absoluteBasePrefix || o.originText || "").trim() : "";
 }
-function zd(o = []) {
+function Wd(o = []) {
   return ie(Z((Array.isArray(o) ? o : []).map((e) => ze(e)).filter(Boolean)));
 }
-function Wd(o = []) {
+function Gd(o = []) {
   return new Set((Array.isArray(o) ? o : []).map((e) => ze(e)).filter(Boolean)).size;
 }
 function Da(o = "", e = H.Defaults.HedgeProbePath) {
@@ -4508,7 +4508,7 @@ function Rs(o = "") {
   const e = String(o || "");
   return e ? e.startsWith("?") ? e : `?${e}` : "";
 }
-function Gd(o = "GET", e = {}, t = {}) {
+function Vd(o = "GET", e = {}, t = {}) {
   const r = String(o || "GET").toUpperCase();
   return !(r !== "GET" && r !== "HEAD" || e?.isSegment !== !0 || e?.isWsUpgrade === !0 || t.playbackRelayTargetUrl instanceof URL || t.protocolFallbackRetry === !0 || t.isExternalRedirect === !0);
 }
@@ -4517,7 +4517,7 @@ var ko = ["proxyMode", "mode"], Ho = [
   "sourceDirect",
   "directSource",
   "direct2xx"
-], Vd = [
+], jd = [
   "wangpanMode",
   "videoThrottling",
   "interceptMs"
@@ -4526,10 +4526,10 @@ var ko = ["proxyMode", "mode"], Ho = [
   proxy_a: "__proxy-a",
   proxy_b: "__proxy-b"
 });
-function jd(o = {}) {
+function qd(o = {}) {
   const e = o && typeof o == "object" && !Array.isArray(o) ? o : {}, t = [];
   let r = !1;
-  const a = ur(e.port), n = Array.isArray(e.lines) ? e.lines.reduce((i, c) => i + (ur(c?.port) ? 1 : 0), 0) : 0, s = Array.isArray(e.lines) && e.lines.length ? e.lines.reduce((i, c) => ur(c?.port) || a ? i : i + (Es(c?.target) ? 1 : 0), 0) : a ? 0 : String(e.target || "").split(",").map((i) => i.trim()).filter(Boolean).reduce((i, c) => i + (Es(c) ? 1 : 0), 0);
+  const a = dr(e.port), n = Array.isArray(e.lines) ? e.lines.reduce((i, c) => i + (dr(c?.port) ? 1 : 0), 0) : 0, s = Array.isArray(e.lines) && e.lines.length ? e.lines.reduce((i, c) => dr(c?.port) || a ? i : i + (Es(c?.target) ? 1 : 0), 0) : a ? 0 : String(e.target || "").split(",").map((i) => i.trim()).filter(Boolean).reduce((i, c) => i + (Es(c) ? 1 : 0), 0);
   for (const i of ko) {
     if (!Object.prototype.hasOwnProperty.call(e, i)) continue;
     t.push(i);
@@ -4543,10 +4543,10 @@ function jd(o = {}) {
   }
   for (const i of Ho)
     Object.prototype.hasOwnProperty.call(e, i) && (t.push(i), e[i] === !0 && (r = !0));
-  for (const i of Vd)
+  for (const i of jd)
     Object.prototype.hasOwnProperty.call(e, i) && t.push(i);
   return {
-    legacyKeysPresent: rr(t),
+    legacyKeysPresent: ar(t),
     shouldAddToSourceDirectNodes: r,
     topLevelPortPresent: a !== null && a !== "",
     linePortCount: n,
@@ -4554,7 +4554,7 @@ function jd(o = {}) {
     defaultPortLineCount: s
   };
 }
-function qd(o, e = {}) {
+function Xd(o, e = {}) {
   const t = Kr(o);
   return {
     mode: t,
@@ -4562,35 +4562,35 @@ function qd(o, e = {}) {
     forceVideoProxy: t === "proxy"
   };
 }
-function Xd(o = {}) {
+function Yd(o = {}) {
   return bi(o?.defaultMediaAuthMode);
 }
 function Xa(o = {}) {
   return ma(o, "defaultPlaybackInfoMode") ? qt(o?.defaultPlaybackInfoMode) : Reflect.get(o, "playbackInfoAutoProxy") !== void 0 ? Reflect.get(o, "playbackInfoAutoProxy") !== !1 ? "rewrite" : "passthrough" : Reflect.get(o, "playbackInfoBlockWangpanProxy") !== void 0 ? "rewrite" : H.Defaults.DefaultPlaybackInfoMode;
 }
-function Yd(o = {}) {
+function Jd(o = {}) {
   return qt(Xa(o));
 }
-function Jd(o = {}) {
+function Qd(o = {}) {
   return Ao(o?.defaultRealClientIpMode);
 }
-function Qd(o = {}, e = {}) {
-  const t = o || {}, r = o && typeof o == "object" && Object.prototype.hasOwnProperty.call(o, "mediaAuthMode") ? Gt(t.mediaAuthMode) : "auto";
-  return r === "inherit" ? Xd(e) : r;
-}
 function Zd(o = {}, e = {}) {
-  const t = o || {}, r = o && typeof o == "object" && Object.prototype.hasOwnProperty.call(o, "playbackInfoMode") ? Pr(t.playbackInfoMode) : "inherit";
+  const t = o || {}, r = o && typeof o == "object" && Object.prototype.hasOwnProperty.call(o, "mediaAuthMode") ? Gt(t.mediaAuthMode) : "auto";
   return r === "inherit" ? Yd(e) : r;
 }
 function ef(o = {}, e = {}) {
-  const t = o || {}, r = o && typeof o == "object" && Object.prototype.hasOwnProperty.call(o, "realClientIpMode") ? Mr(t.realClientIpMode) : "forward";
+  const t = o || {}, r = o && typeof o == "object" && Object.prototype.hasOwnProperty.call(o, "playbackInfoMode") ? Pr(t.playbackInfoMode) : "inherit";
   return r === "inherit" ? Jd(e) : r;
 }
 function tf(o = {}, e = {}) {
+  const t = o || {}, r = o && typeof o == "object" && Object.prototype.hasOwnProperty.call(o, "realClientIpMode") ? Mr(t.realClientIpMode) : "forward";
+  return r === "inherit" ? Qd(e) : r;
+}
+function rf(o = {}, e = {}) {
   const t = o || {};
   return (o && typeof o == "object" && Object.prototype.hasOwnProperty.call(o, "hedgeProbePath") ? da(t.hedgeProbePath) : "") || Da(e?.hedgeProbePath, H.Defaults.HedgeProbePath);
 }
-function rf(o) {
+function af(o) {
   const e = Ao(typeof o == "string" ? o : o?.realClientIpMode);
   return e === "forward" ? "full" : e === "strip" ? "real-ip-only" : e === "disable" ? "none" : "full";
 }
@@ -4598,7 +4598,7 @@ function ic(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "proxy_a" || e === "__proxy-a" ? "proxy_a" : e === "proxy_b" || e === "__proxy-b" ? "proxy_b" : "main";
 }
-function af(o = "main") {
+function nf(o = "main") {
   return Zn[ic(o)] || "";
 }
 function cc(o = "") {
@@ -4626,15 +4626,15 @@ function ca(o = "") {
 function Ia(o = {}) {
   return o.ENI_KV || o.KV || o.EMBY_KV || o.EMBY_PROXY || null;
 }
-function nf(o = {}) {
+function of(o = {}) {
   return o.DB || o.D1 || o.PROXY_LOGS || null;
 }
-var of = 16384;
-async function yt(o, e) {
+var sf = 16384;
+async function St(o, e) {
   const t = new TextEncoder(), r = Date.now();
   let a = te.CryptoKeyCache.get(o);
   for ((!a || a.exp <= r) && (a = {
-    key: await Bn().importKey("raw", t.encode(o), {
+    key: await $n().importKey("raw", t.encode(o), {
       name: "HMAC",
       hash: "SHA-256"
     }, !1, ["sign"]),
@@ -4644,10 +4644,10 @@ async function yt(o, e) {
     if (s === void 0) break;
     te.CryptoKeyCache.delete(s);
   }
-  const n = await Bn().sign("HMAC", a.key, t.encode(e));
+  const n = await $n().sign("HMAC", a.key, t.encode(e));
   return btoa(String.fromCharCode(...new Uint8Array(n))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-var sf = class {
+var cf = class {
   constructor({ actionHandlers: o, bindingService: e, configReader: t, repository: r, requestModel: a, shellService: n }) {
     this.actionHandlers = Object.freeze({ ...o }), this.bindingService = e, this.configReader = t, this.repository = r, this.requestModel = a, this.shellService = n, this.actionAliases = Object.freeze({
       import: "saveOrImport",
@@ -4674,9 +4674,9 @@ var sf = class {
     if (i !== "POST" || !Lr(r.pathnameLower, r.adminPathLower)) return null;
     if (!await this.#a(o, e)) return K("UNAUTHORIZED", "未授权", 401);
     try {
-      return await xd(await this.#s(o, e, t));
+      return await Od(await this.#s(o, e, t));
     } catch (g) {
-      const h = Zl(g, {
+      const h = eu(g, {
         code: "INTERNAL_ERROR",
         message: "Server Error",
         status: 500
@@ -4759,13 +4759,13 @@ var sf = class {
     };
   }
   async #l(o, e) {
-    const t = o.headers.get("cf-connecting-ip") || "unknown", r = this.repository.getDB(e), a = Cd(e), n = await this.configReader.getRuntimeConfig(e), s = Math.max(1, parseInt(n.jwtExpiryDays) || 30) * 86400;
+    const t = o.headers.get("cf-connecting-ip") || "unknown", r = this.repository.getDB(e), a = wd(e), n = await this.configReader.getRuntimeConfig(e), s = Math.max(1, parseInt(n.jwtExpiryDays) || 30) * 86400;
     try {
       const i = await ge(this.repository.getAuthFailureEntry(r, t), "auth.login.read_auth_failure", { ip: t }, null), c = Math.max(0, Number(i?.failCount) || 0);
       if (c >= H.Defaults.MaxLoginAttempts) return K("TOO_MANY_ATTEMPTS", "账户已锁定，请稍后再试", 429);
       let l = "";
       if ((o.headers.get("content-type") || "").includes("application/json")) {
-        const u = await we(o, of);
+        const u = await we(o, sf);
         if (u.exceeded) return K("REQUEST_TOO_LARGE", "请求体过大", 413);
         const f = JSON.parse(u.text || "{}");
         l = typeof f.password == "string" ? f.password : "";
@@ -4783,7 +4783,7 @@ var sf = class {
       const d = c + 1;
       return await ge(this.repository.upsertAuthFailureEntry(r, t, {
         failCount: d,
-        expiresAt: B() + H.Defaults.LoginLockDuration * 1e3
+        expiresAt: $() + H.Defaults.LoginLockDuration * 1e3
       }), "auth.login.write_auth_failure", {
         ip: t,
         nextFailCount: d
@@ -4834,7 +4834,7 @@ var sf = class {
     }
   }
   async #f(o, e) {
-    return yt(o, e);
+    return St(o, e);
   }
   #m(o, e) {
     return this.shellService.renderLandingPage(o, e);
@@ -4877,12 +4877,12 @@ function uc(o = {}, e = {}, t = {}) {
   if (r === "image_poster" && o?.logWriteImagePoster !== !0 || r === "media_metadata" && o?.logWriteMediaMetadata !== !0) return !1;
   if (t.statusFinal === !1) return !0;
   const a = Number(e.statusCode) || 0;
-  return !(Bo(o?.logWriteMode) === "error" && (a < 400 || a >= 600));
-}
-function cf(o = "", e = "") {
-  return lc(o, e) === "playback_info";
+  return !($o(o?.logWriteMode) === "error" && (a < 400 || a >= 600));
 }
 function lf(o = "", e = "") {
+  return lc(o, e) === "playback_info";
+}
+function uf(o = "", e = "") {
   const t = String(o || "").trim().toLowerCase(), r = String(e || "").trim().toLowerCase();
   return r === "stream" || r === "segment" || r === "manifest" ? !0 : /\/stream(?:$|[/?])/.test(t) || t.includes("/master.m3u8") || /\/videos\/[^/]+\/(?:original|download|file)(?:$|[/?])/.test(t) || /\/items\/[^/]+\/download(?:$|[/?])/.test(t) || t.includes("static=true") || t.includes("download=true");
 }
@@ -4893,14 +4893,14 @@ function fc(o) {
   const e = String(o || "").trim().toLowerCase();
   return e === "fts" ? "fts" : e === "like" ? "like" : H.Defaults.LogSearchMode;
 }
-function Bo(o) {
+function $o(o) {
   return String(o || "").trim().toLowerCase() === "error" ? "error" : H.Defaults.LogWriteMode;
 }
-function uf(o) {
+function df(o) {
   const e = String(o || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   return e === "playback" || e === "playback_info" ? "playback_info" : e === "image" ? "image" : e === "api" ? "api" : e === "auth" ? "auth" : "";
 }
-function df(o) {
+function ff(o) {
   const e = String(o || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   return e === "4xx" || e === "status_4xx" ? "4xx" : e === "5xx" || e === "status_5xx" ? "5xx" : "";
 }
@@ -4908,11 +4908,11 @@ function Ts(o) {
   const e = String(o || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   return e === "direct" ? "direct" : e === "proxy" || e === "proxied" ? "proxy" : "";
 }
-function ff(o = "") {
+function mf(o = "") {
   const e = String(o || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   return e === "connect_timeout" ? "connect_timeout" : e === "idle_timeout" ? "idle_timeout" : e === "tls_handshake_failed" ? "tls_handshake_failed" : e === "http_version_fallback" ? "http_version_fallback" : e === "redirect_loop" ? "redirect_loop" : e === "redirect_limit_exceeded" ? "redirect_limit_exceeded" : e === "range_unsatisfied" ? "range_unsatisfied" : e === "upstream_4xx" ? "upstream_4xx" : e === "upstream_5xx" ? "upstream_5xx" : e === "unknown_fetch_error" ? "unknown_fetch_error" : "";
 }
-var mf = Object.freeze({
+var pf = Object.freeze({
   400: Object.freeze({
     code: "bad_request",
     text: "请求格式无效或参数不符合上游要求"
@@ -4994,13 +4994,13 @@ var mf = Object.freeze({
     text: "源站 DNS 解析或 Cloudflare 到源站的访问链路存在致命错误"
   })
 });
-function pf(o) {
+function gf(o) {
   const e = Math.trunc(Number(o) || 0);
   if (!Number.isFinite(e) || e <= 0) return {
     code: null,
     text: null
   };
-  const t = mf[e];
+  const t = pf[e];
   return t ? {
     code: t.code,
     text: t.text
@@ -5009,22 +5009,22 @@ function pf(o) {
     text: null
   };
 }
-function gf(o) {
+function hf(o) {
   const e = String(o || "").trim();
   return e ? /\b(?:AND|OR|NOT|NEAR)\b/i.test(e) || /(?:^|\s)(?:node_name|request_path|user_agent|error_detail)\s*:/i.test(e) || /(?:^|\s)[^\s"]+\*/.test(e) ? !0 : /^"(?:[^"]|"")+"$/.test(e) : !1;
 }
 function mc(o) {
   return `"${String(o || "").replace(/"/g, '""')}"`;
 }
-function hf(o) {
+function yf(o) {
   return `${mc(o)}*`;
 }
-function yf(o) {
+function Sf(o) {
   return String(o || "").replace(/(^|\s)((?:node_name|request_path|user_agent|error_detail)\s*:\s*)([^"\s()]+)(?=\s|$)/gi, (e, t, r, a) => `${t}${r}${mc(a)}`);
 }
-function Sf(o) {
+function _f(o) {
   const e = String(o || "").trim();
-  return e ? gf(e) ? yf(e) : e.split(/\s+/).filter(Boolean).map((t) => hf(t)).join(" AND ") : "";
+  return e ? hf(e) ? Sf(e) : e.split(/\s+/).filter(Boolean).map((t) => yf(t)).join(" AND ") : "";
 }
 function pc(o = null) {
   if (!o || typeof o != "object") return null;
@@ -5034,7 +5034,7 @@ function pc(o = null) {
     id: t
   };
 }
-function _f(o = null) {
+function bf(o = null) {
   return pc({
     timestamp: Number(o?.timestamp),
     id: Number(o?.id)
@@ -5046,17 +5046,17 @@ function fe(o) {
 function Nr(o) {
   return String(o || "").toLowerCase().replace(/["`[\]]/g, "").replace(/\s+/g, " ").trim();
 }
-function $o(o = "") {
+function Bo(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "paid" ? "paid" : e === "free" ? "free" : "";
 }
-function Sr(o = "") {
+function _r(o = "") {
   const e = String(o || "").trim().toUpperCase();
   return e === "A" || e === "AAAA" || e === "CNAME";
 }
 function Ha(o, e, t = {}) {
   const r = String(o || "").trim().toUpperCase(), a = String(e || "").trim(), n = t.allowCname !== !1;
-  if (!Sr(r)) return "Type 仅允许 A / AAAA / CNAME";
+  if (!_r(r)) return "Type 仅允许 A / AAAA / CNAME";
   if (!n && r === "CNAME") return "A 模式仅允许 A / AAAA";
   if (!a) return "Content 不能为空";
   if (r === "A" && !La(a)) return "A 记录 Content 必须是合法 IPv4 地址";
@@ -5067,15 +5067,15 @@ function Ha(o, e, t = {}) {
   }
   return "";
 }
-function bf(o = "") {
+function Ef(o = "") {
   const e = String(o || "").trim();
   return e ? Ha("CNAME", e) ? "" : e : "";
 }
-var Ef = [
+var Rf = [
   "logIncludeClientIp",
   "logIncludeColo",
   "logIncludeUa"
-], Rf = [
+], Tf = [
   "playbackInfoAutoProxy",
   "playbackInfoBlockWangpanProxy",
   "sameOriginRedirectProxy",
@@ -5086,15 +5086,15 @@ var Ef = [
   "enableWangpanDirect",
   "wangpandirect",
   "tgDailyReportTime"
-], gc = ["directSourceNodes", "nodeDirectList"], Tf = ["sourceSameOriginProxy", "forceExternalProxy"], hc = [
+], gc = ["directSourceNodes", "nodeDirectList"], Af = ["sourceSameOriginProxy", "forceExternalProxy"], hc = [
   "enableH2",
   "enableH3",
   "peakDowngrade"
 ], As = [
-  ...Ef,
   ...Rf,
-  ...gc,
   ...Tf,
+  ...gc,
+  ...Af,
   ...hc
 ], yc = {
   allowedFields: [
@@ -5414,7 +5414,7 @@ var Ef = [
     "logWriteMediaMetadata"
   ]
 };
-function Af(o = {}, e = {}) {
+function Cf(o = {}, e = {}) {
   for (const [t, r] of Object.entries(e.aliasFields || {}))
     if (!(o[t] !== void 0 && o[t] !== null) && Array.isArray(r)) {
       for (const a of r)
@@ -5425,7 +5425,7 @@ function Af(o = {}, e = {}) {
     }
   return o;
 }
-function Cf(o = {}, e = {}) {
+function wf(o = {}, e = {}) {
   const t = Array.isArray(e.allowedFields) ? e.allowedFields : [];
   if (!t.length) return o;
   const r = {};
@@ -5433,18 +5433,18 @@ function Cf(o = {}, e = {}) {
     Object.prototype.hasOwnProperty.call(o, a) && (r[a] = o[a]);
   return r;
 }
-function wf(o = {}, e = yc, t = {}) {
+function Lf(o = {}, e = yc, t = {}) {
   let r = o && typeof o == "object" && !Array.isArray(o) ? { ...o } : {};
-  r = Af(r, e);
+  r = Cf(r, e);
   for (const a of e.trimFields || [])
     r[a] === void 0 || r[a] === null || (r[a] = String(r[a]).trim());
   for (const [a, n] of Object.entries(e.arrayNormalizers || {}))
     Array.isArray(r[a]) && n === "nodeNameList" && typeof t.normalizeNodeNameList == "function" && (r[a] = t.normalizeNodeNameList(r[a]));
   for (const [a, n] of Object.entries(e.integerFields || {})) r[a] = me(r[a], n.fallback, n.min, n.max);
-  for (const [a, n] of Object.entries(e.numberFields || {})) r[a] = Ml(r[a], n.fallback, n.min, n.max);
+  for (const [a, n] of Object.entries(e.numberFields || {})) r[a] = Pl(r[a], n.fallback, n.min, n.max);
   for (const a of e.booleanTrueFields || []) r[a] = r[a] !== !1;
   for (const a of e.booleanFalseFields || []) r[a] = r[a] === !0;
-  return Cf(r, e);
+  return wf(r, e);
 }
 function Sc(o = {}) {
   const e = o && typeof o == "object" && !Array.isArray(o) ? o : {}, t = { ...e };
@@ -5459,7 +5459,7 @@ function Sc(o = {}) {
   if (!Object.prototype.hasOwnProperty.call(t, "sourceDirectNodes")) {
     for (const c of gc)
       if (Object.prototype.hasOwnProperty.call(e, c)) {
-        t.sourceDirectNodes = St(e[c]), r = !0, i(c, "sourceDirectNodes");
+        t.sourceDirectNodes = _t(e[c]), r = !0, i(c, "sourceDirectNodes");
         break;
       }
   }
@@ -5475,10 +5475,10 @@ function Sc(o = {}) {
   return {
     config: t,
     migrated: r,
-    legacyKeysPresent: rr(a),
-    deletedLegacyFieldCount: rr(a).length,
-    migratedConfigKeys: rr(n),
-    migratedKeyMap: Object.fromEntries(Object.entries(s).map(([c, l]) => [c, rr(l)]))
+    legacyKeysPresent: ar(a),
+    deletedLegacyFieldCount: ar(a).length,
+    migratedConfigKeys: ar(n),
+    migratedKeyMap: Object.fromEntries(Object.entries(s).map(([c, l]) => [c, ar(l)]))
   };
 }
 function _c(o = "") {
@@ -5489,14 +5489,14 @@ function se(o = {}) {
   return bc(e);
 }
 function bc(o = {}) {
-  const e = wf({
+  const e = Lf({
     ...o,
     defaultPlaybackInfoMode: ma(o, "defaultPlaybackInfoMode") ? Reflect.get(o, "defaultPlaybackInfoMode") : Xa(o),
     protocolStrategy: ma(o, "protocolStrategy") ? Reflect.get(o, "protocolStrategy") : Uo(o)
-  }, yc, { normalizeNodeNameList: St });
-  e.prewarmDepth = dc(e.prewarmDepth), e.hedgeProbePath = Da(e.hedgeProbePath, H.Defaults.HedgeProbePath), e.dnsDefaultFallbackCname = bf(e.dnsDefaultFallbackCname), e.defaultHostPrefixCnameTarget = Xt(e.defaultHostPrefixCnameTarget), e.settingsExperienceMode = String(e.settingsExperienceMode || "").trim().toLowerCase() === "expert" ? "expert" : "novice", Object.prototype.hasOwnProperty.call(e, "adminUiSkin") && (e.adminUiSkin = _c(e.adminUiSkin)), e.cfQuotaPlanOverride = $o(e.cfQuotaPlanOverride), e.logSearchMode = fc(e.logSearchMode), e.logWriteMode = Bo(e.logWriteMode), e.routingDecisionMode = vr(e.routingDecisionMode), e.protocolStrategy = ec(e.protocolStrategy), e.defaultPlaybackInfoMode = qt(e.defaultPlaybackInfoMode), e.defaultRealClientIpMode = Ao(e.defaultRealClientIpMode), e.defaultMediaAuthMode = bi(e.defaultMediaAuthMode), e.scheduleUtcOffsetMinutes = ke(e.scheduleUtcOffsetMinutes), e.tgDailyReportClockTimes = Dt(e.tgDailyReportClockTimes, H.Defaults.TgDailyReportClockTimes);
+  }, yc, { normalizeNodeNameList: _t });
+  e.prewarmDepth = dc(e.prewarmDepth), e.hedgeProbePath = Da(e.hedgeProbePath, H.Defaults.HedgeProbePath), e.dnsDefaultFallbackCname = Ef(e.dnsDefaultFallbackCname), e.defaultHostPrefixCnameTarget = Xt(e.defaultHostPrefixCnameTarget), e.settingsExperienceMode = String(e.settingsExperienceMode || "").trim().toLowerCase() === "expert" ? "expert" : "novice", Object.prototype.hasOwnProperty.call(e, "adminUiSkin") && (e.adminUiSkin = _c(e.adminUiSkin)), e.cfQuotaPlanOverride = Bo(e.cfQuotaPlanOverride), e.logSearchMode = fc(e.logSearchMode), e.logWriteMode = $o(e.logWriteMode), e.routingDecisionMode = vr(e.routingDecisionMode), e.protocolStrategy = ec(e.protocolStrategy), e.defaultPlaybackInfoMode = qt(e.defaultPlaybackInfoMode), e.defaultRealClientIpMode = Ao(e.defaultRealClientIpMode), e.defaultMediaAuthMode = bi(e.defaultMediaAuthMode), e.scheduleUtcOffsetMinutes = ke(e.scheduleUtcOffsetMinutes), e.tgDailyReportClockTimes = Dt(e.tgDailyReportClockTimes, H.Defaults.TgDailyReportClockTimes);
   const t = et(e.indexUrl);
-  return e.indexUrl = t ? Vr(t) : "", Fd(e, o), e;
+  return e.indexUrl = t ? Vr(t) : "", Ud(e, o), e;
 }
 var Ec = [
   "cfApiToken",
@@ -5509,11 +5509,11 @@ function Cs(o = {}) {
   for (const t of Ec) delete e[t];
   return e;
 }
-function ft(o = {}) {
+function mt(o = {}) {
   return se(o);
 }
 function Rc(o = {}, e = {}) {
-  const t = $(o) ? { ...o } : {}, r = se(e);
+  const t = B(o) ? { ...o } : {}, r = se(e);
   for (const a of Ec)
     Object.prototype.hasOwnProperty.call(t, a) || String(r[a] || "").length > 0 && (t[a] = r[a]);
   return !Object.prototype.hasOwnProperty.call(t, "adminUiSkin") && r.adminUiSkin && (t.adminUiSkin = r.adminUiSkin), t;
@@ -5522,7 +5522,7 @@ function In(o = {}, e = {}) {
   const t = Rc(o, e), r = et(se(e).indexUrl);
   return t.indexUrl = r ? Vr(r) : "", t;
 }
-function Lf(o = "", e = {}) {
+function Nf(o = "", e = {}) {
   const t = String(o || "").trim();
   if (!t) return;
   const r = t.split(".").pop() || "", a = ie(Z(se(e)));
@@ -5533,7 +5533,7 @@ function Lf(o = "", e = {}) {
     });
 }
 var Mn = 8;
-function Nf(o = {}, e = {}) {
+function Df(o = {}, e = {}) {
   const t = se({}), r = se(o), a = [];
   for (const n of Tc(r, e)) {
     const s = String(n?.key || "");
@@ -5541,8 +5541,8 @@ function Nf(o = {}, e = {}) {
   }
   return a.sort();
 }
-function Df(o = {}, e = {}, t = {}) {
-  const r = Nf(e, t);
+function If(o = {}, e = {}, t = {}) {
+  const r = Df(e, t);
   if (r.length === 0 || o?.confirmMassReset === !0 || r.length <= Mn) return r;
   throw Lt("config.write.rejected", {
     resetCount: r.length,
@@ -5555,7 +5555,7 @@ function Df(o = {}, e = {}, t = {}) {
     budget: Mn
   });
 }
-function If(o = {}) {
+function Mf(o = {}) {
   const e = Sc(o);
   return {
     cleanedConfig: bc(e.config),
@@ -5588,12 +5588,12 @@ function Tc(o = {}, e = {}) {
     });
   return n;
 }
-function Mf(o = [], e = 20) {
+function Pf(o = [], e = 20) {
   const t = Math.max(1, Number(e) || 20);
   return [...new Set((Array.isArray(o) ? o : [o]).map((r) => String(r ?? "").trim()).filter(Boolean))].slice(0, t);
 }
-function mt(o = "", e = "", t = [], r = {}) {
-  const a = Mf(t, r.limit), n = Number(r.count), s = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : a.length, i = String(r.note || "").trim();
+function pt(o = "", e = "", t = [], r = {}) {
+  const a = Pf(t, r.limit), n = Number(r.count), s = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : a.length, i = String(r.note || "").trim();
   return {
     key: String(o || "").trim(),
     label: String(e || "").trim(),
@@ -5605,16 +5605,16 @@ function mt(o = "", e = "", t = [], r = {}) {
   };
 }
 function Re(o, e, t = "", r = "", a = [], n = 0, s = "") {
-  return e && o.push(mt(t, r, a, {
+  return e && o.push(pt(t, r, a, {
     count: n,
     note: s
   })), o;
 }
-function Pf(o = {}) {
-  const e = [], t = rr(o.configFieldTargets || []);
+function xf(o = {}) {
+  const e = [], t = ar(o.configFieldTargets || []);
   if (t.length > 0) {
     const i = [];
-    o.sourceDirectNodesFromLegacyNodes === !0 && i.push("包含节点遗留直连标记折叠进 sourceDirectNodes"), e.push(mt("config_current_fields", "全局设置当前字段", t, {
+    o.sourceDirectNodesFromLegacyNodes === !0 && i.push("包含节点遗留直连标记折叠进 sourceDirectNodes"), e.push(pt("config_current_fields", "全局设置当前字段", t, {
       count: t.length,
       note: i.join("；") || "会把旧版配置别名收敛到当前 schema。"
     }));
@@ -5622,32 +5622,32 @@ function Pf(o = {}) {
   const r = Math.max(0, Math.floor(Number(o.migratedTopLevelPortNodeCount) || 0)), a = Math.max(0, Math.floor(Number(o.migratedLinePortCount) || 0)), n = Math.max(0, Math.floor(Number(o.migratedDefaultPortNodeCount) || 0)), s = Math.max(0, Math.floor(Number(o.migratedDefaultPortLineCount) || 0));
   if (r > 0 || a > 0 || n > 0 || s > 0) {
     const i = [];
-    r > 0 && i.push(`旧版顶层 node.port 节点 ${r} 个`), a > 0 && i.push(`旧版 lines[].port 线路 ${a} 条`), n > 0 && i.push(`隐式默认端口节点 ${n} 个`), s > 0 && i.push(`按协议补齐默认端口线路 ${s} 条`), e.push(mt("node_current_fields", "节点当前字段", ["lines[].target"], {
+    r > 0 && i.push(`旧版顶层 node.port 节点 ${r} 个`), a > 0 && i.push(`旧版 lines[].port 线路 ${a} 条`), n > 0 && i.push(`隐式默认端口节点 ${n} 个`), s > 0 && i.push(`按协议补齐默认端口线路 ${s} 条`), e.push(pt("node_current_fields", "节点当前字段", ["lines[].target"], {
       count: 1,
       note: `会把端口统一收敛到当前字段。${i.join("，")}。`
     }));
   }
   return e;
 }
-function xf(o = []) {
+function Of(o = []) {
   return (Array.isArray(o) ? o : []).map((e) => e?.name || e?.id);
 }
 async function De(o, e, t = {}) {
   if (!o) return null;
-  const r = String(e || "").trim(), a = $(t) ? t : {};
+  const r = String(e || "").trim(), a = B(t) ? t : {};
   try {
     return Object.prototype.hasOwnProperty.call(a, "type") ? await o.get(r, { type: a.type }) : await o.get(r);
   } catch (n) {
     throw hi("get", { key: r }, le(n));
   }
 }
-async function Of(o, e = {}) {
+async function vf(o, e = {}) {
   if (!o || typeof o.list != "function") return {
     keys: [],
     list_complete: !0,
     cursor: ""
   };
-  const t = $(e) ? e : {}, r = String(t.prefix || "").trim(), a = String(t.cursor || "").trim();
+  const t = B(e) ? e : {}, r = String(t.prefix || "").trim(), a = String(t.cursor || "").trim();
   try {
     return a ? await o.list({
       prefix: r,
@@ -5657,7 +5657,7 @@ async function Of(o, e = {}) {
     throw hi("list", { prefix: r }, le(n));
   }
 }
-var vf = "sys:theme";
+var Ff = "sys:theme";
 function Ac(o, e = {}) {
   const t = String(o || "").trim(), r = t.toLowerCase(), a = String(e.zoneId || "").trim(), n = {
     status: "CF 查询失败",
@@ -5697,7 +5697,7 @@ async function Le(o) {
   const e = Ia(o);
   if (!e) return {};
   const t = Fo(o), r = gn(o), a = r.ConfigCache;
-  if (a?.exp > B() && a.data) return a.data;
+  if (a?.exp > $() && a.data) return a.data;
   const n = r.RuntimeConfigCacheGeneration;
   return await pn(r.SingleFlightTasks, tt([
     "runtime_config",
@@ -5705,7 +5705,7 @@ async function Le(o) {
     n
   ]), async () => {
     const s = r.ConfigCache;
-    if (s?.exp > B() && s.data) return s.data;
+    if (s?.exp > $() && s.data) return s.data;
     const i = s?.data && typeof s.data == "object" ? s.data : a?.data && typeof a.data == "object" ? a.data : null;
     let c = i || {};
     try {
@@ -5714,13 +5714,13 @@ async function Le(o) {
       const d = i && typeof i == "object";
       Ne("runtime_config.load_failed", l, {
         cacheNamespace: t,
-        configKey: vf,
+        configKey: Ff,
         usedCachedConfig: d === !0
       }), c = d ? i : se({});
     }
     return r.RuntimeConfigCacheGeneration === n && (r.ConfigCache = {
       data: c,
-      exp: B() + H.Defaults.CacheTTL,
+      exp: $() + H.Defaults.CacheTTL,
       namespace: t
     }), c;
   });
@@ -5729,15 +5729,15 @@ async function pe(o) {
   const e = Ia(o);
   return e ? await Cc(e) : {};
 }
-function Ff(o = {}, e = {}) {
+function Uf(o = {}, e = {}) {
   const { indexRepository: t } = o;
   async function r(f, m, p, g = We(m), h = null) {
-    const y = $(h) ? se(h) : se(await pe(m)), _ = await t.getAdminActiveIndexRecord(t.getKV(m)), S = _ ? se({
+    const y = B(h) ? se(h) : se(await pe(m)), _ = await t.getAdminActiveIndexRecord(t.getKV(m)), S = _ ? se({
       ...y,
       indexUrl: _.sourceUrl
     }) : y;
     if (e.isAdminIndexSetupForced(f)) return e.renderAdminIndexSetupPage(f, m, p, g, S, "manual_setup_requested");
-    const R = ht(m, S);
+    const R = yt(m, S);
     if (!R.indexUrl) {
       try {
         const T = await e.renderBundledAdminPage(f, m, p, g, S);
@@ -5791,7 +5791,7 @@ function Ff(o = {}, e = {}) {
     return f?.ok === !0 || Number(f?.status) === 304;
   }
   async function i(f, m, p = We(m), g = null) {
-    const h = $(g) ? se(g) : se(await pe(m)), y = ht(m, h), _ = !y.indexUrl;
+    const h = B(g) ? se(g) : se(await pe(m)), y = yt(m, h), _ = !y.indexUrl;
     if (!y.indexUrl && !(m?.ASSETS && typeof m.ASSETS.fetch == "function")) return K("ADMIN_INDEX_NOT_CONFIGURED", "管理台 index.html 尚未配置", 409);
     const S = [], R = { waitUntil(O) {
       S.push(Promise.resolve(O));
@@ -5799,7 +5799,7 @@ function Ff(o = {}, e = {}) {
     T.pathname = b, T.search = "";
     const C = await (_ ? e.renderBundledAdminPage(n(T), m, R, p, h) : e.renderRemoteAdminPage(n(T), m, R, p, y.indexUrl, h));
     await Promise.all(S.splice(0));
-    const D = mr(), P = _ ? e.ADMIN_BUNDLED_INDEX_ASSET_REVISION : y.assetRevision || y.releaseTag, E = y.isLocalUpload ? await t.getAdminIndexUploadRecord(t.getKV(m), y.localUploadRevision) : null;
+    const D = pr(), P = _ ? e.ADMIN_BUNDLED_INDEX_ASSET_REVISION : y.assetRevision || y.releaseTag, E = y.isLocalUpload ? await t.getAdminIndexUploadRecord(t.getKV(m), y.localUploadRevision) : null;
     let L = null;
     if (_) {
       const O = await we(C, e.ADMIN_REMOTE_SHELL_MAX_BYTES);
@@ -5850,7 +5850,7 @@ function Ff(o = {}, e = {}) {
     });
   }
   async function d(f, m, p = We(m)) {
-    const g = ut(m), h = vo(m), y = Xn(p), _ = lr({
+    const g = ut(m), h = vo(m), y = Xn(p), _ = ur({
       adminPath: g,
       loginPath: h,
       initHealth: p,
@@ -6131,7 +6131,7 @@ function Ff(o = {}, e = {}) {
   }
   function u(f, m, p = 200, g = {}) {
     const h = new Headers(f);
-    return Me(h), g.mergeOriginVary === !0 && h.get("Access-Control-Allow-Origin") !== "*" && Br(h, "Origin"), new Response(m, {
+    return Me(h), g.mergeOriginVary === !0 && h.get("Access-Control-Allow-Origin") !== "*" && $r(h, "Origin"), new Response(m, {
       status: p,
       headers: h
     });
@@ -6154,7 +6154,7 @@ function Ko(o = "") {
 function _a(o = "") {
   return Ya(o) || /\/audio\/[^/]+(?:\/|$)/i.test(String(o || "")) || /\/livetv\/[^/]+(?:\/|$)/i.test(String(o || "")) || Ko(o);
 }
-function Uf(o = "") {
+function kf(o = "") {
   const e = String(o || "").trim();
   return /^[a-z][a-z0-9+.-]*:/i.test(e) || e.startsWith("//");
 }
@@ -6163,7 +6163,7 @@ function wc(o = "") {
 }
 function Ya(o = "") {
   const e = re(o);
-  return wc(e) || Ko(e) || bt.test(e) || ji.test(e) ? !0 : hd.test(e) || yd.test(e) || /\/items\/[^/]+\/download\b/i.test(e);
+  return wc(e) || Ko(e) || Et.test(e) || ji.test(e) ? !0 : yd.test(e) || Sd.test(e) || /\/items\/[^/]+\/download\b/i.test(e);
 }
 function Lc(o = "") {
   return /\/sessions\/playing\/progress(?:$|[/?])/i.test(String(o || ""));
@@ -6171,12 +6171,12 @@ function Lc(o = "") {
 function Nc(o = "") {
   return /\/sessions\/playing\/stopped(?:$|[/?])/i.test(String(o || ""));
 }
-function kf(o = "") {
+function Hf(o = "") {
   return /\/sessions\/playing\/ping(?:$|[/?])/i.test(String(o || ""));
 }
-function Hf(o = "") {
+function $f(o = "") {
   const e = String(o || "");
-  return Lc(e) || Nc(e) || kf(e) ? !1 : /\/sessions\/playing(?:\/started)?(?:$|[/?])/i.test(e);
+  return Lc(e) || Nc(e) || Hf(e) ? !1 : /\/sessions\/playing(?:\/started)?(?:$|[/?])/i.test(e);
 }
 function Bf(o = {}, e = {}) {
   function t(r, a) {
@@ -6188,13 +6188,13 @@ function Bf(o = {}, e = {}) {
   }
   return { isPlaybackCriticalSegments: t };
 }
-function $f(o = {}) {
+function Kf(o = {}) {
   const e = {};
-  for (const [t, r] of Object.entries(Nd(o, e))) e[t] = r;
   for (const [t, r] of Object.entries(Dd(o, e))) e[t] = r;
-  for (const [t, r] of Object.entries(Md(o, e))) e[t] = r;
+  for (const [t, r] of Object.entries(Id(o, e))) e[t] = r;
   for (const [t, r] of Object.entries(Pd(o, e))) e[t] = r;
-  for (const [t, r] of Object.entries(Ff(o, e))) e[t] = r;
+  for (const [t, r] of Object.entries(xd(o, e))) e[t] = r;
+  for (const [t, r] of Object.entries(Uf(o, e))) e[t] = r;
   for (const [t, r] of Object.entries(Bf(o, e))) e[t] = r;
   return e;
 }
@@ -6209,7 +6209,7 @@ function Ja(o) {
   ], r = Math.floor(Math.log(o) / Math.log(e));
   return parseFloat((o / Math.pow(e, r)).toFixed(2)) + " " + t[r];
 }
-var Dc = 1073741824, Kf = 524288e3, zf = 10737418240, zo = Object.freeze({
+var Dc = 1073741824, zf = 524288e3, Wf = 10737418240, zo = Object.freeze({
   planClass: "free",
   planLabel: "FREE",
   periodLabel: "今日",
@@ -6223,7 +6223,7 @@ var Dc = 1073741824, Kf = 524288e3, zf = 10737418240, zo = Object.freeze({
   d1: {
     rowsRead: 5e6,
     rowsWritten: 1e5,
-    storageBytes: Kf
+    storageBytes: zf
   }
 }), Ic = Object.freeze({
   planClass: "paid",
@@ -6239,9 +6239,9 @@ var Dc = 1073741824, Kf = 524288e3, zf = 10737418240, zo = Object.freeze({
   d1: {
     rowsRead: 25e9,
     rowsWritten: 5e7,
-    storageBytes: zf
+    storageBytes: Wf
   }
-}), Wf = Object.freeze({
+}), Gf = Object.freeze({
   free: zo,
   paid: Ic
 });
@@ -6253,7 +6253,7 @@ function ba(o) {
   const e = Number(o);
   return !Number.isFinite(e) || e <= 0 ? 0 : e >= 100 ? 100 : Math.max(0, Math.round(e * 10) / 10);
 }
-function Gf(o = 0) {
+function Vf(o = 0) {
   const e = Number(o);
   return !Number.isFinite(e) || e <= 0 ? "slate" : e >= 90 ? "danger" : e >= 70 ? "warning" : "success";
 }
@@ -6271,7 +6271,7 @@ function Mc(o = "") {
   };
 }
 function to(o = {}) {
-  const e = $o(o?.override);
+  const e = Bo(o?.override);
   return e ? {
     ...Ra(e),
     usageModel: Ea(o?.usageModel),
@@ -6282,10 +6282,10 @@ function to(o = {}) {
   };
 }
 function Ra(o = "free") {
-  return Wf[String(o || "").trim().toLowerCase() === "paid" ? "paid" : "free"] || zo;
+  return Gf[String(o || "").trim().toLowerCase() === "paid" ? "paid" : "free"] || zo;
 }
-async function Vf(o = {}) {
-  const e = se($(o) ? o : {}), t = $o(e.cfQuotaPlanOverride);
+async function jf(o = {}) {
+  const e = se(B(o) ? o : {}), t = Bo(e.cfQuotaPlanOverride);
   if (t) return to({ override: t });
   const r = String(e.cfAccountId || "").trim(), a = String(e.cfApiToken || "").trim();
   if (!r || !a) return {
@@ -6303,15 +6303,15 @@ async function Vf(o = {}) {
     };
   }
 }
-function jf(o = {}) {
-  const e = $(o) ? o : {}, t = Math.max(1, Math.floor(Number(e.writeLimit) || 0)), r = Math.max(0, Math.floor(Number(e.estimatedPutCount) || 0)), a = Math.max(0, Math.floor(Number(e.estimatedRollbackWriteCount) || 0)), n = Math.max(0, Math.floor(Number(e.estimatedWorstCaseWriteCount) || 0)), s = Math.max(0, n - t), i = String(e.planLabel || "").trim() || "FREE", c = String(e.periodLabel || "").trim() || "今日";
+function qf(o = {}) {
+  const e = B(o) ? o : {}, t = Math.max(1, Math.floor(Number(e.writeLimit) || 0)), r = Math.max(0, Math.floor(Number(e.estimatedPutCount) || 0)), a = Math.max(0, Math.floor(Number(e.estimatedRollbackWriteCount) || 0)), n = Math.max(0, Math.floor(Number(e.estimatedWorstCaseWriteCount) || 0)), s = Math.max(0, n - t), i = String(e.planLabel || "").trim() || "FREE", c = String(e.periodLabel || "").trim() || "今日";
   return n <= t ? "" : `KV 整理已拦截：当前 ${i} 计划 · ${c} 写入上限为 ${Se(t)}，本次预计写入 ${Se(r)} 次，最坏回滚写回 ${Se(a)} 次，最坏共 ${Se(n)} 次，超出 ${Se(s)} 次。`;
 }
-function qf(o = {}) {
-  const e = $(o) ? o : {}, t = String(e.planLabel || "").trim() || "FREE", r = String(e.periodLabel || "").trim() || "今日", a = Math.max(1, Math.floor(Number(e.writeLimit) || 0)), n = Math.max(0, Math.floor(Number(e.estimatedPutCount) || 0)), s = Math.max(0, Math.floor(Number(e.estimatedDeleteCount) || 0)), i = Math.max(0, Math.floor(Number(e.estimatedRollbackWriteCount) || 0)), c = Math.max(0, Math.floor(Number(e.estimatedWorstCaseWriteCount) || 0));
+function Xf(o = {}) {
+  const e = B(o) ? o : {}, t = String(e.planLabel || "").trim() || "FREE", r = String(e.periodLabel || "").trim() || "今日", a = Math.max(1, Math.floor(Number(e.writeLimit) || 0)), n = Math.max(0, Math.floor(Number(e.estimatedPutCount) || 0)), s = Math.max(0, Math.floor(Number(e.estimatedDeleteCount) || 0)), i = Math.max(0, Math.floor(Number(e.estimatedRollbackWriteCount) || 0)), c = Math.max(0, Math.floor(Number(e.estimatedWorstCaseWriteCount) || 0));
   return `KV 配额预算：${t} 计划 · ${r}，预计 put ${Se(n)} 次，delete ${Se(s)} 次，最坏回滚写回 ${Se(i)} 次，最坏写入 ${Se(c)} / ${Se(a)}。`;
 }
-function Xf(o = "free", e = /* @__PURE__ */ new Date()) {
+function Yf(o = "free", e = /* @__PURE__ */ new Date()) {
   const t = String(o || "").trim().toLowerCase() === "paid" ? "paid" : "free", r = e instanceof Date ? new Date(e.getTime()) : new Date(e || Date.now()), a = r.toISOString();
   if (t === "paid") {
     const i = new Date(Date.UTC(r.getUTCFullYear(), r.getUTCMonth(), 1, 0, 0, 0, 0)), c = new Date(Date.UTC(r.getUTCFullYear(), r.getUTCMonth() + 1, 1, 0, 0, 0, 0));
@@ -6334,14 +6334,14 @@ function Xf(o = "free", e = /* @__PURE__ */ new Date()) {
     cacheBucketKey: n.toISOString().slice(0, 10)
   };
 }
-function $t(o, e = "cloudflare_runtime_error") {
+function Bt(o, e = "cloudflare_runtime_error") {
   return String(o?.message || o || e).trim().replace(/\s+/g, " ").slice(0, 240) || e;
 }
 function ws(o, e = "count") {
   return e === "bytes" ? Ja(Math.max(0, Number(o) || 0)) : Se(o);
 }
-function Ls(o = 0, e = B()) {
-  const t = Math.max(0, Number(o) || 0), r = Math.max(t, Number(e) || B());
+function Ls(o = 0, e = $()) {
+  const t = Math.max(0, Number(o) || 0), r = Math.max(t, Number(e) || $());
   if (t <= 0) return "";
   const a = Math.max(0, r - t);
   return a < 6e4 ? "缓存年龄：不到 1 分钟" : a < 36e5 ? `缓存年龄：${Math.max(1, Math.round(a / 6e4))} 分钟` : `缓存年龄：${Math.max(1, Math.round(a / 36e5))} 小时`;
@@ -6357,7 +6357,7 @@ function Ar({ key: o = "", label: e = "", used: t = 0, limit: r = 0, kind: a = "
     limitText: ws(s, a),
     percent: c,
     percentText: `${c % 1 === 0 ? Math.round(c) : c}%`,
-    tone: Gf(i),
+    tone: Vf(i),
     rawPercent: i
   };
 }
@@ -6402,7 +6402,7 @@ function wr(o = "", e = "", t = "") {
     detail: t
   });
 }
-function Yf(o = "", e = {}, t = 0, r = []) {
+function Jf(o = "", e = {}, t = 0, r = []) {
   const a = Math.max(1, Math.min(100, Math.round(Number(t) || 0))), n = e && typeof e == "object" ? e : {}, s = (Array.isArray(r) ? r : []).map((p) => ({
     label: String(p?.label || "").trim(),
     percentText: String(p?.percentText || `${ba(p?.percent)}%`).trim()
@@ -6422,7 +6422,7 @@ function Pn(o = [], e = []) {
   }
   return "暂不可用";
 }
-function Jf(o = {}, e = {}) {
+function Qf(o = {}, e = {}) {
   const t = o && typeof o == "object" ? o : {}, r = e && typeof e == "object" ? e : {}, a = String(t.requestCountDisplay || "").trim() || (t.todayRequests === null || t.todayRequests === void 0 ? "暂不可用" : String(Number(t.todayRequests) || 0)), n = String(t.todayTraffic || "").trim() || "暂不可用", s = String(t.monthlyTraffic || "").trim() || "暂不可用", i = Math.max(0, Number(t.playCount) || 0), c = Math.max(0, Number(t.infoCount) || 0);
   return [
     `📊 EMBY-PROXY每日报表${r.dateKey ? ` (${r.dateKey})` : ""}`,
@@ -6435,9 +6435,9 @@ function Jf(o = {}, e = {}) {
   ].map((l) => String(l || "").trim()).filter((l, d, u) => !(l === "" && (d === 0 || u[d - 1] === ""))).join(`
 `);
 }
-function Qf(o = "", e = {}, t = {}) {
+function Zf(o = "", e = {}, t = {}) {
   const r = rc(o);
-  if (r === "summary") return Jf(e, t);
+  if (r === "summary") return Qf(e, t);
   const a = r === "d1" ? "d1" : "kv", n = e && typeof e == "object" ? e : {}, s = t && typeof t == "object" ? t : {}, i = a === "d1" ? "D1 数据库每日消耗报告" : "KV 数据库每日消耗报告", c = a === "d1" ? "#D1" : "#KV", l = Array.isArray(n.metrics) ? n.metrics : [], d = s.dateKey ? ` (${s.dateKey})` : "", u = String(n.planLabel || "").trim(), f = String(n.periodLabel || "").trim(), m = u || f ? `${u || "未知"} 计划 X ${f || "当前"}配额` : String(n.summary || "").trim() || "暂不可用", p = Pn(l, a === "d1" ? ["rowsRead", "read"] : ["read", "rowsRead"]), g = Pn(l, a === "d1" ? ["rowsWritten", "write"] : ["write", "rowsWritten"]), h = Pn(l, ["storage"]);
   return [
     `📊 ${i}${d}`,
@@ -6538,7 +6538,7 @@ async function Fc(o, e, t = {}) {
   const r = String(o || "").trim();
   return await ge(vc(r, e), String(t?.scope || "cloudflare.zone_lookup"), {
     zoneId: r,
-    ...$(t?.context) ? t.context : {}
+    ...B(t?.context) ? t.context : {}
   }, null);
 }
 async function Wo(o, e, t = {}) {
@@ -6554,7 +6554,7 @@ async function Uc(o, e) {
   const t = String(o || "").trim(), r = String(e || "").trim();
   return !t || !r ? "" : Ea((await Te(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(t)}/workers/account-settings`, r))?.result?.default_usage_model);
 }
-async function Zf(o, e, t) {
+async function em(o, e, t) {
   const r = String(o || "").trim(), a = String(e || "").trim(), n = String(t || "").trim();
   return !r || !a || !n ? null : (await Te(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r)}/storage/kv/namespaces/${encodeURIComponent(a)}`, n))?.result || null;
 }
@@ -6562,7 +6562,7 @@ async function Ms(o, e, t) {
   const r = String(o || "").trim(), a = String(e || "").trim(), n = String(t || "").trim();
   return !r || !a || !n ? null : (await Te(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r)}/d1/database/${encodeURIComponent(a)}`, n))?.result || null;
 }
-async function em({ accountId: o, apiToken: e, namespaceId: t, startIso: r, endIso: a }) {
+async function tm({ accountId: o, apiToken: e, namespaceId: t, startIso: r, endIso: a }) {
   const n = String(o || "").trim(), s = String(e || "").trim(), i = String(t || "").trim();
   if (!n || !s || !i) return null;
   const c = await yn(n, s, `
@@ -6608,7 +6608,7 @@ async function em({ accountId: o, apiToken: e, namespaceId: t, startIso: r, endI
   for (const f of d) u.storageBytes = Math.max(u.storageBytes, Math.max(0, Number(f?.max?.byteCount) || 0));
   return u;
 }
-async function tm({ accountId: o, apiToken: e, databaseId: t, startIso: r, endIso: a }) {
+async function rm({ accountId: o, apiToken: e, databaseId: t, startIso: r, endIso: a }) {
   const n = String(o || "").trim(), s = String(e || "").trim(), i = String(t || "").trim();
   if (!n || !s || !i) return null;
   const c = await yn(n, s, `
@@ -6641,7 +6641,7 @@ async function tm({ accountId: o, apiToken: e, databaseId: t, startIso: r, endIs
     writeQueries: 0
   });
 }
-async function rm({ accountId: o, apiToken: e, databaseId: t, startIso: r, endIso: a, utcOffsetMinutes: n = H.Defaults.ScheduleUtcOffsetMinutes }) {
+async function am({ accountId: o, apiToken: e, databaseId: t, startIso: r, endIso: a, utcOffsetMinutes: n = H.Defaults.ScheduleUtcOffsetMinutes }) {
   const s = String(o || "").trim(), i = String(e || "").trim(), c = String(t || "").trim();
   if (!s || !i || !c) return [];
   const l = await yn(s, i, `
@@ -6679,7 +6679,7 @@ async function rm({ accountId: o, apiToken: e, databaseId: t, startIso: r, endIs
   }
   return [...u.values()].sort((f, m) => f.dateKey !== m.dateKey ? String(f.dateKey).localeCompare(String(m.dateKey)) : Number(f.hour) - Number(m.hour));
 }
-async function am({ cfAccountId: o, cfZoneId: e, cfApiToken: t, startIso: r, endIso: a, utcOffsetMinutes: n = H.Defaults.ScheduleUtcOffsetMinutes }) {
+async function nm({ cfAccountId: o, cfZoneId: e, cfApiToken: t, startIso: r, endIso: a, utcOffsetMinutes: n = H.Defaults.ScheduleUtcOffsetMinutes }) {
   if (!o || !t) return null;
   const s = await yn(o, t, `
   query {
@@ -6711,7 +6711,7 @@ async function am({ cfAccountId: o, cfZoneId: e, cfApiToken: t, startIso: r, end
     hourlySeries: c
   };
 }
-async function nm({ cfAccountId: o, cfZoneId: e, cfApiToken: t, zoneNameFallback: r = "" }) {
+async function om({ cfAccountId: o, cfZoneId: e, cfApiToken: t, zoneNameFallback: r = "" }) {
   const a = [], n = (s, i = {}) => {
     const c = go(s);
     if (!c) return;
@@ -6751,7 +6751,7 @@ async function nm({ cfAccountId: o, cfZoneId: e, cfApiToken: t, zoneNameFallback
   }
   return a.length ? (a.sort((s, i) => i.score - s.score || s.hostname.length - i.hostname.length || s.hostname.localeCompare(i.hostname)), a[0].hostname) : r || "未知域名 (请配置 CF 联动)";
 }
-function Jt(o = "") {
+function Qt(o = "") {
   const e = String(o || "").trim();
   return /^[a-z0-9_][a-z0-9-_]*$/i.test(e) ? e : "";
 }
@@ -6791,11 +6791,11 @@ function Ke(o, e = [], t = {}) {
   }
   return "";
 }
-function om(o = "") {
+function sm(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e ? e === "aws" ? "AWS" : e === "gcp" || e === "google" ? "GCP" : e === "azure" ? "Azure" : e.toUpperCase() : "";
 }
-function sm(o = "", e = "") {
+function im(o = "", e = "") {
   const t = String(o || "").trim().toLowerCase().replace(/_/g, "-"), r = String(e || "").trim().toLowerCase(), a = `${r}:${t}`;
   if (!t && !r) return {
     key: "other",
@@ -6912,22 +6912,22 @@ function sm(o = "", e = "") {
     sortOrder: 9
   };
 }
-function im(o) {
+function cm(o) {
   return Array.isArray(o) ? o : o && typeof o == "object" ? [o] : typeof o == "string" && o.trim() ? [{ value: o }] : [];
 }
-function cm(o = []) {
+function lm(o = []) {
   const e = [], t = /* @__PURE__ */ new Set();
   for (const r of Array.isArray(o) ? o : []) {
     const a = String(r?.id || r?.provider || r?.providerId || "").trim().toLowerCase();
     if (!a) continue;
-    const n = om(a);
+    const n = sm(a);
     for (const s of Array.isArray(r?.regions) ? r.regions : []) {
       const i = String(s?.id || s?.region || s?.value || "").trim();
       if (!i) continue;
       const c = `${a}:${i}`;
       if (t.has(c)) continue;
       t.add(c);
-      const l = sm(i, a);
+      const l = im(i, a);
       e.push({
         provider: a,
         region: i,
@@ -6961,7 +6961,7 @@ function Ur(o, e = "", t = []) {
   return n.length === 1 ? String(n[0]?.value || "").trim() : r;
 }
 function Ta(o = {}, e = []) {
-  const t = o && typeof o == "object" ? o : {}, r = String(t?.mode || "").trim().toLowerCase(), a = im(t?.target), n = Ur(t?.region, t?.provider || t?.providerId || "", e), s = a.find((_) => !!Ur(Ke(_, [
+  const t = o && typeof o == "object" ? o : {}, r = String(t?.mode || "").trim().toLowerCase(), a = cm(t?.target), n = Ur(t?.region, t?.provider || t?.providerId || "", e), s = a.find((_) => !!Ur(Ke(_, [
     "region",
     "value",
     "id"
@@ -7019,12 +7019,12 @@ function Hc(o = "", e = {}) {
     note: "用于写入 Worker Settings / Placement"
   }] : [];
 }
-function lm(o = "", e = "读取", t = {}) {
+function um(o = "", e = "读取", t = {}) {
   const r = kc(Hc(o, t));
   return r.length <= 0 ? `Cloudflare Worker 放置${e}失败：API Token 权限不足` : `Cloudflare Worker 放置${e}失败：API Token 权限不足。至少需要：${r.join("；")}`;
 }
 function _n(o = "WORKER_PLACEMENT_FORBIDDEN", e = "", t = "读取", r = {}) {
-  return xe(o, lm(e, t, r), 403, {
+  return xe(o, um(e, t, r), 403, {
     permissionKind: String(e || "").trim(),
     requiredPermissions: Hc(e, r)
   });
@@ -7045,16 +7045,16 @@ function ro(o = {}) {
     error: String(e.error || "").trim()
   };
 }
-function um(o = "", e = "", t = !1) {
+function dm(o = "", e = "", t = !1) {
   const r = oe(o), a = oe(e);
   return !r || !a ? !1 : t ? r === a || r.endsWith(`.${a}`) : r === a;
 }
-function dm(o = "", e = "/") {
+function fm(o = "", e = "/") {
   const t = String(o || "").trim(), r = String(e || "/").trim() || "/";
   return !t || t === "/" || t === "/*" ? !0 : t.endsWith("*") ? r.startsWith(t.slice(0, -1)) : r === t;
 }
-function fm(o = {}) {
-  const e = oe(o?.hostname || ""), t = Jt(o?.service || o?.script || o?.name || "");
+function mm(o = {}) {
+  const e = oe(o?.hostname || ""), t = Qt(o?.service || o?.script || o?.name || "");
   return !e || !t ? null : {
     source: "domains",
     hostname: e,
@@ -7067,8 +7067,8 @@ function fm(o = {}) {
     })
   };
 }
-function mm(o = {}) {
-  const e = xi(o?.pattern), t = Jt(o?.script || o?.service || o?.name || "");
+function pm(o = {}) {
+  const e = xi(o?.pattern), t = Qt(o?.script || o?.service || o?.name || "");
   return !e || !t ? null : {
     source: "routes",
     hostname: e.hostname,
@@ -7085,14 +7085,14 @@ function mm(o = {}) {
 function Ps(o = [], e = "", t = "/") {
   const r = oe(e), a = String(t || "/").trim() || "/", n = [];
   for (const s of Array.isArray(o) ? o : [])
-    !s?.scriptName || !s?.hostname || um(r, s.hostname, s.wildcard === !0) && dm(s.path || "/", a) && n.push({
+    !s?.scriptName || !s?.hostname || dm(r, s.hostname, s.wildcard === !0) && fm(s.path || "/", a) && n.push({
       ...s,
       exactHostname: r === oe(s.hostname),
       exactPath: String(s.path || "/") === a
     });
   return n.length > 0 ? (n.sort((s, i) => Number(i.exactHostname) - Number(s.exactHostname) || Number(i.exactPath) - Number(s.exactPath) || Number(i.score || 0) - Number(s.score || 0) || String(s.hostname || "").length - String(i.hostname || "").length || String(s.scriptName || "").localeCompare(String(i.scriptName || ""))), n[0]) : null;
 }
-async function Bc(o, e) {
+async function $c(o, e) {
   const t = String(o || "").trim(), r = String(e || "").trim();
   if (!t || !r) return [];
   let a = null;
@@ -7101,17 +7101,17 @@ async function Bc(o, e) {
   } catch (n) {
     throw Number(n?.status) === 403 ? _n("WORKER_PLACEMENT_REGIONS_FORBIDDEN", "regions_read", "读取") : n;
   }
-  return cm(a?.result?.providers);
+  return lm(a?.result?.providers);
 }
-async function pm(o, e, t = {}) {
+async function gm(o, e, t = {}) {
   const r = String(o || "").trim(), a = String(e || "").trim();
   if (!r || !a) return [];
-  const n = new URL(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r)}/workers/domains`), s = String(t?.zoneId || "").trim(), i = oe(t?.hostname || ""), c = Jt(t?.service || "");
+  const n = new URL(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r)}/workers/domains`), s = String(t?.zoneId || "").trim(), i = oe(t?.hostname || ""), c = Qt(t?.service || "");
   s && n.searchParams.set("zone_id", s), i && n.searchParams.set("hostname", i), c && n.searchParams.set("service", c);
   const l = await Te(n.toString(), a);
   return Array.isArray(l?.result) ? l.result : [];
 }
-async function gm(o, e) {
+async function hm(o, e) {
   const t = String(o || "").trim(), r = String(e || "").trim();
   if (!t || !r) return [];
   const a = [];
@@ -7139,9 +7139,9 @@ async function Go({ cfAccountId: o, cfZoneId: e, cfApiToken: t, request: r }) {
     if (!c.has(`query:${p}`)) {
       c.add(`query:${p}`);
       try {
-        const g = await pm(o, t, m);
+        const g = await gm(o, t, m);
         for (const y of g) {
-          const _ = fm(y);
+          const _ = mm(y);
           if (!_) continue;
           const S = `${_.source}|${_.scriptName}|${_.hostname}|${_.path}`;
           c.has(S) || (c.add(S), i.push(_));
@@ -7164,7 +7164,7 @@ async function Go({ cfAccountId: o, cfZoneId: e, cfApiToken: t, request: r }) {
     }
   }
   try {
-    const m = Ps(await gm(e, t).then((p) => p.map((g) => mm(g)).filter(Boolean)), n, s);
+    const m = Ps(await hm(e, t).then((p) => p.map((g) => pm(g)).filter(Boolean)), n, s);
     if (m?.scriptName) return {
       requestHost: n,
       requestPath: s,
@@ -7187,7 +7187,7 @@ async function Za(o, e, t) {
   } catch (a) {
     throw Number(a?.status) === 403 ? _n("WORKER_PLACEMENT_SETTINGS_READ_FORBIDDEN", "settings_read", "读取") : a;
   }
-  return $(r?.result) ? r.result : {};
+  return B(r?.result) ? r.result : {};
 }
 async function Yr(o, e, t, r = {}) {
   const a = new FormData();
@@ -7201,7 +7201,7 @@ async function Yr(o, e, t, r = {}) {
   } catch (s) {
     throw Number(s?.status) === 403 ? _n("WORKER_PLACEMENT_SETTINGS_WRITE_FORBIDDEN", "settings_write", "保存") : s;
   }
-  return $(n?.result) ? n.result : {};
+  return B(n?.result) ? n.result : {};
 }
 function en(o, e = "read") {
   const t = e === "write" ? "保存" : e === "default" ? "恢复默认" : "读取", r = String(o?.message || o || "").trim() || `Worker 放置${t}失败`, a = Number(o?.status) || Number(/cf_api_http_(\d+)/i.exec(r)?.[1] || 0), n = String(o?.code || "").trim().toUpperCase();
@@ -7217,18 +7217,18 @@ function Vo(o = {}) {
   throw xe("WORKER_PLACEMENT_CONFIG_REQUIRED", "请先在账号设置中填写并保存 Cloudflare Account ID、Zone ID 与 API Token", 400, { missingFields: a });
 }
 function jo(o = "") {
-  const e = Jt(o);
+  const e = Qt(o);
   return e ? `sys:worker_placement_region:v1:${e}` : "";
 }
 function Vt(o = "WORKER_PLACEMENT_KV_FAILED", e = "Worker 放置 KV 持久化失败", t = null) {
   return xe(o, e, 503, t);
 }
-function hm(o) {
+function ym(o) {
   return cn(o) && String(o?.code || "").trim().toUpperCase().startsWith("WORKER_PLACEMENT_") && String(o?.details?.dependency || "").trim().toUpperCase() === "KV";
 }
-function $c(o = {}, e = "") {
-  const t = Jt(e);
-  if (!t || !$(o)) return null;
+function Bc(o = {}, e = "") {
+  const t = Qt(e);
+  if (!t || !B(o)) return null;
   const r = Ur(o?.region, o?.provider || o?.providerId || "", []);
   return r ? {
     scriptName: t,
@@ -7239,7 +7239,7 @@ function $c(o = {}, e = "") {
 async function Kc(o, e = "") {
   if (!o) return null;
   const t = jo(e);
-  return t ? $c(await De(o, t, { type: "json" }), e) : null;
+  return t ? Bc(await De(o, t, { type: "json" }), e) : null;
 }
 async function zc(o, e = "", t = "") {
   if (!o) throw Vt("WORKER_PLACEMENT_REGION_OVERRIDE_WRITE_FAILED", "Worker 放置 Region 持久化失败：KV 未配置", {
@@ -7247,7 +7247,7 @@ async function zc(o, e = "", t = "") {
     operation: "put",
     reason: "kv_not_configured"
   });
-  const r = jo(e), a = Jt(e), n = Ur(t, "", []);
+  const r = jo(e), a = Qt(e), n = Ur(t, "", []);
   if (!r || !a || !n) throw Vt("WORKER_PLACEMENT_REGION_OVERRIDE_WRITE_FAILED", "Worker 放置 Region 持久化失败：Region 数据无效", {
     dependency: "KV",
     operation: "put",
@@ -7281,7 +7281,7 @@ async function xs(o, e = "") {
     operation: "delete",
     reason: "kv_not_configured"
   });
-  const t = jo(e), r = Jt(e);
+  const t = jo(e), r = Qt(e);
   if (!t || !r) return !1;
   try {
     await o.delete(t);
@@ -7296,14 +7296,14 @@ async function xs(o, e = "") {
   }
   return !0;
 }
-function ym(o = "") {
+function Sm(o = "") {
   const e = String(o || "").trim();
   return e ? `当前已保存的 Worker Placement Region（${e}）已不在 Cloudflare 可选区域列表中，请重新选择并保存` : "当前已保存的 Worker Placement Region 已不在 Cloudflare 可选区域列表中，请重新选择并保存";
 }
 function Os(o = "", e = "", t = "", r = [], a = {}) {
   const n = Ur(t, "", r), s = Array.isArray(r) ? r : [], i = s.find((d) => String(d?.value || "").trim() === n) || null, c = a?.regionError || null;
   let l = String(a?.error || "").trim();
-  return !l && c ? l = en(c, "read") : !l && n && s.length > 0 && !i && (l = ym(n)), ro({
+  return !l && c ? l = en(c, "read") : !l && n && s.length > 0 && !i && (l = Sm(n)), ro({
     configured: a?.configured !== !1,
     scriptName: o,
     requestHost: e,
@@ -7320,7 +7320,7 @@ function Os(o = "", e = "", t = "", r = [], a = {}) {
 async function xn(o, e, t, r = {}) {
   let a = !1, n = !1, s = "";
   try {
-    const i = $c(r?.previousOverride, e), c = r?.originalState && typeof r.originalState == "object" ? r.originalState : Ta(r?.originalPlacement, r?.regionOptions);
+    const i = Bc(r?.previousOverride, e), c = r?.originalState && typeof r.originalState == "object" ? r.originalState : Ta(r?.originalPlacement, r?.regionOptions);
     if (i?.region)
       return a = !0, await Yr(o, e, t, { placement: { region: i.region } }), n = !0, {
         rollbackAttempted: a,
@@ -7348,7 +7348,7 @@ async function vs(o = {}, e, t = {}) {
     const i = await Kc(t?.kv, s.scriptName);
     let c = [], l = null;
     try {
-      c = await Bc(n.cfAccountId, n.cfApiToken);
+      c = await $c(n.cfAccountId, n.cfApiToken);
     } catch (u) {
       l = u;
     }
@@ -7374,7 +7374,7 @@ async function vs(o = {}, e, t = {}) {
       error: l ? en(l, "read") : ""
     });
   } catch (n) {
-    if (Ro(n) || hm(n) || t?.softFail !== !0) throw n;
+    if (Ro(n) || ym(n) || t?.softFail !== !0) throw n;
     return ro({
       configured: !1,
       scriptName: r,
@@ -7424,7 +7424,7 @@ async function Wc(o, e, t, r = []) {
     rollbackError: l
   });
 }
-function Sm(o = {}, e = {}) {
+function _m(o = {}, e = {}) {
   const { kernel: t } = o, { CacheManager: r, buildAdminShellState: a, buildAdminUiContract: n, withAdminShellRuntimeStatus: s } = o;
   return {
     async getDashboardSnapshot(i, { env: c, ctx: l, kv: d, db: u }) {
@@ -7490,7 +7490,7 @@ function Sm(o = {}, e = {}) {
           adminPath: ut(c),
           loginPath: vo(c),
           initHealth: p,
-          config: ft(m),
+          config: mt(m),
           hostDomain: je(c),
           legacyHost: Gr(c),
           contract: n(),
@@ -7501,7 +7501,7 @@ function Sm(o = {}, e = {}) {
           generatedAt: /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString()
         });
       } catch (m) {
-        throw gt(m, "ADMIN_BOOTSTRAP_READ_FAILED", "管理台启动数据加载失败：KV 读取异常", "admin.read.bootstrap");
+        throw ht(m, "ADMIN_BOOTSTRAP_READ_FAILED", "管理台启动数据加载失败：KV 读取异常", "admin.read.bootstrap");
       } finally {
         const m = Date.now() - f;
         m >= 3e3 && Lt("config.bootstrap.slow", {
@@ -7515,7 +7515,7 @@ function Sm(o = {}, e = {}) {
       try {
         f = await pe(c);
       } catch (h) {
-        throw gt(h, "SETTINGS_BOOTSTRAP_READ_FAILED", "设置页加载失败：KV 读取异常", "admin.read.settings_bootstrap");
+        throw ht(h, "SETTINGS_BOOTSTRAP_READ_FAILED", "设置页加载失败：KV 读取异常", "admin.read.settings_bootstrap");
       }
       let m = [], p = {}, g = {};
       try {
@@ -7548,7 +7548,7 @@ function Sm(o = {}, e = {}) {
         console.warn("[settings_bootstrap.revisions_degraded]", le(h));
       }
       return ee({
-        config: ft(f),
+        config: mt(f),
         hostDomain: je(c),
         legacyHost: Gr(c),
         contract: n(),
@@ -7565,7 +7565,7 @@ function Sm(o = {}, e = {}) {
           kv: d
         }));
       } catch (u) {
-        throw gt(u, "WORKER_PLACEMENT_READ_FAILED", "Worker 放置状态读取失败：KV 读取异常", "admin.read.worker_placement");
+        throw ht(u, "WORKER_PLACEMENT_READ_FAILED", "Worker 放置状态读取失败：KV 读取异常", "admin.read.worker_placement");
       }
     },
     async saveWorkerPlacement(i, { env: c, request: l, kv: d }) {
@@ -7573,7 +7573,7 @@ function Sm(o = {}, e = {}) {
       try {
         u = await pe(c);
       } catch (m) {
-        throw gt(m, "WORKER_PLACEMENT_SAVE_FAILED", "Worker 放置保存失败：KV 读取异常", "admin.write.worker_placement");
+        throw ht(m, "WORKER_PLACEMENT_SAVE_FAILED", "Worker 放置保存失败：KV 读取异常", "admin.write.worker_placement");
       }
       const f = String(i?.mode || "").trim().toLowerCase();
       if (f !== "default" && f !== "smart" && f !== "region") return K("WORKER_PLACEMENT_MODE_INVALID", "请选择有效的 Worker 放置模式");
@@ -7581,7 +7581,7 @@ function Sm(o = {}, e = {}) {
         const m = Vo(u), p = await Go({
           ...m,
           request: l
-        }), g = await Kc(d, p.scriptName), h = await Bc(m.cfAccountId, m.cfApiToken), y = Sn((await Za(m.cfAccountId, p.scriptName, m.cfApiToken))?.placement), _ = Ta(y, h);
+        }), g = await Kc(d, p.scriptName), h = await $c(m.cfAccountId, m.cfApiToken), y = Sn((await Za(m.cfAccountId, p.scriptName, m.cfApiToken))?.placement), _ = Ta(y, h);
         if (f === "region") {
           const S = String(i?.region || "").trim(), R = h.find((b) => String(b?.value || "").trim() === S);
           if (!R) return K("WORKER_PLACEMENT_REGION_INVALID", "所选 Placement 区域已失效，请刷新后重试");
@@ -7596,7 +7596,7 @@ function Sm(o = {}, e = {}) {
               regionOptions: h
             });
             throw Vt(b?.code || "WORKER_PLACEMENT_REGION_OVERRIDE_WRITE_FAILED", String(b?.message || "Worker 放置 Region 持久化失败：KV 写入异常"), {
-              ...$(b?.details) ? b.details : {},
+              ...B(b?.details) ? b.details : {},
               requestedMode: f,
               dependency: "KV",
               region: R.value,
@@ -7616,7 +7616,7 @@ function Sm(o = {}, e = {}) {
               regionOptions: h
             });
             throw Vt(S?.code || "WORKER_PLACEMENT_REGION_OVERRIDE_DELETE_FAILED", String(S?.message || "Worker 放置 Region 清理失败：KV 删除异常"), {
-              ...$(S?.details) ? S.details : {},
+              ...B(S?.details) ? S.details : {},
               requestedMode: f,
               dependency: "KV",
               rollbackAttempted: R.rollbackAttempted,
@@ -7634,7 +7634,7 @@ function Sm(o = {}, e = {}) {
             regionOptions: h
           });
           throw Vt(S?.code || "WORKER_PLACEMENT_REGION_OVERRIDE_DELETE_FAILED", String(S?.message || "Worker 放置 Region 清理失败：KV 删除异常"), {
-            ...$(S?.details) ? S.details : {},
+            ...B(S?.details) ? S.details : {},
             requestedMode: f,
             dependency: "KV",
             rollbackAttempted: R.rollbackAttempted,
@@ -7647,17 +7647,17 @@ function Sm(o = {}, e = {}) {
           kv: d
         }));
       } catch (m) {
-        return K("WORKER_PLACEMENT_SAVE_FAILED", en(m, f === "default" ? "default" : "write"), Ie(m?.status, f === "default" ? 409 : 400), $(m?.details) ? m.details : null);
+        return K("WORKER_PLACEMENT_SAVE_FAILED", en(m, f === "default" ? "default" : "write"), Ie(m?.status, f === "default" ? 409 : 400), B(m?.details) ? m.details : null);
       }
     }
   };
 }
-var Gc = 6e5, _m = Gc;
+var Gc = 6e5, bm = Gc;
 function it(o = "", e = "manual") {
   const t = String(e || "manual").trim().toLowerCase() === "scheduled" ? "scheduled" : "manual", r = String(o || "").trim().toLowerCase();
   return t !== "manual" ? "smart" : r === "full" ? "full" : "smart";
 }
-function bm(o = "", e = "manual") {
+function Em(o = "", e = "manual") {
   return it(o, e) === "full";
 }
 function qo(o = "worker.js") {
@@ -7668,12 +7668,12 @@ function Vc(o = "") {
   const e = String(o || "");
   return e && (/(^|\n)\s*export\s+/m.test(e) || /(^|\n)\s*import\s+(?:[\w*{]|["'])/m.test(e)) ? "module" : "service-worker";
 }
-function Em(o = "", e = "worker.js") {
+function Rm(o = "", e = "worker.js") {
   const t = qo(e) || "worker.js", r = String(o || ""), a = new TextEncoder().encode(r).length;
   if (!r.trim()) throw xe("WORKER_UPLOAD_EMPTY", "Worker 脚本不能为空", 400);
   if (a > 3145728) throw xe("WORKER_UPLOAD_TOO_LARGE", `Worker 脚本体积超过限制（${a} bytes）`, 400, {
     contentLength: a,
-    maxBytes: wm
+    maxBytes: Lm
   });
   return {
     fileName: t,
@@ -7682,11 +7682,11 @@ function Em(o = "", e = "worker.js") {
     syntax: Vc(r)
   };
 }
-function Rm(o = "", e = "module") {
+function Tm(o = "", e = "module") {
   const t = qo(o) || "worker.js";
   return e === "module" ? { main_module: t } : { body_part: t };
 }
-function Tm(o = "module") {
+function Am(o = "module") {
   return o === "module" ? "application/javascript+module" : "application/javascript";
 }
 function jc() {
@@ -7701,12 +7701,12 @@ function qc(o = "更新") {
   const e = kc(jc());
   return e.length > 0 ? `Cloudflare Worker 脚本${o}失败：API Token 权限不足。至少需要：${e.join("；")}` : `Cloudflare Worker 脚本${o}失败：API Token 权限不足`;
 }
-function Am(o = "WORKER_SCRIPT_UPDATE_FORBIDDEN", e = "更新") {
+function Cm(o = "WORKER_SCRIPT_UPDATE_FORBIDDEN", e = "更新") {
   return xe(o, qc(e), 403, { requiredPermissions: jc() });
 }
-async function Cm(o, e, t, r, a = {}) {
-  const n = String(o || "").trim(), s = Jt(e), i = String(t || "").trim(), c = qo(a?.fileName) || "worker.js", l = String(r || ""), d = Vc(l), u = new FormData();
-  u.append("metadata", new Blob([JSON.stringify(Rm(c, d))], { type: "application/json" }), "metadata.json"), u.append("files", new Blob([l], { type: Tm(d) }), c);
+async function wm(o, e, t, r, a = {}) {
+  const n = String(o || "").trim(), s = Qt(e), i = String(t || "").trim(), c = qo(a?.fileName) || "worker.js", l = String(r || ""), d = Vc(l), u = new FormData();
+  u.append("metadata", new Blob([JSON.stringify(Tm(c, d))], { type: "application/json" }), "metadata.json"), u.append("files", new Blob([l], { type: Am(d) }), c);
   let f = null;
   try {
     f = await Te(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(n)}/workers/scripts/${encodeURIComponent(s)}/content`, i, {
@@ -7714,20 +7714,20 @@ async function Cm(o, e, t, r, a = {}) {
       body: u
     });
   } catch (m) {
-    throw Number(m?.status) === 403 ? Am("WORKER_SCRIPT_UPDATE_FORBIDDEN", "更新") : m;
+    throw Number(m?.status) === 403 ? Cm("WORKER_SCRIPT_UPDATE_FORBIDDEN", "更新") : m;
   }
   return {
     syntax: d,
     fileName: c,
-    result: $(f?.result) ? f.result : {}
+    result: B(f?.result) ? f.result : {}
   };
 }
 function Fs(o) {
   const e = String(o?.message || o || "").trim() || "Worker 脚本更新失败", t = Number(o?.status) || Number(/cf_api_http_(\d+)/i.exec(e)?.[1] || 0), r = String(o?.code || "").trim().toUpperCase();
   return r === "WORKER_SCRIPT_UPDATE_FORBIDDEN" && String(o?.message || "").trim() ? o.message : r === "WORKER_PLACEMENT_SCRIPT_DISCOVERY_FORBIDDEN" ? String(o?.message || "").replace("Cloudflare Worker 放置读取失败", "Cloudflare Worker 脚本定位失败").trim() : r === "WORKER_PLACEMENT_SCRIPT_UNRESOLVED" || r === "WORKER_PLACEMENT_HOST_INVALID" || r === "WORKER_PLACEMENT_CONFIG_REQUIRED" ? e : t === 401 ? "Cloudflare Worker 和 HTML 更新失败：API Token 无效" : t === 403 ? qc("更新") : t === 404 ? "Cloudflare Worker 和 HTML 更新失败：未找到目标 Worker 脚本" : e;
 }
-var wm = 3145728;
-function Lm(o = {}, e = {}) {
+var Lm = 3145728;
+function Nm(o = {}, e = {}) {
   const { kernel: t } = o, { buildAdminLocalIndexUploadRecord: r } = o;
   return {
     async loadConfig(a, { env: n, kv: s, db: i, ctx: c }) {
@@ -7741,11 +7741,11 @@ function Lm(o = {}, e = {}) {
           config: l
         });
         return ee({
-          config: ft(l),
+          config: mt(l),
           revisions: d
         });
       } catch (l) {
-        throw gt(l, "CONFIG_READ_FAILED", "设置读取失败：KV 读取异常", "admin.read.config");
+        throw ht(l, "CONFIG_READ_FAILED", "设置读取失败：KV 读取异常", "admin.read.config");
       }
     },
     async previewConfig(a, { env: n, kv: s, ctx: i }) {
@@ -7757,7 +7757,7 @@ function Lm(o = {}, e = {}) {
         ctx: i
       });
       return ee({
-        config: ft(d.nextConfig),
+        config: mt(d.nextConfig),
         hostPrefixDnsSyncCount: d.dnsPlans.length
       });
     },
@@ -7776,7 +7776,7 @@ function Lm(o = {}, e = {}) {
             scope: "d1",
             planHash: f ? "" : u.planHash,
             planToken: m,
-            planExpiresAt: m ? new Date(B() + _m).toISOString() : "",
+            planExpiresAt: m ? new Date($() + bm).toISOString() : "",
             requiresSchemaInitialization: f,
             summary: u.summary,
             ...u.preview
@@ -7792,7 +7792,7 @@ function Lm(o = {}, e = {}) {
           scope: "kv",
           planHash: l.planHash,
           planToken: d,
-          planExpiresAt: new Date(B() + Gc).toISOString(),
+          planExpiresAt: new Date($() + Gc).toISOString(),
           summary: l.summary,
           ...l.preview
         });
@@ -7800,7 +7800,7 @@ function Lm(o = {}, e = {}) {
         const d = l?.message || String(l);
         return K(String(l?.code || "TIDY_PREVIEW_FAILED"), d, Ie(l?.status, 500), {
           scope: c,
-          ...$(l?.details) ? l.details : {}
+          ...B(l?.details) ? l.details : {}
         });
       }
     },
@@ -7810,7 +7810,7 @@ function Lm(o = {}, e = {}) {
       try {
         l = await pe(n);
       } catch (S) {
-        throw gt(S, "WORKER_HTML_UPDATE_FAILED", "Worker 和 HTML 更新失败：KV 读取异常", "admin.write.worker_html");
+        throw ht(S, "WORKER_HTML_UPDATE_FAILED", "Worker 和 HTML 更新失败：KV 读取异常", "admin.write.worker_html");
       }
       const d = typeof a?.workerScriptContent == "string" ? a.workerScriptContent : "", u = typeof a?.indexHtml == "string" ? a.indexHtml : "";
       if (!d.trim() || !u.trim()) return K("WORKER_HTML_FILES_REQUIRED", "必须同时上传 Worker 脚本和 HTML 文件，缺一不可", 400, {
@@ -7819,11 +7819,11 @@ function Lm(o = {}, e = {}) {
       });
       let f, m;
       try {
-        f = Em(d, a?.workerFileName);
+        f = Rm(d, a?.workerFileName);
         const S = String(a?.indexFileName || "").trim().split(/[\\/]+/).pop() || "index.html";
         m = await r(u, S);
       } catch (S) {
-        return K(String(S?.code || "WORKER_HTML_VALIDATION_FAILED"), le(S, "Worker 或 HTML 文件校验失败"), Ie(S?.status, 400), $(S?.details) ? S.details : null);
+        return K(String(S?.code || "WORKER_HTML_VALIDATION_FAILED"), le(S, "Worker 或 HTML 文件校验失败"), Ie(S?.status, 400), B(S?.details) ? S.details : null);
       }
       let p, g;
       try {
@@ -7832,7 +7832,7 @@ function Lm(o = {}, e = {}) {
           request: s
         });
       } catch (S) {
-        return K(String(S?.code || "WORKER_SCRIPT_CONTEXT_FAILED"), Fs(S), Ie(S?.status, 400), $(S?.details) ? S.details : null);
+        return K(String(S?.code || "WORKER_SCRIPT_CONTEXT_FAILED"), Fs(S), Ie(S?.status, 400), B(S?.details) ? S.details : null);
       }
       let h;
       try {
@@ -7842,11 +7842,11 @@ function Lm(o = {}, e = {}) {
           ctx: c
         });
       } catch (S) {
-        return K(String(S?.code || "ADMIN_INDEX_UPLOAD_FAILED"), le(S, "index.html 激活失败"), Ie(S?.status, 500), $(S?.details) ? S.details : null);
+        return K(String(S?.code || "ADMIN_INDEX_UPLOAD_FAILED"), le(S, "index.html 激活失败"), Ie(S?.status, 500), B(S?.details) ? S.details : null);
       }
       let y;
       try {
-        y = await Cm(p.cfAccountId, g.scriptName, p.cfApiToken, f.scriptContent, { fileName: f.fileName });
+        y = await wm(p.cfAccountId, g.scriptName, p.cfApiToken, f.scriptContent, { fileName: f.fileName });
       } catch (S) {
         let R = !1, b = !1, T = "", C = "";
         try {
@@ -7860,7 +7860,7 @@ function Lm(o = {}, e = {}) {
           C = le(D, "rollback_failed");
         }
         return K(String(S?.code || "WORKER_HTML_UPDATE_FAILED"), Fs(S), Ie(S?.status, 400), {
-          ...$(S?.details) ? S.details : {},
+          ...B(S?.details) ? S.details : {},
           htmlRollbackAttempted: !0,
           htmlRollbackSucceeded: R,
           htmlRollbackSkipped: b,
@@ -7888,7 +7888,7 @@ function Lm(o = {}, e = {}) {
           revision: h.record.revision,
           uploadedAt: h.record.uploadedAt
         },
-        config: ft(h.config),
+        config: mt(h.config),
         revisions: await t.getAdminRevisions(n, {
           ctx: c,
           config: h.config
@@ -7901,7 +7901,7 @@ function Lm(o = {}, e = {}) {
       let l = c;
       if (a?.config) {
         const u = In(a.config, c);
-        Df(a, c, u), l = await t.persistRuntimeConfig(u, {
+        If(a, c, u), l = await t.persistRuntimeConfig(u, {
           env: n,
           kv: i,
           ctx: s,
@@ -7917,7 +7917,7 @@ function Lm(o = {}, e = {}) {
       return ee({
         success: !0,
         committed: !0,
-        config: ft(l),
+        config: mt(l),
         revision: String(d.configRevision || ""),
         revisions: d
       });
@@ -7939,20 +7939,20 @@ function Lm(o = {}, e = {}) {
           fileName: d.record.fileName,
           bytes: d.record.bytes,
           uploadedAt: d.record.uploadedAt,
-          config: ft(d.config),
+          config: mt(d.config),
           revisions: await t.getAdminRevisions(n, {
             ctx: s,
             config: d.config
           })
         });
       } catch (c) {
-        return K(String(c?.code || "ADMIN_INDEX_UPLOAD_FAILED"), le(c, "本地 index.html 上传失败"), Ie(c?.status, 500), $(c?.details) ? c.details : null);
+        return K(String(c?.code || "ADMIN_INDEX_UPLOAD_FAILED"), le(c, "本地 index.html 上传失败"), Ie(c?.status, 500), B(c?.details) ? c.details : null);
       }
     },
     async exportConfig(a, { env: n, ctx: s, request: i }) {
       const c = t.getKV(n), l = a?.includeSecrets === !0;
       if (l && String(i.headers.get("X-Admin-Confirm") || "").trim() !== "exportConfig") return K("CONFIRMATION_REQUIRED", "Exporting secrets requires explicit confirmation", 428);
-      const d = await pe(n), u = ht(n, d), f = c && u.localUploadRevision ? await t.getAdminIndexUploadRecord(c, u.localUploadRevision) : null, m = c ? (await t.loadAllNodeEntitiesFromKvStrict(c, { ctx: s })).filter(Boolean) : [], p = {
+      const d = await pe(n), u = yt(n, d), f = c && u.localUploadRevision ? await t.getAdminIndexUploadRecord(c, u.localUploadRevision) : null, m = c ? (await t.loadAllNodeEntitiesFromKvStrict(c, { ctx: s })).filter(Boolean) : [], p = {
         version: H.Defaults.Version,
         exportTime: /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(),
         nodes: m,
@@ -7970,7 +7970,7 @@ function Lm(o = {}, e = {}) {
       }, g = JSON.stringify(p), h = Ue(g) + 23 - 1;
       return h > 12517376 ? K("FULL_BACKUP_TOO_LARGE", "完整备份超过安全回导上限，请先分别导出节点与设置并精简超大节点字段", 413, {
         importRequestBytes: h,
-        maxBytes: id,
+        maxBytes: cd,
         nodeCount: p.nodes.length,
         adminIndexBytes: Number(f?.bytes) || 0
       }) : (Lt("backup.export.full", {
@@ -8014,7 +8014,7 @@ function Lm(o = {}, e = {}) {
         source: String(a?.meta?.source || "").slice(0, 40)
       }), ee({
         success: !0,
-        config: ft(d),
+        config: mt(d),
         revisions: u,
         generatedAt: /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString()
       });
@@ -8025,7 +8025,7 @@ function Lm(o = {}, e = {}) {
       try {
         c = await De(i, t.CONFIG_PREV_KEY, { type: "json" });
       } catch (d) {
-        throw gt(d, "CONFIG_PREV_SNAPSHOT_READ_FAILED", "读取上一次配置快照失败：KV 读取异常", "admin.read.config_prev");
+        throw ht(d, "CONFIG_PREV_SNAPSHOT_READ_FAILED", "读取上一次配置快照失败：KV 读取异常", "admin.read.config_prev");
       }
       if (!c || typeof c != "object" || Array.isArray(c)) return K("CONFIG_PREV_SNAPSHOT_MISSING", "没有可恢复的上一次配置快照（快照从本次升级后的第一次保存开始记录）", 404);
       const l = await t.persistRuntimeConfig(c, {
@@ -8039,7 +8039,7 @@ function Lm(o = {}, e = {}) {
         mutationId: String(a?.mutationId || "")
       }), ee({
         success: !0,
-        config: ft(l),
+        config: mt(l),
         revisions: await t.getAdminRevisionsForRead(n, {
           ctx: s,
           config: l
@@ -8047,7 +8047,7 @@ function Lm(o = {}, e = {}) {
       });
     },
     async testTmdbCredential(a) {
-      const n = (m) => m == null ? "" : String(m).trim(), s = n(a?.readToken), i = n(a?.apiKey), c = wl(a?.language);
+      const n = (m) => m == null ? "" : String(m).trim(), s = n(a?.readToken), i = n(a?.apiKey), c = Ll(a?.language);
       if (!s && !i) return K("MISSING_PARAMS", "请先填写 TMDB API Read Token 或 API Key（v3）");
       const l = new URL("https://api.themoviedb.org/3/movie/78");
       l.searchParams.set("language", c), i && !s && l.searchParams.set("api_key", i);
@@ -8096,7 +8096,7 @@ function Lm(o = {}, e = {}) {
     }
   };
 }
-function Nm(o = {}, e = {}) {
+function Dm(o = {}, e = {}) {
   const { kernel: t } = o, { CacheManager: r } = o;
   return {
     async list(a, { env: n, ctx: s, kv: i, db: c }) {
@@ -8114,14 +8114,14 @@ function Nm(o = {}, e = {}) {
           })
         });
       } catch (l) {
-        throw gt(l, "NODE_LIST_READ_FAILED", "节点列表读取失败：KV 读取异常", "admin.read.nodes");
+        throw ht(l, "NODE_LIST_READ_FAILED", "节点列表读取失败：KV 读取异常", "admin.read.nodes");
       }
     },
     async getDashboardD1WriteHotspot(a, { env: n, ctx: s }) {
       const i = await pe(n);
       return ee(await t.buildDashboardD1WriteHotspotPayload(n, {
         config: i,
-        nowMs: B()
+        nowMs: $()
       }));
     },
     async getDashboardCoreStats(a, { env: n, ctx: s, kv: i, db: c }) {
@@ -8149,7 +8149,7 @@ function Nm(o = {}, e = {}) {
       const u = {
         name: l.toLowerCase(),
         ...d
-      }, f = Ap(l, d);
+      }, f = Cp(l, d);
       return ee({
         success: !0,
         node: u,
@@ -8169,8 +8169,8 @@ function ao(o = [], e = {}) {
     const u = String(l || "").trim().toLowerCase(), f = String(d || "").trim();
     !u || !f || r.set(u, f);
   }
-  const a = new Set(St(e.removedNames || []).map((l) => String(l || "").trim().toLowerCase()).filter(Boolean)), n = e.allowedNames === void 0 ? null : St(e.allowedNames || []).map((l) => [String(l || "").trim().toLowerCase(), String(l || "").trim()]).filter(([l, d]) => l && d), s = n ? new Map(n) : null, i = [], c = /* @__PURE__ */ new Set();
-  for (const l of St(o)) {
+  const a = new Set(_t(e.removedNames || []).map((l) => String(l || "").trim().toLowerCase()).filter(Boolean)), n = e.allowedNames === void 0 ? null : _t(e.allowedNames || []).map((l) => [String(l || "").trim().toLowerCase(), String(l || "").trim()]).filter(([l, d]) => l && d), s = n ? new Map(n) : null, i = [], c = /* @__PURE__ */ new Set();
+  for (const l of _t(o)) {
     const d = String(l || "").trim().toLowerCase();
     if (!d || a.has(d)) continue;
     const u = r.get(d) || String(l || "").trim(), f = u.toLowerCase();
@@ -8178,7 +8178,7 @@ function ao(o = [], e = {}) {
   }
   return i;
 }
-function Dm(o, e = null, t = "") {
+function Im(o, e = null, t = "") {
   const r = String(o?.proxyMode || o?.mode || "").trim().toLowerCase();
   if ([
     "direct",
@@ -8189,9 +8189,9 @@ function Dm(o, e = null, t = "") {
   const a = `${zr(o?.tags, o?.tag).join(" ")} ${o?.remark || ""}`;
   return /(?:^|[\s[(【])(?:直连|source-direct|origin-direct|node-direct)(?:$|[\s\])】])/i.test(a);
 }
-function Im(o, e = null, t = "") {
+function Mm(o, e = null, t = "") {
   const r = Kr(o);
-  return r === "direct" ? !0 : r === "proxy" ? !1 : Dm(o, e, t);
+  return r === "direct" ? !0 : r === "proxy" ? !1 : Im(o, e, t);
 }
 function Aa(o, e) {
   if (!o) return null;
@@ -8205,7 +8205,7 @@ function Aa(o, e) {
 function Xc(o) {
   return o === 301 || o === 302 || o === 303 || o === 307 || o === 308;
 }
-function Mm(o, e) {
+function Pm(o, e) {
   if (!o || !/^https?:\/\//i.test(o)) return !1;
   try {
     const t = new URL(o);
@@ -8224,7 +8224,7 @@ function Us(o, e = null) {
     return o;
   }
 }
-function Pm(o, e) {
+function xm(o, e) {
   const t = o?.requestTraits || {};
   if (t.isPlaybackCriticalRequest !== !0 && t.isImage !== !0 && t.isSubtitle !== !0) return null;
   const r = e?.clientRedirectAuthPolicy || Qr(e?.newHeaders || o.request.headers);
@@ -8234,11 +8234,11 @@ function Pm(o, e) {
     canDirect: r.canDirect === !0
   };
 }
-function xm(o, e = "GET") {
+function Om(o, e = "GET") {
   const t = String(e || "GET").toUpperCase();
   return o === 303 && t !== "GET" && t !== "HEAD" || (o === 301 || o === 302) && t === "POST" ? "GET" : t;
 }
-function Om(o = {}, e = {}) {
+function vm(o = {}, e = {}) {
   const t = ec(ma(o, "protocolStrategy") ? o?.protocolStrategy : Uo(o)), r = Number.isFinite(Number(e.hourUtc8)) ? Number(e.hourUtc8) : ((/* @__PURE__ */ new Date()).getUTCHours() + 8) % 24, a = r >= 20 && r < 24;
   return t === "aggressive" ? {
     strategy: t,
@@ -8263,7 +8263,7 @@ function Om(o = {}, e = {}) {
     isPeakHour: a
   };
 }
-function vm(o = {}, e = {}) {
+function Fm(o = {}, e = {}) {
   const { kernel: t } = o, { CacheManager: r, buildAdminLocalIndexUploadRecord: a } = o;
   return {
     async exportNodes(n, { env: s, ctx: i, request: c }) {
@@ -8281,7 +8281,7 @@ function vm(o = {}, e = {}) {
       const u = ys(d, l);
       if (u) return K("NODE_NAME_RESERVED", "节点路径与系统保留路由冲突，请更换后重试", 409, u);
       const f = Ss(d, l);
-      return f ? K(f.code, f.message, 400, f) : await ar(c)(async () => {
+      return f ? K(f.code, f.message, 400, f) : await nr(c)(async () => {
         const m = [], p = /* @__PURE__ */ new Map(), g = [], h = je(l), y = await pe(l);
         for (const b of d) {
           if (!b.name || !b.target && !(Array.isArray(b.lines) && b.lines.length)) continue;
@@ -8365,7 +8365,7 @@ function vm(o = {}, e = {}) {
             C = le(D, "rollback_failed");
           }
           throw b && typeof b == "object" && (String(b.code || "").trim() || (b.code = "NODE_MUTATION_FAILED"), b.status = Ie(b.status, 500), (R || S) && (b.details = {
-            ...$(b.details) ? b.details : {},
+            ...B(b.details) ? b.details : {},
             rollbackAttempted: !0,
             configRollbackError: T,
             nodeRollbackError: C
@@ -8374,12 +8374,12 @@ function vm(o = {}, e = {}) {
       });
     },
     async saveMainVideoStreamPolicyShortcuts(n, { env: s, ctx: i, kv: c }) {
-      return c ? await ar(c)(async () => {
+      return c ? await nr(c)(async () => {
         const l = await t.loadAllNodeEntitiesFromKvStrict(c, { ctx: i }), d = Array.isArray(l) ? l.map((T) => T?.name) : [], u = ao(n?.selectedNodeNames || [], { allowedNames: d }), f = new Set(u.map((T) => String(T || "").trim().toLowerCase()).filter(Boolean));
         let m = 0;
         const p = je(s), g = await pe(s), h = [];
         for (const T of Array.isArray(l) ? l : []) {
-          if (!$(T)) continue;
+          if (!B(T)) continue;
           const C = String(T.name || "").trim().toLowerCase();
           if (!C) continue;
           const D = Kr(T);
@@ -8440,7 +8440,7 @@ function vm(o = {}, e = {}) {
             D = le(P, "rollback_failed");
           }
           throw T && typeof T == "object" && (String(T.code || "").trim() || (T.code = "NODE_MUTATION_FAILED"), T.status = Ie(T.status, 500), T.details = {
-            ...$(T.details) ? T.details : {},
+            ...B(T.details) ? T.details : {},
             rollbackAttempted: !0,
             configRollbackError: C,
             nodeRollbackError: D
@@ -8451,7 +8451,7 @@ function vm(o = {}, e = {}) {
           success: !0,
           selectedNodeNames: u,
           updatedNodeCount: m,
-          config: ft(R),
+          config: mt(R),
           nodes: b,
           revisions: await t.getAdminRevisions(s, {
             ctx: i,
@@ -8462,27 +8462,27 @@ function vm(o = {}, e = {}) {
       }) : K("KV_UNAVAILABLE", "KV 未绑定或不可用", 500);
     },
     async importFull(n, { env: s, ctx: i, kv: c }) {
-      if (n?.config !== void 0 && n?.config !== null && !$(n.config)) return K("INVALID_BACKUP_CONFIG", "备份中的 config 必须是对象，已拒绝导入", 400);
+      if (n?.config !== void 0 && n?.config !== null && !B(n.config)) return K("INVALID_BACKUP_CONFIG", "备份中的 config 必须是对象，已拒绝导入", 400);
       if (n?.nodes !== void 0 && n?.nodes !== null && !Array.isArray(n.nodes)) return K("INVALID_BACKUP_NODES", "备份中的 nodes 必须是数组，已拒绝导入", 400);
-      const l = $(n?.config) && Object.keys(n.config).length > 0 ? n.config : null, d = ys(n?.nodes, s);
+      const l = B(n?.config) && Object.keys(n.config).length > 0 ? n.config : null, d = ys(n?.nodes, s);
       if (d) return K("NODE_NAME_RESERVED", "节点路径与系统保留路由冲突，请更换后重试", 409, d);
       const u = Ss(n?.nodes, s);
       if (u) return K(u.code, u.message, 400, u);
       const f = et(n?.config?.indexUrl || "");
       let m = null;
-      if ($(n?.adminIndexUpload)) {
+      if (B(n?.adminIndexUpload)) {
         const p = String(n.adminIndexUpload.fileName || "").trim().split(/[\\/]+/).pop() || "";
         try {
           m = await a(n.adminIndexUpload.html, p);
         } catch (g) {
-          return K(String(g?.code || "ADMIN_INDEX_BACKUP_INVALID"), le(g, "完整备份中的 index.html 无效"), Ie(g?.status, 400), $(g?.details) ? g.details : null);
+          return K(String(g?.code || "ADMIN_INDEX_BACKUP_INVALID"), le(g, "完整备份中的 index.html 无效"), Ie(g?.status, 400), B(g?.details) ? g.details : null);
         }
         if (f && m.revision !== f) return K("ADMIN_INDEX_BACKUP_REVISION_MISMATCH", "完整备份中的 index.html 与配置版本不一致", 400, {
           expectedRevision: f,
           actualRevision: m.revision
         });
       }
-      return f && !m && !await t.getAdminIndexUploadRecord(c, f) ? K("ADMIN_INDEX_BACKUP_MISSING", "完整备份缺少当前配置引用的 index.html", 400, { revision: f }) : await ar(c)(async () => {
+      return f && !m && !await t.getAdminIndexUploadRecord(c, f) ? K("ADMIN_INDEX_BACKUP_MISSING", "完整备份缺少当前配置引用的 index.html", 400, { revision: f }) : await nr(c)(async () => {
         const p = await pe(s), g = l ? await t.captureRuntimeConfigRollbackState(s, c) : null, h = l ? Rc(l, p) : null, y = h ? se(h) : p, _ = je(s), S = m ? t.buildAdminIndexUploadKey(m.revision) : "", R = S ? await c.get(S) : null, b = l ? await c.get(t.ADMIN_ACTIVE_INDEX_KEY) : null, T = f ? m || await t.getAdminIndexUploadRecord(c, f) : null, C = [], D = [];
         if (Array.isArray(n.nodes)) for (const N of n.nodes) {
           const v = String(N?.name || "").trim().slice(0, 64);
@@ -8561,7 +8561,7 @@ function vm(o = {}, e = {}) {
             x = [x, le(I, "active_admin_index_restore_failed")].filter(Boolean).join("; ");
           }
           throw N && typeof N == "object" && (String(N.code || "").trim() || (N.code = "IMPORT_FULL_FAILED"), N.status = Ie(N.status, 500), N.details = {
-            ...$(N.details) ? N.details : {},
+            ...B(N.details) ? N.details : {},
             rollbackAttempted: !!g || E || !!S,
             configRollbackError: v,
             nodeRollbackError: w,
@@ -8596,7 +8596,7 @@ function vm(o = {}, e = {}) {
       });
     },
     async delete(n, { ctx: s, kv: i, env: c }) {
-      return await ar(i)(async () => {
+      return await nr(i)(async () => {
         if (n.name) {
           const l = String(n.name).toLowerCase(), d = await pe(c), u = await i.get(`${t.PREFIX}${l}`, { type: "json" }) || null, f = u ? t.normalizeNode(l, u || {}).data : null, m = {
             previousName: l,
@@ -8646,7 +8646,7 @@ function vm(o = {}, e = {}) {
               S = le(R, "rollback_failed");
             }
             throw y && typeof y == "object" && (String(y.code || "").trim() || (y.code = "NODE_DELETE_FAILED"), y.status = Ie(y.status, 500), (h || g) && (y.details = {
-              ...$(y.details) ? y.details : {},
+              ...B(y.details) ? y.details : {},
               rollbackAttempted: !0,
               configRollbackError: _,
               nodeRollbackError: S
@@ -8678,7 +8678,7 @@ function vm(o = {}, e = {}) {
     }
   };
 }
-function Fm(o = {}, e = {}) {
+function Um(o = {}, e = {}) {
   const { kernel: t } = o;
   return {
     async tidyKvData(r, { env: a, ctx: n, kv: s, db: i }) {
@@ -8706,7 +8706,7 @@ function Fm(o = {}, e = {}) {
           lastErrorAt: /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(),
           lastError: l,
           lastTriggeredBy: "manual"
-        } } }), "manual.tidy_kv.patch_failed_status", { message: l }, null), K(String(c?.code || "KV_TIDY_FAILED"), l, Ie(c?.status, 500), $(c?.details) ? c.details : null);
+        } } }), "manual.tidy_kv.patch_failed_status", { message: l }, null), K(String(c?.code || "KV_TIDY_FAILED"), l, Ie(c?.status, 500), B(c?.details) ? c.details : null);
       }
     },
     async tidyD1Data(r, { env: a, ctx: n, kv: s, db: i }) {
@@ -8745,12 +8745,12 @@ function Fm(o = {}, e = {}) {
         return await ge(t.patchOpsStatus({
           kv: s,
           db: i
-        }, { scheduled: { ...d } }), "manual.tidy_d1.patch_failed_status", { message: l }, null), K(String(c?.code || "D1_TIDY_FAILED"), l, Ie(c?.status, 500), $(c?.details) ? c.details : null);
+        }, { scheduled: { ...d } }), "manual.tidy_d1.patch_failed_status", { message: l }, null), K(String(c?.code || "D1_TIDY_FAILED"), l, Ie(c?.status, 500), B(c?.details) ? c.details : null);
       }
     }
   };
 }
-function Um(o = "") {
+function km(o = "") {
   return String(o || "").trim().toLowerCase() === "a" ? "a" : "cname";
 }
 function jt(o = {}) {
@@ -8787,15 +8787,15 @@ function fa(o = {}, e = {}) {
   };
   return typeof o?.comment == "string" && (t.comment = o.comment), Array.isArray(o?.tags) && (t.tags = o.tags.map((r) => String(r))), t;
 }
-function km(o = "", e = "") {
+function Hm(o = "", e = "") {
   const t = String(o || "").trim().toUpperCase(), r = String(e || "").trim();
   return r ? t === "A" ? r : r.toLowerCase() : "";
 }
 function Hr(o = "", e = "") {
-  const t = String(o || "").trim().toUpperCase(), r = km(t, e);
+  const t = String(o || "").trim().toUpperCase(), r = Hm(t, e);
   return !t || !r ? "" : `${t}|${r}`;
 }
-function Hm(o = []) {
+function $m(o = []) {
   const e = [], t = /* @__PURE__ */ new Set();
   let r = 0;
   for (const a of Array.isArray(o) ? o : []) {
@@ -8862,7 +8862,7 @@ function Bm(o = "a", e = {}, t = {}) {
     unchangedOnly: l === 0 && n > 0
   };
 }
-async function $m(o = {}, e) {
+async function Km(o = {}, e) {
   const t = String(o?.cfZoneId || "").trim(), r = String(o?.cfApiToken || "").trim();
   if (!t || !r) throw new Error("cf_api_missing");
   const a = oe(new URL(e.url).hostname), n = await Fc(t, r, {
@@ -8870,13 +8870,13 @@ async function $m(o = {}, e) {
     context: { requestHost: a }
   }), s = await kr(t, r), i = String(n?.name || "").trim() || "", c = i || oe(s[0]?.name || "");
   let l = a;
-  ga(l, c || i) || (l = oe(await nm({
+  ga(l, c || i) || (l = oe(await om({
     cfAccountId: o.cfAccountId,
     cfZoneId: t,
     cfApiToken: r,
     zoneNameFallback: c || i || a
   })));
-  const d = s.filter((f) => Sr(f.type)), u = l ? d.filter((f) => oe(f.name) === l) : d;
+  const d = s.filter((f) => _r(f.type)), u = l ? d.filter((f) => oe(f.name) === l) : d;
   return {
     cfZoneId: t,
     cfApiToken: r,
@@ -8889,7 +8889,7 @@ async function $m(o = {}, e) {
     currentHostRecords: u
   };
 }
-function Km(o = {}) {
+function zm(o = {}) {
   const e = se(o), t = String(e.cfZoneId || "").trim(), r = String(e.cfApiToken || "").trim();
   if (!t || !r) {
     const a = /* @__PURE__ */ new Error("请在账号设置中完善 Zone ID 和 API 令牌");
@@ -8900,13 +8900,13 @@ function Km(o = {}) {
     cfApiToken: r
   };
 }
-function zm(o = []) {
+function Wm(o = []) {
   return {
     A: ks("A", o.filter((e) => e.type === "A").length),
     AAAA: ks("AAAA", o.filter((e) => e.type === "AAAA").length)
   };
 }
-function Wm(o = "", e = [], t = []) {
+function Gm(o = "", e = [], t = []) {
   const r = /* @__PURE__ */ new Map(), a = [];
   let n = 0;
   for (const i of e) {
@@ -8933,7 +8933,7 @@ function Wm(o = "", e = [], t = []) {
   };
 }
 function Yc(o = "", e = "", t = "", r = "", a = {}) {
-  const n = async () => (await kr(o, e, { nameExact: t })).filter((s) => oe(s.name) === t && Sr(s.type));
+  const n = async () => (await kr(o, e, { nameExact: t })).filter((s) => oe(s.name) === t && _r(s.type));
   return {
     async deleteRecord(s) {
       s?.id && await Te(`${r}/${encodeURIComponent(s.id)}`, e, { method: "DELETE" });
@@ -8983,7 +8983,7 @@ function Yc(o = "", e = "", t = "", r = "", a = {}) {
   };
 }
 async function Hs(o = "", e = [], t = [], r = {}, a = {}) {
-  const n = Wm(o, e, t);
+  const n = Gm(o, e, t);
   r.identicalCount += n.identicalCount;
   const { reusableCurrentRecords: s, pendingDesiredRecords: i } = n;
   for (let c = 0; c < i.length; c += 1) {
@@ -8997,17 +8997,17 @@ async function Hs(o = "", e = [], t = [], r = {}, a = {}) {
   for (let c = i.length; c < s.length; c += 1)
     await a.deleteRecord(s[c]), r.deletedCount += 1;
 }
-async function Gm({ env: o, kv: e, dnsHistoryRepository: t, config: r, host: a, mode: n = "a", desiredRecords: s = [], requestHost: i = "", skipHistory: c = !1, includeAllRecords: l = !0, includeHistory: d = !0 }) {
-  const { cfZoneId: u, cfApiToken: f } = Km(r || await Le(o));
+async function Vm({ env: o, kv: e, dnsHistoryRepository: t, config: r, host: a, mode: n = "a", desiredRecords: s = [], requestHost: i = "", skipHistory: c = !1, includeAllRecords: l = !0, includeHistory: d = !0 }) {
+  const { cfZoneId: u, cfApiToken: f } = zm(r || await Le(o));
   let m = !1, p = !1, g = "";
-  const h = Hm(s), y = h.records, _ = zm(y);
+  const h = $m(s), y = h.records, _ = Wm(y);
   try {
     const S = await Wo(u, f, { scope: "dns.persist_records.zone_lookup" }), R = String(S?.name || "").trim() || "";
     if (R && !ga(a, R)) {
       const I = /* @__PURE__ */ new Error("当前站点不在该 Zone 下");
       throw I.code = "INVALID_HOST", I.status = 400, I;
     }
-    const b = (await kr(u, f, { nameExact: a })).filter((I) => oe(I.name) === a && Sr(I.type)), T = {
+    const b = (await kr(u, f, { nameExact: a })).filter((I) => oe(I.name) === a && _r(I.type)), T = {
       baseRecord: b[0] || {
         name: a,
         ttl: 1,
@@ -9075,7 +9075,7 @@ async function Gm({ env: o, kv: e, dnsHistoryRepository: t, config: r, host: a, 
       }
       throw I;
     }
-    const N = L.filter((I) => Sr(I.type)), v = N.filter((I) => oe(I.name) === a), w = d === !0 ? A || await t.getDnsHostHistory(e, u, a) : [], x = n === "a" ? Bm(n, _, { dedupedDesiredCount: h.duplicateCount }) : null;
+    const N = L.filter((I) => _r(I.type)), v = N.filter((I) => oe(I.name) === a), w = d === !0 ? A || await t.getDnsHostHistory(e, u, a) : [], x = n === "a" ? Bm(n, _, { dedupedDesiredCount: h.duplicateCount }) : null;
     return {
       ok: !0,
       zoneId: u,
@@ -9103,14 +9103,14 @@ async function Gm({ env: o, kv: e, dnsHistoryRepository: t, config: r, host: a, 
     }, S;
   }
 }
-function Vm(o = {}, e = {}) {
+function jm(o = {}, e = {}) {
   const { kernel: t } = o, { persistCloudflareDnsRecordsForHost: r } = o;
   return {
     async listDnsRecords(a, { env: n, kv: s, request: i }) {
       const c = se(await Le(n)), l = String(c.cfZoneId || "").trim(), d = String(c.cfApiToken || "").trim(), u = a?.includeAllRecords !== !1;
       if (!l || !d) return K("CF_API_ERROR", "请在账号设置中完善 Zone ID 和 API 令牌");
       try {
-        const f = await $m(c, i), m = f.currentHostRecords, p = f.currentHost ? await t.getDnsHostHistory(s, l, f.currentHost) : [];
+        const f = await Km(c, i), m = f.currentHostRecords, p = f.currentHost ? await t.getDnsHostHistory(s, l, f.currentHost) : [];
         return ee({
           ok: !0,
           zoneId: l,
@@ -9152,7 +9152,7 @@ function Vm(o = {}, e = {}) {
       const c = String(i.headers.get("X-Admin-Confirm") || "").trim();
       if (c !== "updateDnsRecord" && c !== "createDnsRecord") return K("CONFIRMATION_REQUIRED", "敏感 DNS 操作需要显式确认头", 428);
       const l = String(a?.recordId || a?.id || "").trim(), d = oe(a?.host || a?.name || ""), u = String(a?.type || "").trim().toUpperCase(), f = String(a?.content || "").trim(), m = a?.skipHistory === !0;
-      if (!Sr(u)) return K("INVALID_TYPE", "Type 仅允许 A / AAAA / CNAME");
+      if (!_r(u)) return K("INVALID_TYPE", "Type 仅允许 A / AAAA / CNAME");
       const p = Ha(u, f);
       if (p) return K("INVALID_CONTENT", p);
       if (!l && !d) return K("MISSING_PARAMS", "host 不能为空");
@@ -9166,7 +9166,7 @@ function Vm(o = {}, e = {}) {
           const L = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(h)}/dns_records/${encodeURIComponent(l)}`, A = jt((await Te(L, y))?.result || null);
           if (!A?.id) return K("NOT_FOUND", "DNS 记录不存在", 404);
           const N = String(A?.type || "").toUpperCase();
-          if (!Sr(N)) return K("UNSUPPORTED_RECORD_TYPE", "该 DNS 记录类型不支持编辑", 400, { currentType: N });
+          if (!_r(N)) return K("UNSUPPORTED_RECORD_TYPE", "该 DNS 记录类型不支持编辑", 400, { currentType: N });
           const v = d || A.name;
           if (!v) return K("MISSING_PARAMS", "host 不能为空");
           if (C && !ga(v, C)) return K("INVALID_HOST", "记录名称必须位于当前 Zone 下");
@@ -9247,7 +9247,7 @@ function Vm(o = {}, e = {}) {
     },
     async saveDnsRecords(a, { env: n, kv: s, request: i }) {
       if (i.headers.get("X-Admin-Confirm") !== "saveDnsRecords") return K("CONFIRMATION_REQUIRED", "敏感 DNS 操作需要显式确认头", 428);
-      const c = Um(a?.mode), l = oe(a?.host || ""), d = a?.includeAllRecords === !0, u = Array.isArray(a?.records) ? a.records : [];
+      const c = km(a?.mode), l = oe(a?.host || ""), d = a?.includeAllRecords === !0, u = Array.isArray(a?.records) ? a.records : [];
       if (!l) return K("MISSING_PARAMS", "host 不能为空");
       const f = [];
       if (c === "cname") {
@@ -9314,20 +9314,20 @@ async function Jr(o, e, t) {
   });
   return await Promise.all(c), Promise.all(s);
 }
-var jm = Object.freeze([{
+var qm = Object.freeze([{
   id: "cloudflare",
   label: "Cloudflare",
   endpoint: "https://cloudflare-dns.com/dns-query"
-}]), Jc = 3e4, qm = Jc, Xm = "emby-proxy-ui-dns-probe/1.0", Ym = 24e5, Jm = 35e3, Qm = "dns_ip_pool_fetch_lock:", Zm = "sys:dns_ip_pool_fetch_lock:v1:";
-function ep(o = {}, e = [], t = {}) {
+}]), Jc = 3e4, Xm = Jc, Ym = "emby-proxy-ui-dns-probe/1.0", Jm = 24e5, Qm = 35e3, Zm = "dns_ip_pool_fetch_lock:", ep = "sys:dns_ip_pool_fetch_lock:v1:";
+function tp(o = {}, e = [], t = {}) {
   const r = /* @__PURE__ */ new Set(), a = [];
   for (const s of Array.isArray(e) ? e : []) {
-    const i = gr(s);
+    const i = hr(s);
     if (!i) continue;
     const c = String(i.ip || "").trim().toLowerCase();
     !c || r.has(c) || (r.add(c), a.push(i));
   }
-  const n = a.slice(0, $r(o?.ipLimit));
+  const n = a.slice(0, Br(o?.ipLimit));
   return {
     id: String(o?.id || ""),
     name: String(o?.name || ""),
@@ -9338,13 +9338,13 @@ function ep(o = {}, e = [], t = {}) {
     lastFetchAt: String(t.lastFetchAt || /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString())
   };
 }
-async function tp(o = {}, e = H.Defaults.DnsIpSourceFetchMaxBytes) {
+async function rp(o = {}, e = H.Defaults.DnsIpSourceFetchMaxBytes) {
   const t = String(o?.url || "").trim();
   if (!t) throw new Error("empty_source_url");
   const r = new AbortController(), a = setTimeout(() => r.abort(), Jc);
   try {
     const n = await Ge(t, {
-      headers: { "User-Agent": Qu },
+      headers: { "User-Agent": Zu },
       redirect: "follow",
       signal: r.signal
     });
@@ -9352,7 +9352,7 @@ async function tp(o = {}, e = H.Defaults.DnsIpSourceFetchMaxBytes) {
     const s = await we(n, e);
     if (s.exceeded) throw new Error("SOURCE_TOO_LARGE");
     const i = s.text, c = wi(o?.builtinId || o?.builtin_id || "");
-    return (c === "all" ? _u(i) : c === "preferred" ? bu(i, { limit: $r(o?.ipLimit) }) : Co(i, { limit: $r(o?.ipLimit) })).map((l) => ({
+    return (c === "all" ? bu(i) : c === "preferred" ? Eu(i, { limit: Br(o?.ipLimit) }) : Co(i, { limit: Br(o?.ipLimit) })).map((l) => ({
       ...l,
       sourceKind: "api",
       sourceLabel: o?.name || t
@@ -9363,21 +9363,21 @@ async function tp(o = {}, e = H.Defaults.DnsIpSourceFetchMaxBytes) {
     clearTimeout(a);
   }
 }
-function rp(o = {}, e = "", t = "A") {
+function ap(o = {}, e = "", t = "A") {
   const r = new URL(String(o?.endpoint || ""));
   return r.searchParams.set("name", oe(e)), r.searchParams.set("type", String(t || "A").toUpperCase()), r;
 }
-async function ap(o = {}, e = "", t = "A") {
-  const r = new AbortController(), a = setTimeout(() => r.abort(), qm);
+async function np(o = {}, e = "", t = "A") {
+  const r = new AbortController(), a = setTimeout(() => r.abort(), Xm);
   try {
-    const n = await Ge(rp(o, e, t).toString(), {
+    const n = await Ge(ap(o, e, t).toString(), {
       headers: { accept: "application/dns-json" },
       redirect: "follow",
       signal: r.signal
     });
     if (!n.ok) throw new Error(`DOH_HTTP_${n.status}`);
     const s = await we(n, ln);
-    return hu(s.exceeded ? null : JSON.parse(s.text || "null")).map((i) => ({
+    return yu(s.exceeded ? null : JSON.parse(s.text || "null")).map((i) => ({
       ...i,
       sourceKind: "domain",
       sourceLabel: String(e || "").trim()
@@ -9388,7 +9388,7 @@ async function ap(o = {}, e = "", t = "A") {
     clearTimeout(a);
   }
 }
-function np(o = []) {
+function op(o = []) {
   const e = (Array.isArray(o) ? o : []).map((n) => Array.isArray(n) ? [...n] : []).filter((n) => n.length > 0), t = [], r = /* @__PURE__ */ new Set();
   let a = e.length > 0;
   for (; a; ) {
@@ -9406,11 +9406,11 @@ function np(o = []) {
   }
   return t;
 }
-async function op(o = {}) {
+async function sp(o = {}) {
   const e = oe(o?.domain || "");
   if (!e) throw new Error("empty_source_domain");
   const t = [], r = [], a = [];
-  for (const i of ["A", "AAAA"]) for (const c of jm) a.push({
+  for (const i of ["A", "AAAA"]) for (const c of qm) a.push({
     resolver: c,
     recordType: i
   });
@@ -9419,7 +9419,7 @@ async function op(o = {}) {
       return {
         resolver: i,
         recordType: c,
-        items: await ap(i, e, c),
+        items: await np(i, e, c),
         error: ""
       };
     } catch (l) {
@@ -9439,7 +9439,7 @@ async function op(o = {}) {
     }
     String(i?.error || "").trim() && r.push(`${String(i?.resolver?.id || "resolver")}:${String(i?.recordType || "A")}=${String(i?.error || "unknown_doh_error")}`);
   }
-  const s = np(t);
+  const s = op(t);
   if (!s.length && n.length > 0 && r.length === n.length) {
     const i = r.every((c) => String(c || "").includes("DOH_TIMEOUT"));
     throw new Error(i ? "DOH_TIMEOUT" : r.join("; "));
@@ -9450,10 +9450,10 @@ async function op(o = {}) {
     sourceLabel: o?.name || e
   }));
 }
-async function sp(o = {}, e = H.Defaults.DnsIpSourceFetchMaxBytes) {
+async function ip(o = {}, e = H.Defaults.DnsIpSourceFetchMaxBytes) {
   const t = /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(), r = It(o);
   try {
-    return ep(r, r.sourceType === "domain" ? await op(r) : await tp(r, e), { lastFetchAt: t });
+    return tp(r, r.sourceType === "domain" ? await sp(r) : await rp(r, e), { lastFetchAt: t });
   } catch (a) {
     return {
       id: String(r?.id || ""),
@@ -9467,7 +9467,7 @@ async function sp(o = {}, e = H.Defaults.DnsIpSourceFetchMaxBytes) {
     };
   }
 }
-async function Bs(o, e = "", t = "UNKNOWN", r = {}) {
+async function $s(o, e = "", t = "UNKNOWN", r = {}) {
   const { probeRepository: a } = r, n = String(e || "").trim(), s = Qe(n), i = String(t || "UNKNOWN").trim().toUpperCase() || "UNKNOWN";
   if (!n || !s) return {
     ip: n,
@@ -9480,20 +9480,20 @@ async function Bs(o, e = "", t = "UNKNOWN", r = {}) {
     countryCode: "UNKNOWN",
     countryName: "未知",
     probedAt: /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(),
-    expiresAt: B()
+    expiresAt: $()
   };
   if (o && r.forceRefresh !== !0 && r.skipCacheRead !== !0) {
     const m = await a.getDnsIpProbeCacheEntry(o, n, i);
     if (m) return m;
   }
-  const c = new AbortController(), l = setTimeout(() => c.abort(), me(r.probeTimeoutMs ?? r.timeoutMs, H.Defaults.DnsIpProbeTimeoutMs, 250, 3e4)), d = B(), u = s === "IPv6" ? `http://[${n}]/` : `http://${n}/`, f = /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString();
+  const c = new AbortController(), l = setTimeout(() => c.abort(), me(r.probeTimeoutMs ?? r.timeoutMs, H.Defaults.DnsIpProbeTimeoutMs, 250, 3e4)), d = $(), u = s === "IPv6" ? `http://[${n}]/` : `http://${n}/`, f = /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString();
   try {
     const m = await Ge(u, {
-      headers: Io(Xm),
+      headers: Io(Ym),
       method: "HEAD",
       redirect: "manual",
       signal: c.signal
-    }), p = Math.max(0, B() - d), g = String(m.headers.get("CF-RAY") || m.headers.get("cf-ray") || "").trim(), h = String(m.headers.get("Server") || m.headers.get("server") || "").trim(), y = Ti(g), _ = y ? "ok" : /cloudflare/i.test(h) ? "cf_header_missing" : "non_cloudflare", S = Eu(y), R = {
+    }), p = Math.max(0, $() - d), g = String(m.headers.get("CF-RAY") || m.headers.get("cf-ray") || "").trim(), h = String(m.headers.get("Server") || m.headers.get("server") || "").trim(), y = Ti(g), _ = y ? "ok" : /cloudflare/i.test(h) ? "cf_header_missing" : "non_cloudflare", S = Ru(y), R = {
       ip: n,
       entryColo: i,
       probeStatus: _,
@@ -9504,7 +9504,7 @@ async function Bs(o, e = "", t = "UNKNOWN", r = {}) {
       countryCode: S.countryCode,
       countryName: S.countryName,
       probedAt: f,
-      expiresAt: B() + H.Defaults.DnsIpProbeCacheTtlSec * 1e3
+      expiresAt: $() + H.Defaults.DnsIpProbeCacheTtlSec * 1e3
     };
     return o && r.skipCacheWrite !== !0 && await a.upsertDnsIpProbeCacheEntry(o, R), R;
   } catch (m) {
@@ -9519,7 +9519,7 @@ async function Bs(o, e = "", t = "UNKNOWN", r = {}) {
       countryCode: "UNKNOWN",
       countryName: "未知",
       probedAt: f,
-      expiresAt: B() + H.Defaults.DnsIpProbeCacheTtlSec * 1e3
+      expiresAt: $() + H.Defaults.DnsIpProbeCacheTtlSec * 1e3
     };
     return o && r.skipCacheWrite !== !0 && await a.upsertDnsIpProbeCacheEntry(o, p), p;
   } finally {
@@ -9570,7 +9570,7 @@ async function Qc(o = [], e, t = "UNKNOWN", r = {}) {
   let y = "cache";
   p.length > 0 && (y = "live_sync"), g.length > 0 && (y = "live_deferred");
   const _ = await Jr(p, h, async (S) => {
-    const R = await Bs(e, S, t, {
+    const R = await $s(e, S, t, {
       ...r,
       skipCacheRead: !0,
       skipCacheWrite: !0
@@ -9578,7 +9578,7 @@ async function Qc(o = [], e, t = "UNKNOWN", r = {}) {
     return c.set(String(S || "").toLowerCase(), R), R;
   });
   return e && _.length && await r.probeRepository.upsertDnsIpProbeCacheEntries(e, _), g.length && (g.forEach((S) => s.add(String(S || "").toLowerCase())), r.ctx.waitUntil((async () => {
-    const S = await Jr(g, h, (R) => Bs(e, R, t, {
+    const S = await Jr(g, h, (R) => $s(e, R, t, {
       ...r,
       skipCacheRead: !0,
       skipCacheWrite: !0
@@ -9608,7 +9608,7 @@ async function Qc(o = [], e, t = "UNKNOWN", r = {}) {
     probeDataSource: no(y)
   };
 }
-function ip(o = {}) {
+function cp(o = {}) {
   const e = wo(o?.items || []);
   return {
     sourceResults: Ii(o?.sourceResults || []),
@@ -9619,7 +9619,7 @@ function ip(o = {}) {
     expiresAt: Ga(o?.expiresAtMs)
   };
 }
-async function cp(o = [], e, t = "UNKNOWN", r = null, a = {}) {
+async function lp(o = [], e, t = "UNKNOWN", r = null, a = {}) {
   const n = r && typeof r.waitUntil == "function" ? r : { waitUntil() {
   } }, s = await Qc(o, e, t, {
     probeRepository: a.probeRepository,
@@ -9636,7 +9636,7 @@ function no(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "live_deferred" ? "live_deferred" : e === "live_sync" ? "live_sync" : "cache";
 }
-function lp(o = "", e = "") {
+function up(o = "", e = "") {
   const t = no(o), r = no(e), a = {
     cache: 0,
     live_sync: 1,
@@ -9644,12 +9644,12 @@ function lp(o = "", e = "") {
   };
   return (a[r] || 0) > (a[t] || 0) ? r : t;
 }
-function up(o = {}) {
+function dp(o = {}) {
   const e = [];
   Array.isArray(o?.localPoolItems) && e.push(...o.localPoolItems), Array.isArray(o?.poolItems) && e.push(...o.poolItems), Array.isArray(o?.sharedPoolItems) && e.push(...o.sharedPoolItems);
   const t = [], r = /* @__PURE__ */ new Set();
   for (const a of e) {
-    const n = gr(a);
+    const n = hr(a);
     if (!n) continue;
     const s = String(n.ip || "").trim().toLowerCase();
     !s || r.has(s) || (r.add(s), t.push({
@@ -9659,10 +9659,10 @@ function up(o = {}) {
   }
   return t;
 }
-function dp(o = [], e = []) {
+function fp(o = [], e = []) {
   const t = /* @__PURE__ */ new Map(), r = (a) => {
     for (const n of Array.isArray(a) ? a : []) {
-      const s = gr(n);
+      const s = hr(n);
       s && t.set(String(s.ip || "").trim().toLowerCase(), {
         ...n,
         ...s
@@ -9671,22 +9671,22 @@ function dp(o = [], e = []) {
   };
   return r(o), r(e), [...t.values()];
 }
-function fp(o = "") {
-  return `${Qm}${String(o || "").trim()}`;
+function mp(o = "") {
+  return `${Zm}${String(o || "").trim()}`;
 }
-async function mp({ kv: o = null, db: e = null, leaseRepository: t = null } = {}, r = "") {
-  const a = fp(r);
+async function pp({ kv: o = null, db: e = null, leaseRepository: t = null } = {}, r = "") {
+  const a = mp(r);
   if (!a || a === "dns_ip_pool_fetch_lock:") return {
     acquired: !1,
     reason: "empty_signature"
   };
-  const n = `${B()}-${Math.random().toString(36).slice(2, 10)}`;
+  const n = `${$()}-${Math.random().toString(36).slice(2, 10)}`;
   return e ? {
     ...await t.tryAcquireScheduledLeaseWithDb(e, {
       scope: a,
       token: n,
       owner: "dns_ip_pool_fetch",
-      leaseMs: Jm
+      leaseMs: Qm
     }),
     token: n,
     key: a
@@ -9698,13 +9698,13 @@ async function mp({ kv: o = null, db: e = null, leaseRepository: t = null } = {}
     key: a
   };
 }
-async function pp({ kv: o = null, db: e = null, leaseRepository: t = null } = {}, r = null) {
+async function gp({ kv: o = null, db: e = null, leaseRepository: t = null } = {}, r = null) {
   if (!r?.token) return !1;
   const a = String(r?.key || "").trim();
   return e && a ? await t.releaseScheduledLeaseWithDb(e, r.token, { scope: a }) : !1;
 }
-async function gp({ kv: o = null, db: e = null, ctx: t = null, sourceList: r = [], maxBytes: a = H.Defaults.DnsIpSourceFetchMaxBytes, poolRepository: n = null } = {}) {
-  const s = (Array.isArray(r) ? r : []).map((S, R) => It(S, R)), i = s.filter((S) => S.enabled === !0 && ir(S)), c = me(H.Defaults.DnsIpSourceConcurrency, H.Defaults.DnsIpSourceConcurrency, 1, 4), l = await Jr(i, i.some((S) => Rt(S?.sourceType) === "domain") ? Math.min(c, 2) : c, async (S) => sp(S, a)), d = [], u = /* @__PURE__ */ new Map();
+async function hp({ kv: o = null, db: e = null, ctx: t = null, sourceList: r = [], maxBytes: a = H.Defaults.DnsIpSourceFetchMaxBytes, poolRepository: n = null } = {}) {
+  const s = (Array.isArray(r) ? r : []).map((S, R) => It(S, R)), i = s.filter((S) => S.enabled === !0 && cr(S)), c = me(H.Defaults.DnsIpSourceConcurrency, H.Defaults.DnsIpSourceConcurrency, 1, 4), l = await Jr(i, i.some((S) => Rt(S?.sourceType) === "domain") ? Math.min(c, 2) : c, async (S) => ip(S, a)), d = [], u = /* @__PURE__ */ new Map();
   for (const S of l)
     u.set(String(S?.id || ""), S), Array.isArray(S?.items) && d.push(...S.items);
   const f = s.map((S, R) => {
@@ -9721,12 +9721,12 @@ async function gp({ kv: o = null, db: e = null, ctx: t = null, sourceList: r = [
   }, f, null), "dns_ip_pool.refresh.persist_source_state", {
     sourceCount: f.length,
     enabledSourceCount: i.length
-  }, f), p = hr(d), g = wo(p), h = Ii(l);
+  }, f), p = yr(d), g = wo(p), h = Ii(l);
   let y = "", _ = "";
   if (e) {
     const S = Ua(s, a);
-    if (S && Mu(l)) {
-      const R = B(), b = R + Ym, T = await n.upsertDnsIpPoolFetchCacheEntry(e, {
+    if (S && Pu(l)) {
+      const R = $(), b = R + Jm, T = await n.upsertDnsIpPoolFetchCacheEntry(e, {
         signature: S,
         items: p,
         sourceResults: l,
@@ -9760,19 +9760,19 @@ async function gp({ kv: o = null, db: e = null, ctx: t = null, sourceList: r = [
     expiresAt: _
   };
 }
-function hp(o = {}, e = {}) {
+function yp(o = {}, e = {}) {
   const { kernel: t } = o, { buildDnsIpPoolWorkspacePreviewItems: r, buildDnsIpWorkspaceItems: a, releaseDnsIpPoolFetchRefreshLock: n, runDnsIpPoolSourcesLiveRefresh: s, tryAcquireDnsIpPoolFetchRefreshLock: i } = o;
   return {
     async getDnsIpWorkspace(c, { env: l, kv: d, db: u, request: f, ctx: m }) {
       try {
         const p = c?.forceRefresh === !0;
         u && await t.ensureDnsIpWorkspaceSchema(u);
-        const g = await pe(l), h = ia(f), y = Ld(f);
+        const g = await pe(l), h = ia(f), y = Nd(f);
         let _ = await t.getDnsIpPoolSourcesForRead({
           kv: d,
           db: u
         });
-        const S = up(c), R = H.Defaults.DnsIpSourceFetchMaxBytes, b = _.filter((w) => w.enabled === !0 && ir(w));
+        const S = dp(c), R = H.Defaults.DnsIpSourceFetchMaxBytes, b = _.filter((w) => w.enabled === !0 && cr(w));
         let T = [], C = "empty", D = !1;
         if (p && b.length > 0) {
           const w = await s({
@@ -9811,7 +9811,7 @@ function hp(o = {}, e = {}) {
             })()));
           }
         }
-        const P = dp(T, S), E = await a(P, u, h, {
+        const P = fp(T, S), E = await a(P, u, h, {
           forceRefresh: p,
           scope: "shared_pool",
           ctx: m,
@@ -9838,7 +9838,7 @@ function hp(o = {}, e = {}) {
           host: "",
           requestColo: h,
           probeEntryColo: h,
-          probeDataSource: lp("cache", E?.probeDataSource),
+          probeDataSource: up("cache", E?.probeDataSource),
           sourceSnapshotStatus: C,
           backgroundRefreshQueued: D,
           requestCountryCode: y.countryCode,
@@ -9847,7 +9847,7 @@ function hp(o = {}, e = {}) {
           sharedPoolItems: A,
           sourceList: _,
           availableCountries: [...v.values()].sort((w, x) => String(w.code || "").localeCompare(String(x.code || ""))),
-          summary: Ou(L, A),
+          summary: vu(L, A),
           dnsIpPoolRevision: t.getDnsIpPoolRevisionFromStatus(N),
           generatedAt: /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(),
           ...Rr(),
@@ -9861,7 +9861,7 @@ function hp(o = {}, e = {}) {
           })
         });
       } catch (p) {
-        throw gt(p, "DNS_IP_WORKSPACE_READ_FAILED", "独立 IP 池工作区读取失败：KV 读取异常", "admin.read.dns_ip_workspace");
+        throw ht(p, "DNS_IP_WORKSPACE_READ_FAILED", "独立 IP 池工作区读取失败：KV 读取异常", "admin.read.dns_ip_workspace");
       }
     },
     async importDnsIpPoolItems(c, { env: l, kv: d, db: u, request: f }) {
@@ -9950,7 +9950,7 @@ function hp(o = {}, e = {}) {
           }, { config: f })
         });
       } catch (f) {
-        throw gt(f, "DNS_IP_POOL_SOURCES_READ_FAILED", "独立 IP 池抓取源读取失败：D1 读取异常", "admin.read.dns_ip_pool_sources");
+        throw ht(f, "DNS_IP_POOL_SOURCES_READ_FAILED", "独立 IP 池抓取源读取失败：D1 读取异常", "admin.read.dns_ip_pool_sources");
       }
     },
     async refreshDnsIpPoolFromSources(c, { env: l, kv: d, db: u, ctx: f, request: m }) {
@@ -9986,7 +9986,7 @@ function hp(o = {}, e = {}) {
               }
             })()));
           }
-          const b = ip(y), T = await r(b.items, u, ia(m), f, { syncProbeLimit: 0 });
+          const b = cp(y), T = await r(b.items, u, ia(m), f, { syncProbeLimit: 0 });
           return ee({
             success: !0,
             sourceResults: b.sourceResults,
@@ -10048,15 +10048,15 @@ function hp(o = {}, e = {}) {
     },
     async deleteDnsIpPoolItems(c, { env: l, kv: d, db: u, ctx: f }) {
       u && await t.ensureDnsIpWorkspaceSchema(u);
-      const m = Pu(c?.target);
+      const m = xu(c?.target);
       if (m === "shared_snapshot") {
         if (!u) return K("D1_NOT_CONFIGURED", "请先绑定 D1 / PROXY_LOGS 数据库");
         const g = await t.getDnsIpPoolSourcesForRead({
           kv: d,
           db: u
-        }), h = Ua(g, H.Defaults.DnsIpSourceFetchMaxBytes), y = h ? await t.getDnsIpPoolFetchCacheEntry(u, h) : null, _ = xu(y, c?.ips || []);
+        }), h = Ua(g, H.Defaults.DnsIpSourceFetchMaxBytes), y = h ? await t.getDnsIpPoolFetchCacheEntry(u, h) : null, _ = Ou(y, c?.ips || []);
         if (y && h && _.deletedCount > 0) {
-          const S = /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(), R = Math.max(0, Number(y?.cachedAtMs) || 0), b = Math.max(R, Number(y?.expiresAtMs) || R), T = Math.max(0, Number(y?.enabledSourceCount) || (Array.isArray(g) ? g.filter((C) => C?.enabled === !0 && ir(C)).length : 0));
+          const S = /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(), R = Math.max(0, Number(y?.cachedAtMs) || 0), b = Math.max(R, Number(y?.expiresAtMs) || R), T = Math.max(0, Number(y?.enabledSourceCount) || (Array.isArray(g) ? g.filter((C) => C?.enabled === !0 && cr(C)).length : 0));
           await t.upsertDnsIpPoolFetchCacheEntry(u, {
             signature: h,
             items: _.items,
@@ -10122,7 +10122,7 @@ function hp(o = {}, e = {}) {
     }
   };
 }
-function yp(o = {}, e = {}) {
+function Sp(o = {}, e = {}) {
   const { kernel: t } = o;
   return {
     async testTelegram(r) {
@@ -10169,7 +10169,7 @@ function yp(o = {}, e = {}) {
       }
     },
     async pingNode(r, { env: a, ctx: n, request: s }) {
-      const i = String(s?.headers?.get("User-Agent") || "").trim(), c = await Le(a), l = me(r.timeout, c.pingTimeout ?? ju, 1e3, 18e4);
+      const i = String(s?.headers?.get("User-Agent") || "").trim(), c = await Le(a), l = me(r.timeout, c.pingTimeout ?? qu, 1e3, 18e4);
       if (r.target) {
         const R = t.normalizeSingleTarget(r.target);
         if (!R) return K("INVALID_TARGET", "目标源站必须是有效的 http/https URL");
@@ -10232,7 +10232,7 @@ function yp(o = {}, e = {}) {
     }
   };
 }
-function Sp(o = {}, e = {}) {
+function _p(o = {}, e = {}) {
   const { kernel: t } = o, { LogQueryPlanner: r } = o;
   return {
     async getLogs(a, { db: n, env: s }) {
@@ -10268,7 +10268,7 @@ function Sp(o = {}, e = {}) {
       if (c.headers.get("X-Admin-Confirm") !== "clearLogs") return K("CONFIRMATION_REQUIRED", "敏感操作需要显式确认头", 428);
       if (!n) return ee({ error: "D1 not configured" }, 500);
       await t.ensureLogsBaseSchema(n), await t.ensureStatsHourlySchema(n);
-      const l = B(), d = or.get(n);
+      const l = $(), d = sr.get(n);
       d.LogClearEpochMs = Math.max(d.LogClearEpochMs || 0, l), await t.patchOpsStatus(s || n, { log: {
         clearEpochMs: l,
         clearEpochAt: new Date(l).toISOString()
@@ -10360,67 +10360,67 @@ function Sp(o = {}, e = {}) {
     }
   };
 }
-function _p(o = {}) {
-  const { kernel: e } = o, t = {}, r = Fl([
+function bp(o = {}) {
+  const { kernel: e } = o, t = {}, r = Ul([
     {
       name: "dashboard",
-      handlers: Sm({
+      handlers: _m({
         ...o,
         kernel: e
       }, t)
     },
     {
       name: "config",
-      handlers: Lm({
-        ...o,
-        kernel: e
-      }, t)
-    },
-    {
-      name: "backup",
       handlers: Nm({
         ...o,
         kernel: e
       }, t)
     },
     {
-      name: "nodes",
-      handlers: vm({
+      name: "backup",
+      handlers: Dm({
         ...o,
         kernel: e
       }, t)
     },
     {
-      name: "maintenance",
+      name: "nodes",
       handlers: Fm({
         ...o,
         kernel: e
       }, t)
     },
     {
+      name: "maintenance",
+      handlers: Um({
+        ...o,
+        kernel: e
+      }, t)
+    },
+    {
       name: "dns-records",
-      handlers: Vm({
+      handlers: jm({
         ...o,
         kernel: e
       }, t)
     },
     {
       name: "dns-pool",
-      handlers: hp({
-        ...o,
-        kernel: e
-      }, t)
-    },
-    {
-      name: "notifications",
       handlers: yp({
         ...o,
         kernel: e
       }, t)
     },
     {
-      name: "database",
+      name: "notifications",
       handlers: Sp({
+        ...o,
+        kernel: e
+      }, t)
+    },
+    {
+      name: "database",
+      handlers: _p({
         ...o,
         kernel: e
       }, t)
@@ -10432,8 +10432,8 @@ function _p(o = {}) {
   for (const [a, n] of Object.entries(r.handlers)) t[a] = n;
   return r;
 }
-function bp(o = {}) {
-  const e = _p(o);
+function Ep(o = {}) {
+  const e = bp(o);
   return {
     adminActionHandlers: e.handlers,
     adminActionNames: e.names,
@@ -10441,9 +10441,9 @@ function bp(o = {}) {
   };
 }
 function Ye(o, e) {
-  const t = $(o) ? o : {}, r = $(e) ? e : {}, a = { ...t };
+  const t = B(o) ? o : {}, r = B(e) ? e : {}, a = { ...t };
   for (const [n, s] of Object.entries(r))
-    s !== void 0 && ($(s) && $(t[n]) ? a[n] = Ye(t[n], s) : $(s) ? a[n] = Ye({}, s) : a[n] = s);
+    s !== void 0 && (B(s) && B(t[n]) ? a[n] = Ye(t[n], s) : B(s) ? a[n] = Ye({}, s) : a[n] = s);
   return a;
 }
 function Pe(o, e, t, r) {
@@ -10461,11 +10461,11 @@ function tn(o, e) {
   const t = o.get(e);
   return o.delete(e), o.set(e, t), t;
 }
-function dr(o = void 0) {
-  const e = o === void 0 ? _t.current() : be(o);
+function fr(o = void 0) {
+  const e = o === void 0 ? bt.current() : be(o);
   e.NodesRevisionCacheGeneration += 1, e.NodesRevisionCache = null;
 }
-function $s(o, e = null) {
+function Bs(o, e = null) {
   const t = be(e);
   t.NodesRevisionCacheGeneration += 1, t.NodesRevisionCache = {
     loaded: !0,
@@ -10473,11 +10473,11 @@ function $s(o, e = null) {
     exp: Date.now() + H.Defaults.NodesRevisionCacheTtlMs
   };
 }
-function Fe(o, e = _t.current()) {
+function Fe(o, e = bt.current()) {
   const t = String(o || "").trim().toLowerCase(), r = t && Number(e.NodeCacheGenerations.get(t)) || 0, a = r ? `node:${r}` : `missing:${e.NodeCacheGenerationEvictionEpoch}`;
   return `${e.NodeCacheResetGeneration}:${a}`;
 }
-function Ep(o = [], e = _t.current()) {
+function Rp(o = [], e = bt.current()) {
   for (const t of Array.isArray(o) ? o : [o]) {
     const r = String(t || "").trim().toLowerCase();
     if (!r) continue;
@@ -10486,12 +10486,12 @@ function Ep(o = [], e = _t.current()) {
     Pe(e.NodeCacheGenerations, r, a, H.Defaults.NodeCacheMax);
   }
 }
-function Ks(o = _t.current()) {
+function Ks(o = bt.current()) {
   o.NodeCacheResetGeneration += 1, o.NodeCacheGenerations.clear();
 }
-var Rp = new TextEncoder();
+var Tp = new TextEncoder();
 function Ue(o) {
-  return Rp.encode(String(o ?? "")).byteLength;
+  return Tp.encode(String(o ?? "")).byteLength;
 }
 function Zc(o, e, t = {}) {
   const r = Ue(e), a = Math.max(1, Number(t.limitBytes) || Yt), n = /* @__PURE__ */ new Error(`D1 value exceeds the ${a}-byte compatibility budget`);
@@ -10499,10 +10499,10 @@ function Zc(o, e, t = {}) {
     field: String(o || "value"),
     actualBytes: r,
     limitBytes: a,
-    platformLimitBytes: cd
+    platformLimitBytes: ld
   }, n;
 }
-function Ba(o, e, t = {}) {
+function $a(o, e, t = {}) {
   if (Ue(e) > Math.max(1, Number(t.limitBytes) || Yt)) throw Zc(o, e, t);
   return e;
 }
@@ -10513,21 +10513,21 @@ function Je(o, e = {}) {
     const n = zs.get(e);
     if (n && n.name === t) return n.violation;
   }
-  const a = Tp(o, e);
+  const a = Ap(o, e);
   return r && zs.set(e, {
     name: t,
     violation: a
   }), a;
 }
-function Tp(o, e = {}) {
-  const t = String(o || "").trim().toLowerCase(), r = $(e) ? e : {}, a = Array.isArray(r.lines) ? r.lines : [];
+function Ap(o, e = {}) {
+  const t = String(o || "").trim().toLowerCase(), r = B(e) ? e : {}, a = Array.isArray(r.lines) ? r.lines : [];
   if (a.length > jn) return {
     nodeName: t,
     field: "lines",
     actual: a.length,
     limit: jn
   };
-  const n = $(r.headers) ? r.headers : {}, s = Object.entries(n);
+  const n = B(r.headers) ? r.headers : {}, s = Object.entries(n);
   if (s.length > fs) return {
     nodeName: t,
     field: "headers.count",
@@ -10557,7 +10557,7 @@ function Tp(o, e = {}) {
     actual: i,
     limit: ms
   };
-  for (const l of ud) {
+  for (const l of dd) {
     const d = Ue(r[l]);
     if (d > Tr) return {
       nodeName: t,
@@ -10606,7 +10606,7 @@ function Tp(o, e = {}) {
     limit: Ln
   } : null;
 }
-function Ap(o, e = {}) {
+function Cp(o, e = {}) {
   const t = Je(o, e);
   return t ? {
     code: "NODE_RESOURCE_LIMIT_EXCEEDED",
@@ -10615,18 +10615,18 @@ function Ap(o, e = {}) {
 }
 async function Dr(o, e = null) {
   const t = be(e), r = t.NodeIndexMutationChain.catch(() => null).then(async () => {
-    t.NodesListCache = null, t.NodesIndexCache = null, dr(e);
+    t.NodesListCache = null, t.NodesIndexCache = null, fr(e);
     try {
       return await o();
     } catch (a) {
-      throw t.NodesListCache = null, t.NodesIndexCache = null, dr(e), a;
+      throw t.NodesListCache = null, t.NodesIndexCache = null, fr(e), a;
     }
   });
   return t.NodeIndexMutationChain = r.catch(() => null), await r;
 }
-var Cp = "cf_dashboard_cache:", Xo = "sys:cf_dash_cache", wp = 18e5, Ws = 864e5, Lp = "sys:cf_daily_traffic", $a = 7, Np = 3888e3, Dp = $a;
+var wp = "cf_dashboard_cache:", Xo = "sys:cf_dash_cache", Lp = 18e5, Ws = 864e5, Np = "sys:cf_daily_traffic", Ba = 7, Dp = 3888e3, Ip = Ba;
 function oo(o, e = "") {
-  return `${Cp}${encodeURIComponent(String(o || "default").trim() || "default")}:${encodeURIComponent(String(e || "current").trim() || "current")}`;
+  return `${wp}${encodeURIComponent(String(o || "default").trim() || "default")}:${encodeURIComponent(String(e || "current").trim() || "current")}`;
 }
 function Gs(o, e = "") {
   return `${Xo}:${encodeURIComponent(String(o || "default").trim() || "default")}:${encodeURIComponent(String(e || "current").trim() || "current")}`;
@@ -10642,7 +10642,7 @@ function Vs(o = /* @__PURE__ */ new Date(), e = H.Defaults.ScheduleUtcOffsetMinu
     nextMonthTs: s
   };
 }
-function Ip(o = "", e = "", t = 0) {
+function Mp(o = "", e = "", t = 0) {
   return [
     "dashboard_monthly_traffic",
     1,
@@ -10651,12 +10651,12 @@ function Ip(o = "", e = "", t = 0) {
     ke(t)
   ].join(":");
 }
-function Mp(o = "") {
+function Pp(o = "") {
   const e = String(o || "").trim();
   return e ? new Request(`https://dashboard-monthly-traffic-cache.invalid/${encodeURIComponent(e)}`) : null;
 }
 function el(o = "", e = "") {
-  return `${Lp}:${encodeURIComponent(String(o || "default").trim() || "default")}:${encodeURIComponent(String(e || "current").trim() || "current")}`;
+  return `${Np}:${encodeURIComponent(String(o || "default").trim() || "default")}:${encodeURIComponent(String(e || "current").trim() || "current")}`;
 }
 async function js(o, e, t) {
   if (!o || typeof o.get != "function" || !t) return null;
@@ -10676,12 +10676,12 @@ async function qs(o, e, { dateKey: t = "", bytes: r = 0, dayEndTs: a = 0 } = {})
       bytes: Math.max(0, Number(r) || 0),
       dateKey: t,
       dayEndTs: Math.max(0, Number(a) || 0)
-    }), { expirationTtl: Np }), !0;
+    }), { expirationTtl: Dp }), !0;
   } catch (s) {
     return Ne("dashboard.daily_traffic_archive_write_failed", s, { cacheKey: n }), !1;
   }
 }
-function er(o = {}) {
+function tr(o = {}) {
   const e = o && typeof o == "object" ? { ...o } : {};
   return {
     period: "month",
@@ -10699,21 +10699,21 @@ function er(o = {}) {
     warning: String(e.warning || "").trim()
   };
 }
-function Pp(o = "", e = "") {
+function xp(o = "", e = "") {
   const t = String(o || "").trim();
   return t ? String(e || "").trim().toLowerCase() === "workers_usage" && t.includes("Cloudflare Workers Usage") ? "今日请求量口径：Cloudflare Workers Usage" : t : "";
 }
-function xp(o = "") {
+function Op(o = "") {
   const e = String(o || "").trim();
   return e ? e.includes("请求数已对齐 Workers Usage") ? "Cloudflare 统计正常" : e : "";
 }
-function Op(o = "", e = "") {
+function vp(o = "", e = "") {
   const t = String(o || "").trim();
   if (!t) return "";
   const r = String(e || "").trim().toLowerCase();
   return t.includes("已对齐脚本") || r === "workers_usage" && t.includes("脚本:") ? "" : t;
 }
-var vp = [
+var Fp = [
   "周日",
   "周一",
   "周二",
@@ -10728,7 +10728,7 @@ function tl() {
 function so(o = "") {
   const e = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(o || "").trim());
   if (!e) return String(o || "").trim() || "-";
-  const t = vp[new Date(Date.UTC(Number(e[1]), Number(e[2]) - 1, Number(e[3]))).getUTCDay()] || "";
+  const t = Fp[new Date(Date.UTC(Number(e[1]), Number(e[2]) - 1, Number(e[3]))).getUTCDay()] || "";
   return `${e[2]}-${e[3]}${t ? ` ${t}` : ""}`;
 }
 function rl(o = "", e = 0, t = 0, r = 0, a = 0) {
@@ -10746,7 +10746,7 @@ function rl(o = "", e = 0, t = 0, r = 0, a = 0) {
   };
 }
 function rn(o = {}) {
-  const e = ke(o.utcOffsetMinutes), t = Math.max(0, Number(o.nowMs) || B()), r = lt(new Date(t), e).startTs - 5184e5, a = Array.from({ length: 7 }, (n, s) => {
+  const e = ke(o.utcOffsetMinutes), t = Math.max(0, Number(o.nowMs) || $()), r = lt(new Date(t), e).startTs - 5184e5, a = Array.from({ length: 7 }, (n, s) => {
     const i = ct(r + s * 24 * 60 * 60 * 1e3, e);
     return {
       key: i.dateKey,
@@ -10771,7 +10771,7 @@ function rn(o = {}) {
     legendMaxLabel: "0"
   };
 }
-function Fp(o = {}) {
+function Up(o = {}) {
   const e = o && typeof o == "object" ? { ...o } : {}, t = rn({ status: "idle" });
   return {
     ...t,
@@ -10793,14 +10793,14 @@ function Fp(o = {}) {
 }
 function Yo(o = {}) {
   const e = o && typeof o == "object" ? { ...o } : {}, t = String(e.requestSource || "").trim().toLowerCase();
-  return e.requestSourceText = Pp(e.requestSourceText, t), e.cfAnalyticsStatus = xp(e.cfAnalyticsStatus), e.cfAnalyticsDetail = Op(e.cfAnalyticsDetail, t), e.d1WriteHotspot = Fp(e.d1WriteHotspot), e;
+  return e.requestSourceText = xp(e.requestSourceText, t), e.cfAnalyticsStatus = Op(e.cfAnalyticsStatus), e.cfAnalyticsDetail = vp(e.cfAnalyticsDetail, t), e.d1WriteHotspot = Up(e.d1WriteHotspot), e;
 }
 function Jo(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e === "cache" || e === "stale" || e === "live" ? e : "live";
 }
 function al(o, e = "dashboard_snapshot_failed") {
-  const t = $t(o, e);
+  const t = Bt(o, e);
   return t.length <= 220 ? t : `${t.slice(0, 217)}...`;
 }
 function Qo(o = {}) {
@@ -10816,7 +10816,7 @@ function Qo(o = {}) {
   };
 }
 function io(o = {}) {
-  const e = o && typeof o == "object" ? { ...o } : {}, t = Yo(!$(e.stats) && (Array.isArray(e.hourlySeries) || Object.prototype.hasOwnProperty.call(e, "todayRequests") || Object.prototype.hasOwnProperty.call(e, "todayTraffic")) ? e : $(e.stats) ? e.stats : {}), r = $(e.runtimeStatus) ? { ...e.runtimeStatus } : {}, a = $(e.cacheMeta) ? e.cacheMeta : {}, n = Qo({
+  const e = o && typeof o == "object" ? { ...o } : {}, t = Yo(!B(e.stats) && (Array.isArray(e.hourlySeries) || Object.prototype.hasOwnProperty.call(e, "todayRequests") || Object.prototype.hasOwnProperty.call(e, "todayTraffic")) ? e : B(e.stats) ? e.stats : {}), r = B(e.runtimeStatus) ? { ...e.runtimeStatus } : {}, a = B(e.cacheMeta) ? e.cacheMeta : {}, n = Qo({
     cacheStatus: a.cacheStatus || t.cacheStatus || "live",
     cachedAt: a.cachedAt,
     expiresAt: a.expiresAt,
@@ -10838,7 +10838,7 @@ function na(o = {}, e = "live", t = {}) {
       ...r.stats,
       cacheStatus: a
     }),
-    runtimeStatus: $(r.runtimeStatus) ? { ...r.runtimeStatus } : {},
+    runtimeStatus: B(r.runtimeStatus) ? { ...r.runtimeStatus } : {},
     cacheMeta: Qo({
       ...r.cacheMeta,
       ...t,
@@ -10877,25 +10877,25 @@ function Xs(o, e) {
   }
   return t.has(o) && t.delete(o), t.set(o, e), !0;
 }
-function _r(o, e = "/") {
+function Jt(o, e = "/") {
   const t = rt(o) ? new URL(o.targetUrl.toString()) : o instanceof URL ? new URL(o.toString()) : new URL(String(o || "")), r = rt(o) ? o.normalizedBasePath : Tt(t.pathname), a = re(e);
   return t.pathname = (a === "/" ? r ? `${r}/` : "/" : `${r}${a}`) || "/", t.search = "", t.hash = "", t;
 }
-var Up = /* @__PURE__ */ new Set(["emby", "mediabrowser"]);
+var kp = /* @__PURE__ */ new Set(["emby", "mediabrowser"]);
 function Ys(o = "/") {
   return re(o).split("/").filter(Boolean);
 }
-function kp(o = "/", e = "") {
+function Hp(o = "/", e = "") {
   const t = re(o), r = String(e || "").trim();
   if (!r || r === "/") return null;
   const a = t.toLowerCase(), n = r.toLowerCase();
   return a !== n && !a.startsWith(`${n}/`) ? null : re(t.slice(r.length) || "/");
 }
-function Hp(o = "/", e = "") {
+function $p(o = "/", e = "") {
   const t = Ys(e), r = Ys(o);
   if (!t.length || !r.length) return null;
   const a = String(t[t.length - 1] || "").toLowerCase(), n = String(r[0] || "").toLowerCase();
-  return !a || a !== n || !Up.has(a) ? null : re(`/${r.slice(1).join("/")}`);
+  return !a || a !== n || !kp.has(a) ? null : re(`/${r.slice(1).join("/")}`);
 }
 function Bp(o, e = "/") {
   const t = rt(o) ? o : hn(o);
@@ -10903,26 +10903,26 @@ function Bp(o, e = "/") {
   const r = re(e), a = t.normalizedBasePath;
   let n = r;
   if (a) {
-    const s = kp(r, a);
+    const s = Hp(r, a);
     if (s !== null) n = s;
     else {
-      const i = Hp(r, a);
+      const i = $p(r, a);
       i !== null && (n = i);
     }
   }
-  return _r(t, n);
+  return Jt(t, n);
 }
-var $p = /^\/(?:emby|mediabrowser)(?=\/)/i, Kp = /^\/(?:emby|mediabrowser)$/i;
-function zp(o = "/") {
+var Kp = /^\/(?:emby|mediabrowser)(?=\/)/i, zp = /^\/(?:emby|mediabrowser)$/i;
+function Wp(o = "/") {
   const e = re(o);
   if (!e || e === "/") return [e || "/"];
-  if (Kp.test(e)) return [e, "/"];
-  const t = e.replace($p, "");
+  if (zp.test(e)) return [e, "/"];
+  const t = e.replace(Kp, "");
   return t && t !== e ? [e, t] : [e, `/emby${e}`];
 }
 function nl(o, e = []) {
   const t = /* @__PURE__ */ new Set(), r = [];
-  for (const a of Array.isArray(e) ? e : [e]) for (const n of zp(a)) {
+  for (const a of Array.isArray(e) ? e : [e]) for (const n of Wp(a)) {
     const s = Bp(o, n);
     if (!s) continue;
     const i = s.toString();
@@ -10933,22 +10933,22 @@ function nl(o, e = []) {
   }
   return r;
 }
-function Wp(o, e = "/", t = "") {
+function Gp(o, e = "/", t = "") {
   if (!rt(o)) {
-    const s = _r(o, e);
+    const s = Jt(o, e);
     return s.search = Rs(t), s.toString();
   }
   const r = re(e), a = Rs(t), n = o.absoluteBasePrefix || o.originText;
   return `${(r === "/" ? `${n}/` : `${n}${r}`) || `${o.originText}/`}${a}`;
 }
-var Gp = /* @__PURE__ */ new Set(["emby", "mediabrowser"]);
-function Vp(o = "") {
+var Vp = /* @__PURE__ */ new Set(["emby", "mediabrowser"]);
+function jp(o = "") {
   const e = String(o || "").split("/").filter(Boolean);
-  if (!e.length || !Gp.has(e[e.length - 1].toLowerCase())) return null;
+  if (!e.length || !Vp.has(e[e.length - 1].toLowerCase())) return null;
   const t = e.slice(0, -1);
   return t.length ? `/${t.join("/")}` : "";
 }
-function jp(o = "/", e = "", t = {}) {
+function qp(o = "/", e = "", t = {}) {
   const r = re(o || "/"), a = Tt(String(e || "")), n = (c, l) => {
     if (!l) return c;
     const d = c.toLowerCase(), u = l.toLowerCase();
@@ -10956,7 +10956,7 @@ function jp(o = "/", e = "", t = {}) {
   }, s = n(r, a);
   if (s !== null) return s;
   if (t.allowLegacyRootFallback !== !0) return null;
-  const i = Vp(a);
+  const i = jp(a);
   return i === null ? null : n(r, i);
 }
 function Ma(o, e, t = {}) {
@@ -10966,7 +10966,7 @@ function Ma(o, e, t = {}) {
       resolvedUrl: r,
       proxyPath: null
     };
-    const n = Tt(a.pathname), s = jp(r.pathname || "/", n, t);
+    const n = Tt(a.pathname), s = qp(r.pathname || "/", n, t);
     return s === null ? {
       resolvedUrl: r,
       proxyPath: null
@@ -10984,19 +10984,38 @@ function Ma(o, e, t = {}) {
 function Js(o, e, t, r, a = {}) {
   try {
     const { resolvedUrl: n, proxyPath: s } = Ma(o, e, { allowLegacyRootFallback: !0 });
-    return n ? s ? `${Et(t, r, a)}${s === "/" ? "/" : s}${n.search}${n.hash}` : n.toString() : null;
+    return n ? s ? `${dt(t, r, a)}${s === "/" ? "/" : s}${n.search}${n.hash}` : n.toString() : null;
   } catch {
     return null;
   }
 }
-function ol(o = "") {
+function ol(o, e, t = null, r = null) {
+  if (!(o instanceof URL) || !(e instanceof URL)) return o;
+  const a = String(r?.requestOrigin || r?.requestUrl?.origin || "").trim();
+  if (!a || e.origin === a || (t instanceof URL ? t : e).origin !== e.origin || o.origin !== a) return o;
+  const n = dt(r?.nodeName, r?.nodeKey, {
+    linkVariant: r?.linkVariant,
+    entryMode: r?.entryMode
+  });
+  if (n && n !== "/") {
+    const i = String(o.pathname || "/").toLowerCase(), c = n.toLowerCase();
+    if (i === c || i.startsWith(`${c}/`)) {
+      const l = Jt(e, o.pathname.slice(n.length) || "/");
+      return l.search = o.search, l.hash = o.hash, l;
+    }
+  }
+  const s = new URL(o.toString());
+  return s.protocol = e.protocol, s.host = e.host, s;
+}
+function sl(o = "") {
   const e = re(o), t = e.toLowerCase();
   let r = -1;
   for (const a of [
     "/items/",
     "/videos/",
     "/audio/",
-    "/livetv/"
+    "/livetv/",
+    "/api/stream/"
   ]) {
     const n = t.indexOf(a);
     n > 0 && (r === -1 || n < r) && (r = n);
@@ -11019,11 +11038,11 @@ function lo(o = "", e = "") {
     r = re(r.slice(t.length) || "/");
   }
 }
-function qp(o = "", e = null, t = "") {
+function Xp(o = "", e = null, t = "") {
   let r = re(o);
   return r = lo(r, t), r = lo(r, e instanceof URL ? e.pathname : "/"), r;
 }
-function Xp(o = "", e = "", t = null, r = null, a = "") {
+function Yp(o = "", e = "", t = null, r = null, a = "") {
   const n = String(o || "").trim();
   if (!n) return null;
   let s = null;
@@ -11034,7 +11053,7 @@ function Xp(o = "", e = "", t = null, r = null, a = "") {
   }
   let i;
   try {
-    if (Uf(n)) {
+    if (kf(n)) {
       i = new URL(n, s || "https://playback-info.local/");
       const d = String(i.protocol || "").toLowerCase(), u = String(s?.origin || "").trim().toLowerCase();
       if (!["http:", "https:"].includes(d) || !u || i.origin.toLowerCase() !== u) return null;
@@ -11042,16 +11061,16 @@ function Xp(o = "", e = "", t = null, r = null, a = "") {
   } catch {
     return null;
   }
-  const c = qp(i.pathname || "/", t, a), l = Zo(c, ol(c));
+  const c = Xp(i.pathname || "/", t, a), l = Zo(c, sl(c));
   return _a(l) ? {
     proxyPath: re(l),
     search: i.search || "",
     hash: i.hash || ""
   } : null;
 }
-function Yp(o = "", e = "", t = null) {
+function Jp(o = "", e = "", t = null) {
   let r = re(o);
-  const a = ol(e);
+  const a = sl(e);
   if (a) {
     const d = lo(r, a);
     d !== r && _a(d) && (r = d);
@@ -11063,10 +11082,10 @@ function Yp(o = "", e = "", t = null) {
   const l = re(`${a}${r.slice(s.length) || "/"}`);
   return _a(l) ? l : r;
 }
-function Jp(o = "") {
+function Qp(o = "") {
   return qt(o) === "rewrite" ? "relative" : "";
 }
-function sl(o) {
+function il(o) {
   [
     "Age",
     "Accept-Ranges",
@@ -11084,33 +11103,33 @@ function sl(o) {
     "Transfer-Encoding"
   ].forEach((e) => o.delete(e));
 }
-function Qp(o = "/", e = null) {
+function Zp(o = "/", e = null) {
   const t = re(e instanceof URL ? e.pathname : o), r = new URLSearchParams(e instanceof URL ? e.search : String(e || ""));
   for (; r.has(Qn); ) r.delete(Qn);
   const a = r.toString();
   return `${t}${a ? `?${a}` : ""}`;
 }
-function Et(o, e, t = {}) {
-  const r = af(t?.linkVariant), a = r ? "/" + encodeURIComponent(r) : "";
+function dt(o, e, t = {}) {
+  const r = nf(t?.linkVariant), a = r ? "/" + encodeURIComponent(r) : "";
   if (Ze(t?.entryMode)) return a;
   const n = encodeURIComponent(String(o || "")), s = e ? "/" + encodeURIComponent(String(e)) : "";
   return "/" + n + s + a;
 }
-function il(o, e, t, r = "/", a = {}) {
+function cl(o, e, t, r = "/", a = {}) {
   const n = o instanceof URL ? new URL(o.toString()) : new URL(String(o || "")), s = re(r), i = new URL(n.origin);
-  return i.pathname = `${Et(e, t, {
+  return i.pathname = `${dt(e, t, {
     linkVariant: a.linkVariant,
     entryMode: a.entryMode
   })}${s === "/" ? "/" : s}`, i.search = String(a.search || ""), i.hash = String(a.hash || ""), i;
 }
-function Zp(o, e, t, r, a = {}) {
+function eg(o, e, t, r, a = {}) {
   const n = r instanceof URL ? new URL(r.toString()) : new URL(String(r || "")), s = new URL(o instanceof URL ? o.origin : String(o || ""));
-  return s.pathname = `${Et(e, t, {
+  return s.pathname = `${dt(e, t, {
     linkVariant: a.linkVariant,
     entryMode: a.entryMode
   })}/${oc}${n.pathname || "/"}`, s.search = n.search || "", s.searchParams.append(sc, Sa(n.toString())), s.hash = "", s;
 }
-function eg(o = "", e = "", t = "", r = {}) {
+function tg(o = "", e = "", t = "", r = {}) {
   let a = re(o);
   const n = String(e || "").trim();
   if (!n && !Ze(r?.entryMode)) return a;
@@ -11118,7 +11137,7 @@ function eg(o = "", e = "", t = "", r = {}) {
     "proxy_a",
     "proxy_b",
     "main"
-  ].map((c) => Et(n, t, {
+  ].map((c) => dt(n, t, {
     linkVariant: c,
     entryMode: r.entryMode
   })).filter((c) => c && c !== "/"))].sort((c, l) => l.length - c.length);
@@ -11136,20 +11155,20 @@ function eg(o = "", e = "", t = "", r = {}) {
   }
   return a;
 }
-function tg(o = null) {
+function rg(o = null) {
   const e = String(o?.routeContextDiagnostics?.routeKind || "").trim();
-  return e !== "host_prefix_path_compat" && e !== "legacy_host_prefix_path_compat" ? "" : Et(o?.nodeName, o?.nodeKey, {
+  return e !== "host_prefix_path_compat" && e !== "legacy_host_prefix_path_compat" ? "" : dt(o?.nodeName, o?.nodeKey, {
     linkVariant: o?.linkVariant,
     entryMode: "kv_route"
   });
 }
-function rg(o = "", e = "") {
+function ag(o = "", e = "") {
   const t = re(o), r = Tt(e);
   if (!r || r === "/") return t;
   const a = t.toLowerCase(), n = r.toLowerCase();
   return a === n || a.startsWith(`${n}/`) ? t : `${r}${t === "/" ? "/" : t}`;
 }
-function ag(o = "", e = null) {
+function ng(o = "", e = null) {
   const t = re(o), r = `/${oc}`;
   if (!t.startsWith(r)) return null;
   const a = e instanceof URL && [...e.searchParams.getAll("__pb_target")].pop() || "";
@@ -11209,7 +11228,7 @@ function Ca(o) {
   }
   return e;
 }
-function cl(o) {
+function ll(o) {
   const e = [];
   for (const [t, r] of o.entries()) e.push(r === "" ? t : `${t}=${r}`);
   return e.join("; ");
@@ -11218,7 +11237,7 @@ function es(o, e = []) {
   const t = new Set((Array.isArray(e) ? e : [e]).map((a) => String(a || "").trim().toLowerCase()).filter(Boolean)), r = Ca(o);
   if (t.size > 0)
     for (const a of r.keys()) t.has(String(a).trim().toLowerCase()) && r.delete(a);
-  return cl(r) || null;
+  return ll(r) || null;
 }
 function Zs(o, e, t = ["auth_token"]) {
   const r = new Set(t.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)), a = Ca(o);
@@ -11226,18 +11245,18 @@ function Zs(o, e, t = ["auth_token"]) {
   const n = Ca(e);
   for (const [s, i] of n.entries())
     r.has(String(s).trim().toLowerCase()) || a.set(s, i);
-  return cl(a) || null;
+  return ll(a) || null;
 }
 function ei(o = "") {
   const e = re(o).split("/").filter(Boolean);
   if (e.length === 0) return !1;
   const t = Pt(e[0]).toLowerCase();
-  return Ed.has(t);
+  return Rd.has(t);
 }
-async function ng(o = "", e = "", t = null, r = {}) {
+async function og(o = "", e = "", t = null, r = {}) {
   const a = String(o || "").trim().toLowerCase(), n = oe(e), s = String(t?.JWT_SECRET || "").trim();
   if (!a || !n || !s) return "";
-  const i = Math.max(0, Math.floor(Number(r.nowMs ?? B()) / 1e3)), c = Math.max(1, Math.trunc(Number(r.maxAgeSec) || 86400)), l = Sa(JSON.stringify({
+  const i = Math.max(0, Math.floor(Number(r.nowMs ?? $()) / 1e3)), c = Math.max(1, Math.trunc(Number(r.maxAgeSec) || 86400)), l = Sa(JSON.stringify({
     v: 1,
     node: a,
     host: n,
@@ -11245,10 +11264,10 @@ async function ng(o = "", e = "", t = null, r = {}) {
     exp: i + c
   }));
   if (!l) return "";
-  const d = await yt(s, l);
+  const d = await St(s, l);
   return d ? `${l}.${d}` : "";
 }
-async function og(o = "", e = null, t = {}) {
+async function sg(o = "", e = null, t = {}) {
   const r = String(o || "").trim(), a = String(e?.JWT_SECRET || "").trim();
   if (!r) return {
     ok: !1,
@@ -11263,7 +11282,7 @@ async function og(o = "", e = null, t = {}) {
     ok: !1,
     reason: "malformed_cookie"
   };
-  const s = r.slice(0, n), i = r.slice(n + 1), c = await yt(a, s);
+  const s = r.slice(0, n), i = r.slice(n + 1), c = await St(a, s);
   if (!c || i !== c) return {
     ok: !1,
     reason: "bad_signature"
@@ -11295,7 +11314,7 @@ async function og(o = "", e = null, t = {}) {
     reason: "host_mismatch",
     payload: d
   };
-  const f = Math.max(0, Math.floor(Number(t.nowMs ?? B()) / 1e3));
+  const f = Math.max(0, Math.floor(Number(t.nowMs ?? $()) / 1e3));
   return d.exp <= f ? {
     ok: !1,
     reason: "expired",
@@ -11305,16 +11324,16 @@ async function og(o = "", e = null, t = {}) {
     payload: d
   };
 }
-function sg(o = "") {
+function ig(o = "") {
   const e = String(o || "").trim();
-  return e ? `${Oo}=${e}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${bd}` : ll();
+  return e ? `${Oo}=${e}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Ed}` : ul();
 }
-function ll() {
+function ul() {
   return `${Oo}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
 }
 function bn(o = "GET", e = null) {
   const t = e ? new Headers(e) : new Headers();
-  return t.set("Content-Type", "text/plain; charset=utf-8"), t.set("Cache-Control", "no-store, max-age=0"), Me(t), t.get("Access-Control-Allow-Origin") !== "*" && Br(t, "Origin"), new Response(o === "HEAD" ? null : "Not Found", {
+  return t.set("Content-Type", "text/plain; charset=utf-8"), t.set("Cache-Control", "no-store, max-age=0"), Me(t), t.get("Access-Control-Allow-Origin") !== "*" && $r(t, "Origin"), new Response(o === "HEAD" ? null : "Not Found", {
     status: 404,
     headers: t
   });
@@ -11322,14 +11341,14 @@ function bn(o = "GET", e = null) {
 function Pa(o = "") {
   return String(o || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
-var ul = /* @__PURE__ */ new Set([
+var dl = /* @__PURE__ */ new Set([
   "authorization",
   "x-emby-authorization",
   "x-mediabrowser-authorization"
-]), ig = /* @__PURE__ */ new Set(["x-emby-token", "x-mediabrowser-token"]), cg = /* @__PURE__ */ new Set(["x-emby-device-id", "x-mediabrowser-device-id"]), dl = /* @__PURE__ */ new Set([
-  ...ul,
-  ...ig,
-  ...cg
+]), cg = /* @__PURE__ */ new Set(["x-emby-token", "x-mediabrowser-token"]), lg = /* @__PURE__ */ new Set(["x-emby-device-id", "x-mediabrowser-device-id"]), fl = /* @__PURE__ */ new Set([
+  ...dl,
+  ...cg,
+  ...lg
 ]);
 function En(o) {
   if (o instanceof Headers) return [...o.entries()];
@@ -11343,7 +11362,7 @@ function En(o) {
   }
   return Array.isArray(o) ? o.filter((e) => Array.isArray(e) && e.length >= 2).map((e) => [String(e[0] || ""), String(e[1] ?? "")]) : o && typeof o == "object" ? Object.entries(o).map(([e, t]) => [String(e || ""), String(t ?? "")]) : [];
 }
-var fl = [
+var ml = [
   "authorization",
   "api-key",
   "apikey",
@@ -11357,21 +11376,21 @@ var fl = [
   "secret",
   "auth",
   "token"
-], lg = [
+], ug = [
   "emby",
   "jellyfin",
   "mediabrowser",
   "api_key",
-  ...fl
-], ug = new RegExp(fl.join("|"));
-function ml(o = "") {
-  return !o || dl.has(o) || o === "cookie" ? !1 : ug.test(o);
+  ...ml
+], dg = new RegExp(ml.join("|"));
+function pl(o = "") {
+  return !o || fl.has(o) || o === "cookie" ? !1 : dg.test(o);
 }
-function dg(o = "") {
+function fg(o = "") {
   const e = String(o || "").trim().toLowerCase();
-  return e ? lg.some((t) => e.includes(t)) : !1;
+  return e ? ug.some((t) => e.includes(t)) : !1;
 }
-var pl = /* @__PURE__ */ new Set([
+var gl = /* @__PURE__ */ new Set([
   "apikey",
   "accesstoken",
   "token",
@@ -11395,15 +11414,15 @@ var pl = /* @__PURE__ */ new Set([
   "userid",
   "playsessionid",
   "sessionid"
-]), gl = "identity-http-v2", fg = Object.freeze([
+]), hl = "identity-http-v2", mg = Object.freeze([
   "Range",
   "If-None-Match",
   "If-Modified-Since"
-]), mg = [
+]), pg = [
   /^\/Videos\/[^/]+\/(?:main|master|stream)\.m3u8$/i,
   /^\/Videos\/[^/]+\/(?:manifest|main|master|stream)\.mpd$/i,
   /^\/Audio\/[^/]+\/(?:main|master|stream)\.m3u8$/i
-], pg = /* @__PURE__ */ new Set([
+], gg = /* @__PURE__ */ new Set([
   "mediasourceid",
   "static",
   "tag",
@@ -11412,15 +11431,15 @@ var pl = /* @__PURE__ */ new Set([
   "subtitlemethod",
   "starttimeticks"
 ]);
-function hl(o = "") {
-  return pl.has(Pa(o));
+function yl(o = "") {
+  return gl.has(Pa(o));
 }
-function gg(o) {
+function hg(o) {
   const e = o instanceof URL ? new URL(o.toString()) : new URL(String(o || ""));
   e.hash = "";
   const t = [];
   for (const [r, a] of e.searchParams.entries())
-    hl(r) || t.push([r, a]);
+    yl(r) || t.push([r, a]);
   t.sort((r, a) => {
     const n = r[0].localeCompare(a[0]);
     return n !== 0 ? n : String(r[1]).localeCompare(String(a[1]));
@@ -11429,20 +11448,20 @@ function gg(o) {
   return e;
 }
 var ti = /* @__PURE__ */ new WeakMap();
-function yl(o) {
+function Sl(o) {
   const e = o !== null && typeof o == "object";
   if (e) {
     const r = ti.get(o);
     if (r) return r;
   }
-  const t = hg(o);
+  const t = yg(o);
   return e && ti.set(o, t), t;
 }
-function hg(o) {
+function yg(o) {
   const e = o instanceof Request ? new URL(o.url) : new URL(String(o || "")), t = [];
   for (const [s, i] of e.searchParams.entries()) {
     const c = Pa(s);
-    pl.has(c) && t.push([c, String(i)]);
+    gl.has(c) && t.push([c, String(i)]);
   }
   t.sort((s, i) => {
     const c = s[0].localeCompare(i[0]);
@@ -11451,7 +11470,7 @@ function hg(o) {
   const r = o instanceof Request ? o.headers : new Headers(), a = [];
   for (const [s, i] of r.entries()) {
     const c = String(s || "").trim().toLowerCase();
-    !c || !dl.has(c) && !ml(c) || a.push([c, String(i)]);
+    !c || !fl.has(c) && !pl(c) || a.push([c, String(i)]);
   }
   const n = es(r.get("Cookie") || "", ["auth_token", ...ha]);
   return n && a.push(["cookie", n]), a.sort((s, i) => {
@@ -11463,24 +11482,24 @@ function hg(o) {
   };
 }
 function ri(o) {
-  const e = yl(o);
+  const e = Sl(o);
   return e.queryEntries.length > 0 || e.headerEntries.length > 0;
 }
-async function Sl(o) {
-  const e = yl(o), t = await Bn().digest("SHA-256", new TextEncoder().encode(Z(e)));
+async function _l(o) {
+  const e = Sl(o), t = await $n().digest("SHA-256", new TextEncoder().encode(Z(e)));
   return [...new Uint8Array(t)].map((r) => r.toString(16).padStart(2, "0")).join("");
 }
-async function yg(o, e) {
-  return await Sl(new Request(e instanceof URL ? e.toString() : String(e || ""), { headers: o.headers }));
+async function Sg(o, e) {
+  return await _l(new Request(e instanceof URL ? e.toString() : String(e || ""), { headers: o.headers }));
 }
-function _l(o = "", e = {}) {
-  const t = bt.test(String(o || ""));
-  return ie(`${gl}:${t ? "manifest" : "asset"}:${t ? Math.max(0, Number(e.prewarmCacheTtl) || 0) : Math.max(0, Number(e.imageCacheMaxAge) || 0)}`);
+function bl(o = "", e = {}) {
+  const t = Et.test(String(o || ""));
+  return ie(`${hl}:${t ? "manifest" : "asset"}:${t ? Math.max(0, Number(e.prewarmCacheTtl) || 0) : Math.max(0, Number(e.imageCacheMaxAge) || 0)}`);
 }
-function Sg(o, e) {
+function _g(o, e) {
   if (!(o instanceof Request) || !(e instanceof Request) || e.headers.has("If-Range")) return null;
   const t = new Headers();
-  for (const r of fg) {
+  for (const r of mg) {
     const a = e.headers.get(r);
     a && t.set(r, a);
   }
@@ -11489,18 +11508,18 @@ function Sg(o, e) {
     headers: t
   });
 }
-function _g(o = "") {
+function bg(o = "") {
   const e = String(o || ""), t = /\/(?:Videos|Audio)\/.+$/i.exec(e);
   return t ? t[0] : e;
 }
-function bg(o) {
+function Eg(o) {
   try {
-    return new Request(gg(o).toString(), { method: "GET" });
+    return new Request(hg(o).toString(), { method: "GET" });
   } catch {
     return null;
   }
 }
-function Eg(o = {}) {
+function Rg(o = {}) {
   const e = Array.isArray(o?.lines) ? o.lines.slice() : [];
   if (e.length > 1) {
     const t = String(o?.activeLineId || "").trim();
@@ -11515,7 +11534,7 @@ function Eg(o = {}) {
   return e.length > 0 ? e.map((t) => String(t?.target || "").trim()).filter(Boolean) : String(o?.target || "").split(",").map((t) => t.trim()).filter(Boolean);
 }
 function uo(o = "", e = {}) {
-  const t = String(o || "").trim().toLowerCase(), r = sr(e?.entryMode), a = En(e?.headers).map(([n, s]) => [String(n || "").trim().toLowerCase(), String(s ?? "").trim()]).filter(([n]) => !!n).sort((n, s) => {
+  const t = String(o || "").trim().toLowerCase(), r = ir(e?.entryMode), a = En(e?.headers).map(([n, s]) => [String(n || "").trim().toLowerCase(), String(s ?? "").trim()]).filter(([n]) => !!n).sort((n, s) => {
     const i = n[0].localeCompare(s[0]);
     return i !== 0 ? i : n[1].localeCompare(s[1]);
   });
@@ -11526,7 +11545,7 @@ function uo(o = "", e = {}) {
     tags: zr(e?.tags, e?.tag),
     remark: String(e?.remark || "").trim(),
     activeLineId: String(e?.activeLineId || "").trim(),
-    orderedTargets: Eg(e),
+    orderedTargets: Rg(e),
     headers: a,
     playbackInfoMode: String(e?.playbackInfoMode || "").trim().toLowerCase(),
     mediaAuthMode: String(e?.mediaAuthMode || "").trim().toLowerCase(),
@@ -11535,7 +11554,7 @@ function uo(o = "", e = {}) {
     mainVideoStreamMode: String(e?.mainVideoStreamMode || e?.wangpanDirectMode || e?.wangpanMode || "").trim().toLowerCase()
   }));
 }
-function bl(o = []) {
+function El(o = []) {
   const e = /* @__PURE__ */ new Set();
   for (const t of Array.isArray(o) ? o : [o]) {
     const r = String(t || "").trim().toLowerCase();
@@ -11543,8 +11562,8 @@ function bl(o = []) {
   }
   return e;
 }
-function El(o = []) {
-  const e = bl(o);
+function Rl(o = []) {
+  const e = El(o);
   if (!e.size) return;
   const t = te.PlaybackInfoResponseCache;
   if (t instanceof Map) for (const [r, a] of t.entries()) {
@@ -11552,8 +11571,8 @@ function El(o = []) {
     e.has(n) && t.delete(r);
   }
 }
-function Rl(o = []) {
-  const e = bl(o);
+function Tl(o = []) {
+  const e = El(o);
   if (!e.size) return;
   const t = te.PlaybackProgressRelay;
   if (!(!(t instanceof Map) || t.size <= 0))
@@ -11562,22 +11581,22 @@ function Rl(o = []) {
       !n || !e.has(n) || Kt(r);
     }
 }
-function Tl(o, e, t, r = "/", a = {}) {
+function Al(o, e, t, r = "/", a = {}) {
   try {
     const n = String(a.identityPartition || "").trim(), s = String(a.cachePolicyRevision || "").trim();
     if (!n || !s) return null;
     const i = o instanceof URL ? new URL(o.toString()) : new URL(String(o || "")), c = re(r), l = new URL(i.origin);
-    l.pathname = `${Et(e, t, {
+    l.pathname = `${dt(e, t, {
       linkVariant: "main",
       entryMode: a.entryMode
     })}${c === "/" ? "/" : c}`, l.search = String(a.search || "");
     const d = String(a.nodeCacheRevision || "").trim();
-    return d && l.searchParams.set("__proxyrev", d), l.searchParams.set("__metadatarev", gl), l.searchParams.set("__identity", n), l.searchParams.set("__policy", s), l.hash = "", bg(l);
+    return d && l.searchParams.set("__proxyrev", d), l.searchParams.set("__metadatarev", hl), l.searchParams.set("__identity", n), l.searchParams.set("__policy", s), l.hash = "", Eg(l);
   } catch {
     return null;
   }
 }
-function Rg(o) {
+function Tg(o) {
   try {
     const e = o instanceof URL ? new URL(o.toString()) : new URL(String(o || ""));
     for (const [t, r] of e.searchParams.entries()) {
@@ -11589,12 +11608,12 @@ function Rg(o) {
     return !0;
   }
 }
-function Tg(o) {
+function Ag(o) {
   try {
-    const e = o instanceof URL ? new URL(o.toString()) : new URL(String(o || "")), t = _g(e.pathname || "");
-    if (!bt.test(t) || Rg(e) || !mg.some((r) => r.test(t))) return !1;
+    const e = o instanceof URL ? new URL(o.toString()) : new URL(String(o || "")), t = bg(e.pathname || "");
+    if (!Et.test(t) || Tg(e) || !pg.some((r) => r.test(t))) return !1;
     for (const [r] of e.searchParams.entries())
-      if (!hl(r) && !pg.has(Pa(r)))
+      if (!yl(r) && !gg.has(Pa(r)))
         return !1;
     return !0;
   } catch {
@@ -11604,14 +11623,14 @@ function Tg(o) {
 function fo(o) {
   try {
     const e = o instanceof URL ? new URL(o.toString()) : new URL(String(o || "")), t = e.pathname || "";
-    return qr.test(t) || jr.test(t) || yr.test(t) ? !0 : bt.test(t) ? Tg(e) : !1;
+    return qr.test(t) || jr.test(t) || Sr.test(t) ? !0 : Et.test(t) ? Ag(e) : !1;
   } catch {
     return !1;
   }
 }
-function Ag(o = "") {
+function Cg(o = "") {
   const e = String(o || "").toLowerCase();
-  return e ? /\.(?:mp4|m4v|mkv|mov|avi|wmv|flv|ts|m4s)(?:$|[?#])/.test(e) ? !0 : bt.test(e) || yr.test(e) ? !1 : /\/videos\/[^/]+\/(?:stream|original|download|file)\b/.test(e) || /\/items\/[^/]+\/download\b/.test(e) : !1;
+  return e ? /\.(?:mp4|m4v|mkv|mov|avi|wmv|flv|ts|m4s)(?:$|[?#])/.test(e) ? !0 : Et.test(e) || Sr.test(e) ? !1 : /\/videos\/[^/]+\/(?:stream|original|download|file)\b/.test(e) || /\/items\/[^/]+\/download\b/.test(e) : !1;
 }
 function mo(o, e = /* @__PURE__ */ new Set(), t = 0) {
   if (o == null || t > 5) return e;
@@ -11619,7 +11638,7 @@ function mo(o, e = /* @__PURE__ */ new Set(), t = 0) {
     const r = o.trim();
     if (r && /^(?:https?:\/\/|\/)/i.test(r)) {
       const a = r.toLowerCase(), n = a.split(/[?#]/, 1)[0] || a;
-      (bt.test(n) || yr.test(n) || qr.test(a) || jr.test(n)) && e.add(r);
+      (Et.test(n) || Sr.test(n) || qr.test(a) || jr.test(n)) && e.add(r);
     }
     return e;
   }
@@ -11631,9 +11650,9 @@ function ai(o = "") {
 }
 function ni(o = "") {
   const e = String(o || "").toLowerCase();
-  return qr.test(e) || jr.test(e) ? 0 : bt.test(e) ? 1 : yr.test(e) ? 2 : 3;
+  return qr.test(e) || jr.test(e) ? 0 : Et.test(e) ? 1 : Sr.test(e) ? 2 : 3;
 }
-function Cg(o = {}, e = {}) {
+function wg(o = {}, e = {}) {
   return {
     async createKvTidyPlanToken(t, r = {}, a = {}) {
       const n = String(t?.JWT_SECRET || "").trim();
@@ -11641,14 +11660,14 @@ function Cg(o = {}, e = {}) {
         const l = /* @__PURE__ */ new Error("JWT_SECRET is required to sign the KV tidy plan");
         throw l.code = "SERVER_MISCONFIGURED", l.status = 503, l;
       }
-      const s = Math.max(0, Math.floor(Number(a.nowMs ?? B()) / 1e3)), i = s + Math.max(60, Math.floor(Number(a.ttlMs) || 6e5) / 1e3), c = Sa(JSON.stringify({
+      const s = Math.max(0, Math.floor(Number(a.nowMs ?? $()) / 1e3)), i = s + Math.max(60, Math.floor(Number(a.ttlMs) || 6e5) / 1e3), c = Sa(JSON.stringify({
         version: 1,
         scope: "kv",
         planHash: String(r?.planHash || e.buildKvTidyPlanHash(r)).trim(),
         issuedAt: s,
         expiresAt: i
       }));
-      return `${c}.${await yt(n, c)}`;
+      return `${c}.${await St(n, c)}`;
     },
     async verifyKvTidyPlanToken(t, r = "", a = {}) {
       const n = String(t?.JWT_SECRET || "").trim(), s = String(r || "").trim();
@@ -11662,7 +11681,7 @@ function Cg(o = {}, e = {}) {
         throw u.code = "TIDY_PLAN_INVALID", u.status = 409, u;
       }
       const c = s.slice(0, i);
-      if (s.slice(i + 1) !== await yt(n, c)) {
+      if (s.slice(i + 1) !== await St(n, c)) {
         const u = /* @__PURE__ */ new Error("KV tidy plan token signature is invalid");
         throw u.code = "TIDY_PLAN_INVALID", u.status = 409, u;
       }
@@ -11672,8 +11691,8 @@ function Cg(o = {}, e = {}) {
       } catch {
         l = null;
       }
-      const d = Math.max(0, Math.floor(Number(a.nowMs ?? B()) / 1e3));
-      if (!$(l) || l.version !== 1 || l.scope !== "kv" || !String(l.planHash || "").trim()) {
+      const d = Math.max(0, Math.floor(Number(a.nowMs ?? $()) / 1e3));
+      if (!B(l) || l.version !== 1 || l.scope !== "kv" || !String(l.planHash || "").trim()) {
         const u = /* @__PURE__ */ new Error("KV tidy plan token payload is invalid");
         throw u.code = "TIDY_PLAN_INVALID", u.status = 409, u;
       }
@@ -11687,7 +11706,7 @@ function Cg(o = {}, e = {}) {
       return l;
     },
     buildD1TidyPlanHash(t = {}) {
-      const r = $(t?.schemaStatus) ? t.schemaStatus : {};
+      const r = B(t?.schemaStatus) ? t.schemaStatus : {};
       return ie(Z({
         scope: "d1",
         mode: String(t?.mode || "manual"),
@@ -11697,23 +11716,23 @@ function Cg(o = {}, e = {}) {
         retentionCutoffMs: Number(t?.retentionCutoffMs) || 0,
         utcOffsetMinutes: Number(t?.utcOffsetMinutes) || 0,
         scheduledNowMs: Number(t?.scheduledNowMs) || 0,
-        dayWindow: $(t?.dayWindow) ? t.dayWindow : {},
+        dayWindow: B(t?.dayWindow) ? t.dayWindow : {},
         statsBucketDate: String(t?.statsBucketDate || ""),
         statsStartTs: Number(t?.statsStartTs) || 0,
         statsEndTs: Number(t?.statsEndTs) || 0,
         statsUtcOffsetMinutes: Number(t?.statsUtcOffsetMinutes) || 0,
         schemaStatus: {
           schemaReady: r.schemaReady === !0,
-          tables: $(r.tables) ? r.tables : {},
-          columns: $(r.columns) ? r.columns : {},
-          indexes: $(r.indexes) ? r.indexes : {},
-          constraints: $(r.constraints) ? r.constraints : {},
+          tables: B(r.tables) ? r.tables : {},
+          columns: B(r.columns) ? r.columns : {},
+          indexes: B(r.indexes) ? r.indexes : {},
+          constraints: B(r.constraints) ? r.constraints : {},
           ftsReady: r.ftsReady === !0,
           issues: Array.isArray(r.issues) ? r.issues : []
         },
-        flags: $(t?.flags) ? t.flags : {},
-        summary: $(t?.summary) ? t.summary : {},
-        preview: $(t?.preview) ? t.preview : {},
+        flags: B(t?.flags) ? t.flags : {},
+        summary: B(t?.summary) ? t.summary : {},
+        preview: B(t?.preview) ? t.preview : {},
         d1DnsIpPoolSources: Array.isArray(t?.d1DnsIpPoolSources) ? t.d1DnsIpPoolSources : []
       }));
     },
@@ -11723,7 +11742,7 @@ function Cg(o = {}, e = {}) {
         const l = /* @__PURE__ */ new Error("JWT_SECRET is required to sign the D1 tidy plan");
         throw l.code = "SERVER_MISCONFIGURED", l.status = 503, l;
       }
-      const s = Math.max(0, Math.floor(Number(a.issuedAtMs ?? B()) / 1e3)), i = s + Math.max(60, Math.floor(Number(a.ttlMs) || 6e5) / 1e3), c = Sa(JSON.stringify({
+      const s = Math.max(0, Math.floor(Number(a.issuedAtMs ?? $()) / 1e3)), i = s + Math.max(60, Math.floor(Number(a.ttlMs) || 6e5) / 1e3), c = Sa(JSON.stringify({
         version: 1,
         scope: "d1",
         planHash: String(r?.planHash || e.buildD1TidyPlanHash(r)).trim(),
@@ -11737,7 +11756,7 @@ function Cg(o = {}, e = {}) {
         issuedAt: s,
         expiresAt: i
       }));
-      return `${c}.${await yt(n, c)}`;
+      return `${c}.${await St(n, c)}`;
     },
     async verifyD1TidyPlanToken(t, r = "", a = {}) {
       const n = String(t?.JWT_SECRET || "").trim(), s = String(r || "").trim();
@@ -11751,7 +11770,7 @@ function Cg(o = {}, e = {}) {
         throw u.code = "TIDY_PLAN_INVALID", u.status = 409, u;
       }
       const c = s.slice(0, i);
-      if (s.slice(i + 1) !== await yt(n, c)) {
+      if (s.slice(i + 1) !== await St(n, c)) {
         const u = /* @__PURE__ */ new Error("D1 tidy plan token signature is invalid");
         throw u.code = "TIDY_PLAN_INVALID", u.status = 409, u;
       }
@@ -11761,8 +11780,8 @@ function Cg(o = {}, e = {}) {
       } catch {
         l = null;
       }
-      const d = Math.max(0, Math.floor(Number(a.nowMs ?? B()) / 1e3));
-      if (!$(l) || l.version !== 1 || l.scope !== "d1" || !String(l.planHash || "").trim() || !(Number(l.planNowMs) > 0)) {
+      const d = Math.max(0, Math.floor(Number(a.nowMs ?? $()) / 1e3));
+      if (!B(l) || l.version !== 1 || l.scope !== "d1" || !String(l.planHash || "").trim() || !(Number(l.planNowMs) > 0)) {
         const u = /* @__PURE__ */ new Error("D1 tidy plan token payload is invalid");
         throw u.code = "TIDY_PLAN_INVALID", u.status = 409, u;
       }
@@ -11776,7 +11795,7 @@ function Cg(o = {}, e = {}) {
       return l;
     },
     async resolveKvTidyQuotaBudget(t, r = [], a = {}) {
-      const n = a.kv || e.getKV(t), s = await Vf(se(a.config || {})), i = Math.max(1, Math.floor(Number(s?.kv?.write) || 0)), c = (Array.isArray(r) ? r : []).map((h) => ({
+      const n = a.kv || e.getKV(t), s = await jf(se(a.config || {})), i = Math.max(1, Math.floor(Number(s?.kv?.write) || 0)), c = (Array.isArray(r) ? r : []).map((h) => ({
         type: String(h?.type || "put").trim().toLowerCase() === "delete" ? "delete" : "put",
         key: String(h?.key || "").trim()
       })).filter((h) => h.key), l = c.filter((h) => h.type === "put").length, d = c.filter((h) => h.type === "delete").length, u = n ? await e.captureRawKvEntries(n, c.map((h) => h.key)) : [], f = u.filter((h) => h?.exists === !0).length, m = u.filter((h) => h?.exists !== !0).length, p = l + d + f + m, g = {
@@ -11792,12 +11811,12 @@ function Cg(o = {}, e = {}) {
         blocked: p > i,
         reason: ""
       };
-      return g.reason = g.blocked === !0 ? jf(g) : "", g;
+      return g.reason = g.blocked === !0 ? qf(g) : "", g;
     },
     async buildKvTidyPlan(t, r = {}) {
       const a = r.kv || e.getKV(t);
       if (!a) throw new Error("KV not configured");
-      const n = (await e.listKvKeysStrict(a)).sort(), s = n.filter((G) => G.startsWith(e.ADMIN_INDEX_UPLOAD_PREFIX)), { rawStoredSummaryIndexText: i, storedSummaryIndexState: c, previousFullIndexBytes: l } = await e.readStoredNodesSummaryState(a), { nodeNames: d, removableKeys: u, untouchedOtherKeyCount: f, opsStatusKeyCount: m, dnsRecordHistoryKeyCount: p, dnsIpPoolSourceKeyCount: g, configMetaKeyCount: h, snapshotMetaKeyCount: y, nodeIndexMetaKeyCount: _, telegramAlertStateKeyCount: S, loginFailureKeyCount: R, dnsFetchLockKeyCount: b } = await e.classifyKvTidyKeys(a, n), T = await e.readRepairableRuntimeConfig(a), C = $(T.rawConfig) ? T.rawConfig : {}, D = If(C);
+      const n = (await e.listKvKeysStrict(a)).sort(), s = n.filter((G) => G.startsWith(e.ADMIN_INDEX_UPLOAD_PREFIX)), { rawStoredSummaryIndexText: i, storedSummaryIndexState: c, previousFullIndexBytes: l } = await e.readStoredNodesSummaryState(a), { nodeNames: d, removableKeys: u, untouchedOtherKeyCount: f, opsStatusKeyCount: m, dnsRecordHistoryKeyCount: p, dnsIpPoolSourceKeyCount: g, configMetaKeyCount: h, snapshotMetaKeyCount: y, nodeIndexMetaKeyCount: _, telegramAlertStateKeyCount: S, loginFailureKeyCount: R, dnsFetchLockKeyCount: b } = await e.classifyKvTidyKeys(a, n), T = await e.readRepairableRuntimeConfig(a), C = B(T.rawConfig) ? T.rawConfig : {}, D = Mf(C);
       let P = D.cleanedConfig;
       const E = [...D.migratedConfigKeys], L = await e.captureRawKvEntries(a, [
         e.CONFIG_KEY,
@@ -11847,7 +11866,7 @@ function Cg(o = {}, e = {}) {
         configWasMalformed: T.hadMalformedValue,
         configReadSource: T.source,
         configRewritten: q,
-        migratedConfigKeys: rr(E),
+        migratedConfigKeys: ar(E),
         deletedLegacyFieldCount: D.deletedLegacyFieldCount + I,
         deletedLegacyConfigFieldCount: D.deletedLegacyFieldCount,
         deletedLegacyNodeFieldCount: I,
@@ -11868,30 +11887,30 @@ function Cg(o = {}, e = {}) {
         previousFullIndexBytes: l,
         nextSummaryIndexBytes: Ae,
         savedBytes: He
-      }, ta = Pf({
+      }, ta = xf({
         configFieldTargets: br.migratedConfigKeys,
         sourceDirectNodesFromLegacyNodes: F,
         migratedTopLevelPortNodeCount: O,
         migratedLinePortCount: W,
         migratedDefaultPortNodeCount: X,
         migratedDefaultPortLineCount: U
-      }), $e = [], Qt = Oe.filter((G) => G === "sys:cf_dash_cache" || G.startsWith("sys:cf_dash_cache:")), At = Oe.filter((G) => G.startsWith("fail:")), ot = Oe.filter((G) => G === e.LEGACY_DNS_IP_POOL_SOURCES_KEY), vt = Oe.filter((G) => G === e.LEGACY_OPS_STATUS_KEY || Object.values(e.LEGACY_OPS_STATUS_SECTION_KEYS).includes(G)), Ft = Oe.filter((G) => G === e.LEGACY_TELEGRAM_ALERT_STATE_KEY), Ut = Oe.filter((G) => G === e.LEGACY_SCHEDULED_LOCK_KEY), kt = Oe.filter((G) => G.startsWith(Zm)), Ct = Oe.filter((G) => G.startsWith(e.ADMIN_INDEX_UPLOAD_PREFIX)), Er = v.map((G) => G.name);
-      Re($e, Qt.length > 0, "cf_dash_cache", "Cloudflare 仪表盘缓存", Qt, Qt.length, "会删除遗留的 sys:cf_dash_cache 及其按日期 / Zone 生成的缓存键。"), Re($e, At.length > 0, "login_failures", "旧版登录失败计数", At, At.length, "会删除旧版 fail:* 登录失败计数键，后续仅保留 D1 auth_failures。"), Re($e, ot.length > 0, "dns_ip_pool_sources", "旧版 DNS IP 池源配置", ot, ot.length, "会删除旧版 sys:dns_ip_pool_sources:v1，后续只保留 D1 dns_ip_pool_sources。"), Re($e, vt.length > 0, "ops_status", "旧版运维状态键", vt, vt.length, "会删除 sys:ops_status:v1 与 sys:ops_status:*，后续只保留 D1 sys_status。"), Re($e, Ft.length > 0, "telegram_alert_state", "旧版 Telegram 告警冷却状态", Ft, Ft.length, "会删除 sys:telegram_alert_state:v1，后续只保留 D1 sys_status scope。"), Re($e, Ut.length > 0, "scheduled_lock", "旧版定时租约键", Ut, Ut.length, "会删除 sys:scheduled_lock:v1，后续只保留 D1 sys_locks。"), Re($e, kt.length > 0, "dns_fetch_lock", "旧版 DNS 抓取锁键", kt, kt.length, "会删除 sys:dns_ip_pool_fetch_lock:v1:*，后续只保留 D1 sys_locks。"), Re($e, j || y > 0, "legacy_config_snapshot_keys", "停用的设置历史键", [e.CONFIG_SNAPSHOTS_KEY, e.CONFIG_SNAPSHOTS_META_KEY], Number(j) + +(y > 0), "会删除已停用的设置历史键及其元数据。"), Re($e, Ct.length > 0, "admin_index_uploads", "未引用的本地 HTML 版本", Ct, Ct.length, "只保留当前配置引用的内容寻址 index.html。");
+      }), Be = [], Zt = Oe.filter((G) => G === "sys:cf_dash_cache" || G.startsWith("sys:cf_dash_cache:")), At = Oe.filter((G) => G.startsWith("fail:")), ot = Oe.filter((G) => G === e.LEGACY_DNS_IP_POOL_SOURCES_KEY), vt = Oe.filter((G) => G === e.LEGACY_OPS_STATUS_KEY || Object.values(e.LEGACY_OPS_STATUS_SECTION_KEYS).includes(G)), Ft = Oe.filter((G) => G === e.LEGACY_TELEGRAM_ALERT_STATE_KEY), Ut = Oe.filter((G) => G === e.LEGACY_SCHEDULED_LOCK_KEY), kt = Oe.filter((G) => G.startsWith(ep)), Ct = Oe.filter((G) => G.startsWith(e.ADMIN_INDEX_UPLOAD_PREFIX)), Er = v.map((G) => G.name);
+      Re(Be, Zt.length > 0, "cf_dash_cache", "Cloudflare 仪表盘缓存", Zt, Zt.length, "会删除遗留的 sys:cf_dash_cache 及其按日期 / Zone 生成的缓存键。"), Re(Be, At.length > 0, "login_failures", "旧版登录失败计数", At, At.length, "会删除旧版 fail:* 登录失败计数键，后续仅保留 D1 auth_failures。"), Re(Be, ot.length > 0, "dns_ip_pool_sources", "旧版 DNS IP 池源配置", ot, ot.length, "会删除旧版 sys:dns_ip_pool_sources:v1，后续只保留 D1 dns_ip_pool_sources。"), Re(Be, vt.length > 0, "ops_status", "旧版运维状态键", vt, vt.length, "会删除 sys:ops_status:v1 与 sys:ops_status:*，后续只保留 D1 sys_status。"), Re(Be, Ft.length > 0, "telegram_alert_state", "旧版 Telegram 告警冷却状态", Ft, Ft.length, "会删除 sys:telegram_alert_state:v1，后续只保留 D1 sys_status scope。"), Re(Be, Ut.length > 0, "scheduled_lock", "旧版定时租约键", Ut, Ut.length, "会删除 sys:scheduled_lock:v1，后续只保留 D1 sys_locks。"), Re(Be, kt.length > 0, "dns_fetch_lock", "旧版 DNS 抓取锁键", kt, kt.length, "会删除 sys:dns_ip_pool_fetch_lock:v1:*，后续只保留 D1 sys_locks。"), Re(Be, j || y > 0, "legacy_config_snapshot_keys", "停用的设置历史键", [e.CONFIG_SNAPSHOTS_KEY, e.CONFIG_SNAPSHOTS_META_KEY], Number(j) + +(y > 0), "会删除已停用的设置历史键及其元数据。"), Re(Be, Ct.length > 0, "admin_index_uploads", "未引用的本地 HTML 版本", Ct, Ct.length, "只保留当前配置引用的内容寻址 index.html。");
       const Ht = [];
       if (q && Re(Ht, !0, "runtime_config", "全局设置 sys:theme", [...D.legacyKeysPresent, ...Y.map((G) => G.key)], 1, "会把旧版设置字段吸收到当前 schema，并以后端 sanitizeRuntimeConfig() 结果回写。"), x > 0) {
         const G = [];
         O > 0 && G.push(`旧版顶层 node.port 节点 ${O} 个`), W > 0 && G.push(`旧版 lines[].port 线路 ${W} 条`), X > 0 && G.push(`隐式默认端口节点 ${X} 个`), U > 0 && G.push(`按协议补齐默认端口线路 ${U} 条`), Re(Ht, !0, "node_entities", "节点实体 node:* 标准化重写", Er, x, G.length ? `会把端口并入 lines[].target，并移除旧版节点字段。${G.join("，")}。` : "会移除旧版节点字段，并统一回写当前节点 schema。");
       }
       Re(Ht, !0, "node_indexes", "节点索引 / 节点摘要索引", [e.NODES_INDEX_KEY, e.NODES_SUMMARY_INDEX_KEY], 2, `会按当前 node:* 实体重新生成轻量 name 索引与节点摘要索引，并把旧镜像压缩收敛为摘要格式（${l} -> ${Ae} bytes，节省 ${He} bytes）。`);
-      const Zt = [mt("node_entities_preserved", "node:* 节点实体", d, {
+      const er = [pt("node_entities_preserved", "node:* 节点实体", d, {
         count: d.length,
         note: "不会整批删除 node:*，只会按需重写必要节点。"
       })];
-      p > 0 && Re(Zt, !0, "dns_record_history", "DNS 历史记录", n.filter((G) => G.startsWith(e.DNS_RECORD_HISTORY_PREFIX)), p, "不会删除 sys:dns_record_history:v1:*。");
+      p > 0 && Re(er, !0, "dns_record_history", "DNS 历史记录", n.filter((G) => G.startsWith(e.DNS_RECORD_HISTORY_PREFIX)), p, "不会删除 sys:dns_record_history:v1:*。");
       const z = h + _;
-      z > 0 && Re(Zt, !0, "meta_keys", "配置 / 索引元信息", [e.CONFIG_META_KEY, e.NODES_INDEX_META_KEY], z, "不会删除这些 revision / meta 键。");
+      z > 0 && Re(er, !0, "meta_keys", "配置 / 索引元信息", [e.CONFIG_META_KEY, e.NODES_INDEX_META_KEY], z, "不会删除这些 revision / meta 键。");
       const V = [];
-      T.hadMalformedValue && V.push(`检测到异常 sys:theme（来源: ${T.source}），整理时会按当前 schema 修复。`), O > 0 && V.push(`检测到 ${O} 个旧节点仍使用顶层 node.port；整理后会把端口并入 lines[].target。`), W > 0 && V.push(`检测到 ${W} 条旧线路仍使用独立 lines[].port；整理后会把端口并入 lines[].target。`), (X > 0 || U > 0) && V.push(`检测到 ${X} 个节点 / ${U} 条线路仍未显式写端口；整理后会按协议补齐为 :443 / :80。`), c?.legacyMirrorDetected === !0 && V.push(`检测到旧版 sys:nodes_index_full:v2 仍保存完整节点镜像；本次会按 node:* 重建并收敛为摘要索引（${l} -> ${Ae} bytes）。`), f > 0 && V.push(`发现 ${f} 个未列入整理白名单的 KV 键，本次不会自动删除。`), $e.length === 0 && !q && x === 0 && V.push("当前没有检测到需要执行的 KV 清理动作；本次更多是一轮一致性巡检。"), V.push(qf(nt)), nt.blocked === !0 && nt.reason && V.push(nt.reason);
+      T.hadMalformedValue && V.push(`检测到异常 sys:theme（来源: ${T.source}），整理时会按当前 schema 修复。`), O > 0 && V.push(`检测到 ${O} 个旧节点仍使用顶层 node.port；整理后会把端口并入 lines[].target。`), W > 0 && V.push(`检测到 ${W} 条旧线路仍使用独立 lines[].port；整理后会把端口并入 lines[].target。`), (X > 0 || U > 0) && V.push(`检测到 ${X} 个节点 / ${U} 条线路仍未显式写端口；整理后会按协议补齐为 :443 / :80。`), c?.legacyMirrorDetected === !0 && V.push(`检测到旧版 sys:nodes_index_full:v2 仍保存完整节点镜像；本次会按 node:* 重建并收敛为摘要索引（${l} -> ${Ae} bytes）。`), f > 0 && V.push(`发现 ${f} 个未列入整理白名单的 KV 键，本次不会自动删除。`), Be.length === 0 && !q && x === 0 && V.push("当前没有检测到需要执行的 KV 清理动作；本次更多是一轮一致性巡检。"), V.push(Xf(nt)), nt.blocked === !0 && nt.reason && V.push(nt.reason);
       const J = {
         scope: "kv",
         scannedKeys: n,
@@ -11906,9 +11925,9 @@ function Cg(o = {}, e = {}) {
           scope: "kv",
           quotaBudget: nt,
           fieldGroups: ta,
-          deleteGroups: $e,
+          deleteGroups: Be,
           rewriteGroups: Ht,
-          preserveGroups: Zt,
+          preserveGroups: er,
           warnings: V
         }
       };
@@ -11921,18 +11940,18 @@ function Cg(o = {}, e = {}) {
       try {
         await e.applyKvMutationsWithRollback(a, s);
       } catch (i) {
-        throw qa(r.env), n.NodesListCache = null, n.NodesIndexCache = null, dr(a), Ks(n), n.NodeCache.clear(), n.PlaybackRouteHotCache.clear(), i;
+        throw qa(r.env), n.NodesListCache = null, n.NodesIndexCache = null, fr(a), Ks(n), n.NodeCache.clear(), n.PlaybackRouteHotCache.clear(), i;
       }
-      return qa(r.env), Ks(n), n.NodeCache.clear(), n.PlaybackRouteHotCache.clear(), Array.isArray(t?.nodesIndex) && t.nodesIndex.length > 0 && (El(t.nodesIndex), Rl(t.nodesIndex)), e.primeNodeSummaryCaches(Array.isArray(t?.rebuiltNodeSummaries) ? t.rebuiltNodeSummaries : [], a), n.NodesIndexCache = {
+      return qa(r.env), Ks(n), n.NodeCache.clear(), n.PlaybackRouteHotCache.clear(), Array.isArray(t?.nodesIndex) && t.nodesIndex.length > 0 && (Rl(t.nodesIndex), Tl(t.nodesIndex)), e.primeNodeSummaryCaches(Array.isArray(t?.rebuiltNodeSummaries) ? t.rebuiltNodeSummaries : [], a), n.NodesIndexCache = {
         data: Array.isArray(t?.nodesIndex) ? t.nodesIndex : [],
-        exp: B() + 6e4
+        exp: $() + 6e4
       }, e.buildTidyResult(t, { ...t?.summary }, "kv", {
         config: t?.config || {},
         nodesIndex: Array.isArray(t?.nodesIndex) ? t.nodesIndex : []
       });
     },
     async tidyKvData(t, r = {}) {
-      return await Yl(r.kv || e.getKV(t))(async () => {
+      return await Jl(r.kv || e.getKV(t))(async () => {
         const a = await e.verifyKvTidyPlanToken(t, r.planToken), n = await e.buildKvTidyPlan(t, r);
         if (String(n.planHash || "") !== String(a.planHash || "")) {
           const s = /* @__PURE__ */ new Error("KV tidy data changed after preview");
@@ -11954,7 +11973,7 @@ function Cg(o = {}, e = {}) {
     }
   };
 }
-function wg(o = {}, e = {}) {
+function Lg(o = {}, e = {}) {
   const { D1TidyExecutor: t, D1TidyPlanner: r } = o;
   return {
     async readD1Count(a, n, s = []) {
@@ -11969,8 +11988,8 @@ function wg(o = {}, e = {}) {
       }
     },
     getPreviousD1TidyState(a = {}, n = null) {
-      const s = $(a) ? a : {}, i = $(s.d1Tidy) ? s.d1Tidy : {};
-      return Ye($(n) ? n : $(s.cleanup) ? s.cleanup : {}, i);
+      const s = B(a) ? a : {}, i = B(s.d1Tidy) ? s.d1Tidy : {};
+      return Ye(B(n) ? n : B(s.cleanup) ? s.cleanup : {}, i);
     },
     buildD1TidyStatusPayload(a = {}, n = {}) {
       const s = String(n.mode || a.mode || "manual").trim().toLowerCase() === "scheduled" ? "scheduled" : "manual", i = it(n.maintenanceMode || a.maintenanceMode, s), c = String(n.triggeredBy || (s === "scheduled" ? "scheduled" : "manual")).trim() || (s === "scheduled" ? "scheduled" : "manual"), l = String(n.timestamp || a.finishedAt || /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString()).trim() || /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(), d = String(n.status || a.status || "success").trim() || "success", u = String(n.lastError || a.lastError || "").trim(), f = d === "failed" || d === "partial_failure", m = d === "skipped" || d === "deferred", p = {
@@ -12023,12 +12042,12 @@ function wg(o = {}, e = {}) {
       };
     },
     buildTidyResult(a = {}, n = {}, s = "kv", i = {}) {
-      const c = $(a?.preview) ? a.preview : e.createEmptyTidyPreview(s);
+      const c = B(a?.preview) ? a.preview : e.createEmptyTidyPreview(s);
       return {
         ...i,
         summary: n,
         preview: c,
-        quotaBudget: $(a?.quotaBudget) ? a.quotaBudget : $(c?.quotaBudget) ? c.quotaBudget : null,
+        quotaBudget: B(a?.quotaBudget) ? a.quotaBudget : B(c?.quotaBudget) ? c.quotaBudget : null,
         fieldGroups: Array.isArray(c?.fieldGroups) ? c.fieldGroups : [],
         deleteGroups: Array.isArray(c?.deleteGroups) ? c.deleteGroups : [],
         rewriteGroups: Array.isArray(c?.rewriteGroups) ? c.rewriteGroups : [],
@@ -12062,7 +12081,7 @@ function wg(o = {}, e = {}) {
         };
       }
       const l = se(n.config || (a ? await Le(a) : {})), d = r.buildContext(l, n), u = r.attachPreviousState(e, d, n.previousCleanupStatus);
-      u.schemaStatus = c, u.logQueuePendingCount = or.get(s).LogQueue.length;
+      u.schemaStatus = c, u.logQueuePendingCount = sr.get(s).LogQueue.length;
       const f = await r.readFacts(e, s, i, u), m = r.buildSourcePolicy(f.d1DnsIpPoolSources), p = r.buildFlags(e, u, f, m), g = r.buildSummary(u, f, m, p), h = c.schemaReady === !0;
       g.schemaReady = h, g.requiresSchemaInitialization = !h;
       const y = r.buildPreview(u, f, m, p);
@@ -12113,7 +12132,7 @@ function wg(o = {}, e = {}) {
         ...n,
         db: i,
         kv: c
-      }), u = String(d?.mode || n.mode || "manual").trim().toLowerCase() === "scheduled" ? "scheduled" : "manual", f = it(d?.maintenanceMode || n.maintenanceMode, u), m = $(d?.flags) ? d.flags : {}, p = typeof n.beforeEachStep == "function" ? n.beforeEachStep : async () => {
+      }), u = String(d?.mode || n.mode || "manual").trim().toLowerCase() === "scheduled" ? "scheduled" : "manual", f = it(d?.maintenanceMode || n.maintenanceMode, u), m = B(d?.flags) ? d.flags : {}, p = typeof n.beforeEachStep == "function" ? n.beforeEachStep : async () => {
       }, g = {
         kv: c,
         db: i
@@ -12124,18 +12143,18 @@ function wg(o = {}, e = {}) {
         const v = A?.message || String(A);
         if (E && (y[E] = "failed"), L && (y[L] = v), y.lastError = v, y.status = y.status === "failed" ? "failed" : "partial_failure", console.error(`${N}: `, A), !h) throw A;
         return !1;
-      }, R = or.get(i);
+      }, R = sr.get(i);
       R.LogFlushTask && await Promise.resolve(R.LogFlushTask).catch(() => {
       });
-      const b = B(), T = t.buildDeleteScopes(e, d, m, i), C = await t.runBudgetedDeleteScopes(T, y, p, { startedAt: b });
-      if (y.hasMore = C.hasMore, y.remainingScopes = C.remainingScopes, y.budget = C.budget, _ = C.budget.processedRows > 0, m.rebuildStatsHourly === !0 && B() - b < Or) try {
+      const b = $(), T = t.buildDeleteScopes(e, d, m, i), C = await t.runBudgetedDeleteScopes(T, y, p, { startedAt: b });
+      if (y.hasMore = C.hasMore, y.remainingScopes = C.remainingScopes, y.budget = C.budget, _ = C.budget.processedRows > 0, m.rebuildStatsHourly === !0 && $() - b < Or) try {
         await p("resetStatsHourly"), await e.clearStatsHourly(i), y.alignedStatsWindow = !0, y.statsAlignStatus = "success", y.statsRebuildStatus = "reset_for_new_logs", _ = !0;
       } catch (E) {
         S("statsRebuildStatus", "statsRebuildError", E, "D1 stats reset Error");
       }
       else
         y.statsAlignStatus = m.rebuildStatsHourly === !0 ? "deferred_budget" : "skipped", y.statsRebuildStatus = m.rebuildStatsHourly === !0 ? "deferred_budget" : "skipped";
-      const D = () => B() - b < Or;
+      const D = () => $() - b < Or;
       if (m.rebuildLogsFtsDeferred === !0) y.ftsRebuildStatus = m.ftsRebuildDeferredReason || "deferred_size_guard";
       else if (m.rebuildLogsFts === !0 && (y.hasMore || !D())) y.ftsRebuildStatus = "deferred_budget";
       else if (m.rebuildLogsFts === !0) try {
@@ -12151,7 +12170,7 @@ function wg(o = {}, e = {}) {
         S("optimizeStatus", "optimizeError", E, u === "scheduled" ? "Scheduled DB optimize Error" : "D1 optimize Error");
       }
       else m.optimizeDb === !0 && (y.optimizeStatus = "deferred_budget");
-      y.budget.durationMs = Math.max(0, B() - b), y.budget.durationMs >= Or && !y.budget.exhaustedBy && (y.budget.exhaustedBy = "time_limit"), await p("patchLogStatus");
+      y.budget.durationMs = Math.max(0, $() - b), y.budget.durationMs >= Or && !y.budget.exhaustedBy && (y.budget.exhaustedBy = "time_limit"), await p("patchLogStatus");
       const P = await t.patchLogStatus(e, i, g, d, y, m, n);
       if (y.status !== "partial_failure" && y.status !== "failed")
         if (y.hasMore)
@@ -12243,7 +12262,7 @@ function wg(o = {}, e = {}) {
       };
     },
     shouldRunLogsOptimize(a, n = {}) {
-      const s = Number(n.nowMs) || B(), i = Math.max(0, Number(n.minIntervalMs) || H.Defaults.LogVacuumMinIntervalMs);
+      const s = Number(n.nowMs) || $(), i = Math.max(0, Number(n.minIntervalMs) || H.Defaults.LogVacuumMinIntervalMs);
       if (n.force === !0) return !0;
       const c = typeof a == "string" ? new Date(a).getTime() : NaN;
       return Number.isFinite(c) ? s - c >= i : !0;
@@ -12259,7 +12278,7 @@ function wg(o = {}, e = {}) {
     }
   };
 }
-function Lg(o = {}, e = {}) {
+function Ng(o = {}, e = {}) {
   const { buildAdminReleaseVendorManifest: t, normalizeAdminReleaseVendorManifestRecord: r, validateAdminShellHtmlSource: a } = o;
   return {
     async readLegacyConfigSnapshotRecordsStrict(n) {
@@ -12275,7 +12294,7 @@ function Lg(o = {}, e = {}) {
       return s ? `${e.ADMIN_INDEX_UPLOAD_PREFIX}${s}` : "";
     },
     normalizeAdminIndexUploadRecord(n = {}, s = "") {
-      if (!$(n)) return null;
+      if (!B(n)) return null;
       const i = Nt(n.revision), c = Nt(s);
       if (!i || c && i !== c) return null;
       const l = Vr(i), d = Do(i), u = String(n.html || "");
@@ -12349,7 +12368,7 @@ function Lg(o = {}, e = {}) {
         const u = /* @__PURE__ */ new Error("本地 index.html 上传记录无效");
         throw u.code = "ADMIN_INDEX_UPLOAD_INVALID", u.status = 400, u;
       }
-      return await ar(c)(async () => {
+      return await nr(c)(async () => {
         const u = e.buildAdminIndexUploadKey(d.revision), f = await De(c, u, { type: "json" }), m = await De(c, e.ADMIN_ACTIVE_INDEX_KEY, { type: "json" });
         let p = e.normalizeAdminIndexUploadRecord(f, d.revision);
         p && await Hn(p.html) !== d.revision && (p = null);
@@ -12380,7 +12399,7 @@ function Lg(o = {}, e = {}) {
         const u = /* @__PURE__ */ new Error("KV namespace is required to roll back the local admin index");
         throw u.code = "KV_NOT_CONFIGURED", u.status = 503, u;
       }
-      return await ar(l)(async () => {
+      return await nr(l)(async () => {
         const u = c ? await pe(c) : se(await De(l, e.CONFIG_KEY, { type: "json" }) || {}), f = et(s?.indexUrl || ""), m = et(u?.indexUrl || "");
         if (!f || m !== f) return {
           config: u,
@@ -12470,10 +12489,10 @@ function Lg(o = {}, e = {}) {
     }
   };
 }
-function Ng(o = {}, e = {}) {
+function Dg(o = {}, e = {}) {
   return {
     async persistRuntimeConfig(t, r = {}) {
-      return await ar(r.kv || Ia(r.env))(() => e.commitRuntimeConfig(t, {
+      return await nr(r.kv || Ia(r.env))(() => e.commitRuntimeConfig(t, {
         ...r,
         forceKvCommit: !0
       }));
@@ -12484,9 +12503,9 @@ function Ng(o = {}, e = {}) {
         const u = /* @__PURE__ */ new Error("KV namespace is required to persist runtime config");
         throw u.code = "KV_NOT_CONFIGURED", u.status = 503, u;
       }
-      Uu(t?.defaultHostPrefixCnameTarget);
+      ku(t?.defaultHostPrefixCnameTarget);
       const i = a ? await pe(a) : se(await De(n, e.CONFIG_KEY, { type: "json" }) || {}), c = se(t);
-      Gu(t), Vu(c, a);
+      Vu(t), ju(c, a);
       const l = je(a), d = Va(null, i, l) !== Va(null, c, l) ? (await e.loadAllNodeEntitiesFromKvStrict(n, { ctx: s })).filter((u) => Ze(u?.entryMode) && !Xt(u?.hostPrefixCnameTarget)) : [];
       return d.length > 0 && ua(c, a), {
         prevConfig: i,
@@ -12552,7 +12571,7 @@ function Ng(o = {}, e = {}) {
     },
     async commitRuntimeConfig(t, r = {}) {
       const { prevConfig: a, nextConfig: n, configuredHost: s, dnsPlans: i, ctx: c, kv: l, env: d } = await e.prepareRuntimeConfigPersistence(t, r);
-      if (Lf(r.expectedConfigRevision, a), Z(a) === Z(n))
+      if (Nf(r.expectedConfigRevision, a), Z(a) === Z(n))
         return await e.ensureConfigMeta(l, n, { ctx: c }), n;
       const u = [];
       let f = null, m = !1;
@@ -12567,7 +12586,7 @@ function Ng(o = {}, e = {}) {
           }), u.push(g), f = null;
         m = !0;
         const p = await e.buildRuntimeConfigMutationPlan(l, a, n);
-        return await e.applyKvMutationsWithRollback(l, p), d ? Id(d, n) : qa(), await e.invalidateDashboardSnapshotCacheForConfigChange(d, {
+        return await e.applyKvMutationsWithRollback(l, p), d ? Md(d, n) : qa(), await e.invalidateDashboardSnapshotCacheForConfigChange(d, {
           prevConfig: a,
           nextConfig: n
         }), n;
@@ -12588,7 +12607,7 @@ function Ng(o = {}, e = {}) {
         if (p && typeof p == "object") {
           const y = Array.isArray(p?.details?.rollbackConflicts) ? p.details.rollbackConflicts : [], _ = Array.isArray(p?.details?.rollbackFailures) ? p.details.rollbackFailures : [];
           p.details = {
-            ...$(p.details) ? p.details : {},
+            ...B(p.details) ? p.details : {},
             hostPrefixDnsSyncAttempted: i.length > 0,
             hostPrefixDnsSyncedCount: u.length,
             failedHostPrefixDnsHost: String(f?.nextDnsHost || f?.previousDnsHost || ""),
@@ -12603,7 +12622,7 @@ function Ng(o = {}, e = {}) {
     },
     async commitSourceDirectNodesConfigWithinMutation(t, r, a, n = {}) {
       if (!r) return null;
-      const s = t ? await pe(t) : se(await r.get(e.CONFIG_KEY, { type: "json" }) || {}), i = St(s.sourceDirectNodes || []), c = ao(i, {
+      const s = t ? await pe(t) : se(await r.get(e.CONFIG_KEY, { type: "json" }) || {}), i = _t(s.sourceDirectNodes || []), c = ao(i, {
         renameMap: n.renameMap,
         removedNames: n.removedNames,
         allowedNames: n.allowedNames
@@ -12620,8 +12639,8 @@ function Ng(o = {}, e = {}) {
     async commitSingleNodeMainVideoStreamShortcutShadowWithinMutation(t, r, a, n = {}) {
       if (!r) return null;
       const s = t ? await pe(t) : se(await r.get(e.CONFIG_KEY, { type: "json" }) || {}), i = String(n.originalName || "").trim().toLowerCase(), c = String(n.nodeName || "").trim().toLowerCase(), l = un(n.mode);
-      let d = St(s.sourceDirectNodes || []);
-      return i && i !== c && (d = ao(d, { renameMap: { [i]: c } })), d = d.filter((u) => String(u || "").trim().toLowerCase() !== c), c && l === "direct" && d.push(c), d = St(d), Z(s.sourceDirectNodes || []) === Z(d) ? s : e.commitRuntimeConfig({
+      let d = _t(s.sourceDirectNodes || []);
+      return i && i !== c && (d = ao(d, { renameMap: { [i]: c } })), d = d.filter((u) => String(u || "").trim().toLowerCase() !== c), c && l === "direct" && d.push(c), d = _t(d), Z(s.sourceDirectNodes || []) === Z(d) ? s : e.commitRuntimeConfig({
         ...s,
         sourceDirectNodes: d
       }, {
@@ -12632,7 +12651,7 @@ function Ng(o = {}, e = {}) {
     }
   };
 }
-function Dg(o = {}, e = {}) {
+function Ig(o = {}, e = {}) {
   return {
     async sendTelegramMessage({ tgBotToken: t, tgChatId: r, text: a }) {
       const n = String(t || "").trim(), s = String(r || "").trim();
@@ -12693,7 +12712,7 @@ function Dg(o = {}, e = {}) {
         db: a
       }) : null, g = [];
       for (const h of f) {
-        const y = Qf(h, h === "summary" ? m : p?.[h], u);
+        const y = Zf(h, h === "summary" ? m : p?.[h], u);
         await e.sendTelegramMessage({
           tgBotToken: c,
           tgChatId: l,
@@ -12787,7 +12806,7 @@ function Dg(o = {}, e = {}) {
           const U = X.map((F) => `${String(F?.key || "").trim()}:${String(F?.percentText || "").trim()}`).filter(Boolean).join(",");
           b.push({
             code: I.code,
-            message: Yf(I.title, O, I.threshold, X),
+            message: Jf(I.title, O, I.threshold, X),
             eventAt: `${String(O.resourceLabel || I.title || "").trim()}|${String(O.planLabel || "").trim()}|${String(O.periodLabel || "").trim()}|${U}|${W}`
           });
         }
@@ -12805,7 +12824,7 @@ function Dg(o = {}, e = {}) {
         sent: !1,
         reason: "cooldown_active"
       };
-      const N = fu(/* @__PURE__ */ new Date(), s.scheduleUtcOffsetMinutes), v = [
+      const N = mu(/* @__PURE__ */ new Date(), s.scheduleUtcOffsetMinutes), v = [
         "⚠️ Emby Proxy 运行时异常告警",
         "",
         ...b.map((w) => `- ${w.message}`),
@@ -12831,16 +12850,16 @@ function Dg(o = {}, e = {}) {
     }
   };
 }
-function Ig(o = {}, e = {}) {
+function Mg(o = {}, e = {}) {
   return {
-    ...Cg(o, e),
     ...wg(o, e),
     ...Lg(o, e),
     ...Ng(o, e),
-    ...Dg(o, e)
+    ...Dg(o, e),
+    ...Ig(o, e)
   };
 }
-var Mg = class {
+var Pg = class {
   constructor({ logger: o, service: e }) {
     this.logger = o, this.service = e;
   }
@@ -12853,7 +12872,7 @@ var Mg = class {
     for (const t of e) {
       if (!t) continue;
       const r = o?.[t];
-      if ($(r)) return r;
+      if (B(r)) return r;
     }
     return {};
   }
@@ -12918,7 +12937,7 @@ var Mg = class {
       } catch (n) {
         return this.logger.error(`scheduled.${t}`, n, {
           leaseToken: o,
-          ...$(r) ? r : {}
+          ...B(r) ? r : {}
         }), a;
       }
     };
@@ -12956,7 +12975,7 @@ var Mg = class {
       lock: {
         status: "held",
         token: e,
-        expiresAt: t.lock?.expiresAt || B() + r
+        expiresAt: t.lock?.expiresAt || $() + r
       }
     } };
   }
@@ -13010,7 +13029,7 @@ var Mg = class {
   async #p(o, e, t) {
     const r = this.service.getDB(e), a = this.service.getKV(e);
     if (!a && !r) return;
-    const n = { db: r }, s = await Le(e), i = ke(s?.scheduleUtcOffsetMinutes), c = o?.scheduledTime !== void 0 ? new Date(o.scheduledTime) : /* @__PURE__ */ new Date(), l = ss(c, i), d = (C = /* @__PURE__ */ new Date()) => ss(C, i), u = me(s?.scheduledLeaseMs, H.Defaults.ScheduledLeaseMs, H.Defaults.ScheduledLeaseMinMs, 9e5), f = `${B()}-${Math.random().toString(36).slice(2, 10)}`, m = this.#l(f), p = async (C) => {
+    const n = { db: r }, s = await Le(e), i = ke(s?.scheduleUtcOffsetMinutes), c = o?.scheduledTime !== void 0 ? new Date(o.scheduledTime) : /* @__PURE__ */ new Date(), l = ss(c, i), d = (C = /* @__PURE__ */ new Date()) => ss(C, i), u = me(s?.scheduledLeaseMs, H.Defaults.ScheduledLeaseMs, H.Defaults.ScheduledLeaseMinMs, 9e5), f = `${$()}-${Math.random().toString(36).slice(2, 10)}`, m = this.#l(f), p = async (C) => {
       const D = String(C || "db_unavailable").trim() || "db_unavailable";
       await m(this.service.patchOpsStatus(e, this.#u(l, D, "d1")), "patch_skipped_status", {
         reason: D,
@@ -13133,7 +13152,7 @@ var Mg = class {
         lastAutoSkipAt: T(),
         autoSkipReason: "manual_only"
       };
-      const { tgBotToken: P, tgChatId: E } = C, L = this.#t(D, "tgDailyReport", "report"), A = this.#t(D, "alerts"), N = Dt(C.tgDailyReportClockTimes, H.Defaults.TgDailyReportClockTimes), v = pu(L, N, i, c), w = nc(C, C), x = {
+      const { tgBotToken: P, tgChatId: E } = C, L = this.#t(D, "tgDailyReport", "report"), A = this.#t(D, "alerts"), N = Dt(C.tgDailyReportClockTimes, H.Defaults.TgDailyReportClockTimes), v = gu(L, N, i, c), w = nc(C, C), x = {
         ...L,
         clockTimes: N,
         reportKinds: w
@@ -13199,7 +13218,7 @@ var Mg = class {
     }
   }
 };
-function Pg(o = {}, e = {}) {
+function xg(o = {}, e = {}) {
   return {
     sanitizeHeaders(t) {
       if (!t || typeof t != "object" || Array.isArray(t)) return {};
@@ -13319,7 +13338,7 @@ function Pg(o = {}, e = {}) {
       const a = Number(t?.latencyMs), n = Date.parse(String(t?.latencyUpdatedAt || ""));
       if (!Number.isFinite(a) || !Number.isFinite(n)) return !1;
       const s = Math.max(0, Number(r) || 0) * 60 * 1e3;
-      return s <= 0 ? !1 : B() - n < s;
+      return s <= 0 ? !1 : $() - n < s;
     }
   };
 }
@@ -13327,7 +13346,7 @@ function On(o = "") {
   const e = String(o || "").trim().toLowerCase();
   return e.startsWith("emby ") ? "emby" : e.startsWith("mediabrowser ") ? "mediabrowser" : "";
 }
-function xg(o = "", e = "") {
+function Og(o = "", e = "") {
   const t = String(o || "").trim();
   if (!t) return "";
   const r = t.replace(/^[^\s]+\s+/i, "").trim();
@@ -13346,7 +13365,7 @@ function ts(o = "") {
   }
   return r;
 }
-var Og = /* @__PURE__ */ new Set([
+var vg = /* @__PURE__ */ new Set([
   "apikey",
   "accesstoken",
   "token",
@@ -13355,18 +13374,18 @@ var Og = /* @__PURE__ */ new Set([
   "xembyauthorization",
   "xmediabrowsertoken",
   "xmediabrowserauthorization"
-]), Al = /* @__PURE__ */ new Set([
+]), Cl = /* @__PURE__ */ new Set([
   "deviceid",
   "xembydeviceid",
   "xmediabrowserdeviceid"
 ]);
-function vg(o, e) {
+function Fg(o, e) {
   const t = o instanceof URL ? o : null;
   if (!t || !(e instanceof Set)) return !1;
   for (const r of t.searchParams.keys()) if (e.has(Pa(r))) return !0;
   return !1;
 }
-function Be(o, e = "") {
+function $e(o, e = "") {
   if (o instanceof Headers) return o.get(e) || "";
   const t = String(e || "").trim().toLowerCase();
   for (const [r, a] of En(o))
@@ -13374,7 +13393,7 @@ function Be(o, e = "") {
       return String(a ?? "");
   return "";
 }
-function Fg(o = "") {
+function Ug(o = "") {
   const e = String(o ?? "").replace(/[\r\n]+/g, " ").trim();
   if (!e) return "";
   let t = "";
@@ -13388,7 +13407,7 @@ function Fg(o = "") {
   }
   return t;
 }
-function Ug(o) {
+function kg(o) {
   const e = new Headers();
   for (const [t, r] of En(o)) {
     const a = String(t || "").trim();
@@ -13397,7 +13416,7 @@ function Ug(o) {
     try {
       e.set(a, n);
     } catch {
-      const s = Fg(n);
+      const s = Ug(n);
       if (!s) continue;
       try {
         e.set(a, s);
@@ -13413,7 +13432,7 @@ function rs(o) {
     deviceId: ""
   };
   for (const t of ["X-Emby-Token", "X-MediaBrowser-Token"]) {
-    const r = Be(o, t).trim();
+    const r = $e(o, t).trim();
     if (r) {
       e.token = r;
       break;
@@ -13424,7 +13443,7 @@ function rs(o) {
     "X-Emby-Authorization",
     "X-MediaBrowser-Authorization"
   ]) {
-    const r = Be(o, t).trim();
+    const r = $e(o, t).trim();
     if (!r) continue;
     const a = ts(r);
     if (!e.token && a.token && (e.token = a.token), !e.deviceId && a.deviceid && (e.deviceId = a.deviceid), !e.token) {
@@ -13433,7 +13452,7 @@ function rs(o) {
     }
   }
   if (!e.deviceId) for (const t of ["X-Emby-Device-Id"]) {
-    const r = Be(o, t).trim();
+    const r = $e(o, t).trim();
     if (r) {
       e.deviceId = r;
       break;
@@ -13441,28 +13460,28 @@ function rs(o) {
   }
   return e;
 }
-function kg(o = "") {
+function Hg(o = "") {
   const e = String(o || "").trim();
   if (!e || /^Bearer\s+.+$/i.test(e)) return !0;
   const t = ts(e);
   return !!String(t.token || "").trim();
 }
 function Qr(o) {
-  const e = rs(o), t = [], r = [], a = es(Be(o, "Cookie"), ha);
+  const e = rs(o), t = [], r = [], a = es($e(o, "Cookie"), ha);
   if (a) {
     for (const u of Ca(a).keys())
-      if (dg(u)) {
+      if (fg(u)) {
         r.push("cookie");
         break;
       }
   }
-  for (const u of ul) {
-    const f = Be(o, u).trim();
-    f && (kg(f) || t.push(u));
+  for (const u of dl) {
+    const f = $e(o, u).trim();
+    f && (Hg(f) || t.push(u));
   }
   for (const [u, f] of En(o)) {
     const m = String(u || "").trim().toLowerCase(), p = String(f || "").trim();
-    !m || !p || ml(m) && t.push(m);
+    !m || !p || pl(m) && t.push(m);
   }
   const n = [...new Set(t)], s = [...new Set(r)], i = !!String(e.token || "").trim() || !!String(e.deviceId || "").trim(), c = n.length > 0, l = s.length > 0, d = !c && !l;
   return {
@@ -13480,9 +13499,9 @@ function an(o, e, t = "") {
   const r = o instanceof URL ? new URL(o.toString()) : new URL(String(o || "")), a = (e && typeof e == "object" && "auth" in e ? e : { auth: rs(e) }).auth || {}, n = Gt(t), s = n === "jellyfin" ? ["ApiKey"] : n === "emby" ? ["api_key"] : ["api_key", "ApiKey"];
   if (a.token)
     for (const i of s) r.searchParams.has(i) || r.searchParams.set(i, a.token);
-  return a.deviceId && !vg(r, Al) && r.searchParams.set("DeviceId", a.deviceId), r;
+  return a.deviceId && !Fg(r, Cl) && r.searchParams.set("DeviceId", a.deviceId), r;
 }
-function Hg(o, e = "") {
+function $g(o, e = "") {
   const t = String(e || "").trim().replace(/["\\]/g, "");
   return t ? `${o === "emby" ? "Emby" : "MediaBrowser"} Token="${t}"` : "";
 }
@@ -13492,18 +13511,18 @@ var Bg = [
   "X-Emby-Token",
   "X-MediaBrowser-Token"
 ];
-function $g(o = "") {
+function Kg(o = "") {
   for (const e of o) {
     const t = e.codePointAt(0);
     if (t < 32 || t > 255) return !1;
   }
   return !0;
 }
-function Kg(o) {
+function zg(o) {
   if (!(o instanceof URL)) return "";
   for (const e of Bg) {
     const t = String(o.searchParams.get(e) || "").trim();
-    if (t && $g(t)) return t;
+    if (t && Kg(t)) return t;
   }
   return "";
 }
@@ -13512,7 +13531,7 @@ function oi(o, e = "auto", t = "") {
   if (r === "passthrough") return o;
   const a = o.get("Authorization")?.trim() || "", n = o.get("X-Emby-Authorization")?.trim() || "", s = o.get("X-MediaBrowser-Authorization")?.trim() || "", i = On(a), c = On(s), l = On(n), d = r === "emby" ? "emby" : r === "jellyfin" ? "mediabrowser" : "", u = d || "mediabrowser";
   let f = i ? a : c ? s : l ? n : "";
-  const m = Be(o, "X-Emby-Token").trim() || Be(o, "X-MediaBrowser-Token").trim() || Be(o, "X-Emby-Auth-Token").trim() || Be(o, "X-MediaBrowser-Auth-Token").trim();
+  const m = $e(o, "X-Emby-Token").trim() || $e(o, "X-MediaBrowser-Token").trim() || $e(o, "X-Emby-Auth-Token").trim() || $e(o, "X-MediaBrowser-Auth-Token").trim();
   if (f) {
     if (!ts(f).token) {
       const g = m || String(t || "").trim();
@@ -13523,11 +13542,11 @@ function oi(o, e = "auto", t = "") {
     }
   } else {
     const g = /^Bearer\s+(.+)$/i.exec(a);
-    f = Hg(u, m || (g ? g[1] : "") || String(t || "").trim());
+    f = $g(u, m || (g ? g[1] : "") || String(t || "").trim());
   }
   if (!f) return o;
   const p = i || c || l || "";
-  return f = xg(f, d || (p === "emby" ? "mediabrowser" : p)), o.set("Authorization", f), o.set("X-Emby-Authorization", f), o.delete("X-MediaBrowser-Authorization"), o;
+  return f = Og(f, d || (p === "emby" ? "mediabrowser" : p)), o.set("Authorization", f), o.set("X-Emby-Authorization", f), o.delete("X-MediaBrowser-Authorization"), o;
 }
 function si(o, e = {}) {
   if (!(o instanceof Headers)) return o;
@@ -13543,7 +13562,7 @@ function si(o, e = {}) {
     "X-MediaBrowser-Auth-Token"
   ].forEach((r) => o.delete(r)), o;
 }
-function zg() {
+function Wg() {
   const o = {};
   for (const e of ["direct", "proxy"]) {
     o[e] = {};
@@ -13570,7 +13589,7 @@ function zg() {
   }
   return Object.freeze(o);
 }
-var Wg = zg();
+var Gg = Wg();
 function ii(o = {}) {
   const e = o && typeof o == "object" ? o : null, t = String(o?.corsOrigins || ""), r = String(o?.ipBlacklist || ""), a = String(o?.geoAllowlist || ""), n = String(o?.geoBlocklist || ""), s = e ? te.ProxyAccessRuleProfileCache.get(e) : null;
   if (s && s.corsOriginsRaw === t && s.ipBlacklistRaw === r && s.geoAllowlistRaw === a && s.geoBlocklistRaw === n) return s;
@@ -13597,7 +13616,7 @@ function ii(o = {}) {
   };
   return e && te.ProxyAccessRuleProfileCache.set(e, l), l;
 }
-function Gg(o = {}, e = {}) {
+function Vg(o = {}, e = {}) {
   const { persistCloudflareDnsRecordsForHost: t } = o;
   return {
     normalizeNode(r, a, n = {}) {
@@ -13613,7 +13632,7 @@ function Gg(o = {}, e = {}) {
       s.remark === void 0 && (s.remark = "", i = !0), s.tagColor === void 0 && (s.tagColor = "", i = !0), s.remarkColor === void 0 && (s.remarkColor = "", i = !0), s.displayName === void 0 && (s.displayName = "", i = !0);
       const g = s.tmdbAggregationEnabled === !0;
       s.tmdbAggregationEnabled !== g && (i = !0), s.tmdbAggregationEnabled = g;
-      const h = sr(s.entryMode);
+      const h = ir(s.entryMode);
       String(s.entryMode || "") !== h && (i = !0), s.entryMode = h, h === "host_prefix" && String(s.secret ?? "") !== "" && (s.secret = "", i = !0);
       const y = h === "host_prefix" ? Xt(s.hostPrefixCnameTarget) : "";
       String(s.hostPrefixCnameTarget || "") !== y && (i = !0), s.hostPrefixCnameTarget = y;
@@ -13637,12 +13656,12 @@ function Gg(o = {}, e = {}) {
       };
     },
     buildComparableNodePayload(r = {}, a = {}) {
-      if (!$(r)) return null;
+      if (!B(r)) return null;
       const n = { ...r };
       a.includeName !== !0 && delete n.name, delete n.createdAt, delete n.updatedAt;
       const s = (i) => {
         if (Array.isArray(i)) return i.map((c) => s(c));
-        if ($(i)) {
+        if (B(i)) {
           const c = {};
           for (const l of Object.keys(i).sort()) c[l] = s(i[l]);
           return c;
@@ -13681,7 +13700,7 @@ function Gg(o = {}, e = {}) {
         lines: u,
         activeLineId: f,
         ...i,
-        entryMode: a?.entryMode !== void 0 ? sr(a.entryMode) : sr(n.entryMode),
+        entryMode: a?.entryMode !== void 0 ? ir(a.entryMode) : ir(n.entryMode),
         hostPrefixCnameTarget: a?.hostPrefixCnameTarget !== void 0 ? a.hostPrefixCnameTarget : n.hostPrefixCnameTarget,
         secret: a?.secret !== void 0 ? a.secret : n.secret || "",
         tag: a?.tag !== void 0 ? a.tag : n.tag || "",
@@ -13741,7 +13760,7 @@ function Gg(o = {}, e = {}) {
       if (!s) return null;
       const i = String(n.previousName || r?.originalName || s).trim().toLowerCase() || s, c = e.buildNodeRecord(s, r, a);
       if (!c) return null;
-      const l = $(a) && Object.keys(a).length ? e.normalizeNode(i, a || {}).data : null, d = i !== s, u = !d && !!l && e.areNodePayloadsEquivalent(l, c);
+      const l = B(a) && Object.keys(a).length ? e.normalizeNode(i, a || {}).data : null, d = i !== s, u = !d && !!l && e.areNodePayloadsEquivalent(l, c);
       return {
         previousName: i,
         previousNode: l,
@@ -13900,7 +13919,7 @@ function Gg(o = {}, e = {}) {
           d = !1, u = le(m, "rollback_failed");
         }
         throw f && typeof f == "object" && (String(f.code || "").trim() || (f.code = "NODE_MUTATION_FAILED"), f.status = Ie(f.status, 500), f.details = {
-          ...$(f.details) ? f.details : {},
+          ...B(f.details) ? f.details : {},
           rollbackAttempted: l,
           rollbackSucceeded: d,
           rollbackError: u
@@ -13909,23 +13928,23 @@ function Gg(o = {}, e = {}) {
     }
   };
 }
-function Vg(o = {}, e = {}) {
+function jg(o = {}, e = {}) {
   return {
     async pingTarget(t, r, a = {}) {
-      const n = B(), s = "GET", i = (f = {}) => ({
+      const n = $(), s = "GET", i = (f = {}) => ({
         ok: f.ok === !0,
         reason: String(f.reason || "network_error"),
         statusCode: Number.isInteger(f.statusCode) ? f.statusCode : null,
-        elapsedMs: Number.isFinite(f.elapsedMs) ? Math.max(0, Math.round(f.elapsedMs)) : Math.max(0, B() - n),
+        elapsedMs: Number.isFinite(f.elapsedMs) ? Math.max(0, Math.round(f.elapsedMs)) : Math.max(0, $() - n),
         methodUsed: f.methodUsed === "HEAD" || f.methodUsed === "GET" ? f.methodUsed : null,
         probePath: String(f.probePath || us)
       }), c = hn(String(t || "").trim());
       if (!c) return i({ reason: "invalid_target" });
       let l = null, d = null;
-      const u = nl(c, [us, Xu]);
+      const u = nl(c, [us, Yu]);
       if (!u.length) return i({ reason: "invalid_target" });
       for (const { probePath: f, probeUrl: m } of u) {
-        const p = B(), g = new AbortController();
+        const p = $(), g = new AbortController();
         let h = !1;
         const y = setTimeout(() => {
           h = !0, g.abort();
@@ -13964,7 +13983,7 @@ function Vg(o = {}, e = {}) {
         } finally {
           clearTimeout(y);
         }
-        if (_.probePath = f, _.elapsedMs = B() - p, _.ok) return i(_);
+        if (_.probePath = f, _.elapsedMs = $() - p, _.ok) return i(_);
         if (_.statusCode === 403) {
           l || (l = _);
           continue;
@@ -14082,15 +14101,15 @@ function Vg(o = {}, e = {}) {
     }
   };
 }
-function jg(o = {}, e = {}) {
+function qg(o = {}, e = {}) {
   return {
-    ...Pg(o, e),
-    ...Gg(o, e),
-    ...Vg(o, e)
+    ...xg(o, e),
+    ...Vg(o, e),
+    ...jg(o, e)
   };
 }
 var vn = "proxy_logs_fts";
-function qg(o = {}) {
+function Xg(o = {}) {
   const e = {
     buildResponse(t = {}) {
       return ee(t);
@@ -14187,7 +14206,7 @@ function qg(o = {}) {
       };
     },
     buildSqlPlan(t = {}, r = {}, a = {}, n = "") {
-      const { startTs: s, endTs: i } = r, c = e.buildDisplayState(a), l = uf(t.requestGroup), d = df(t.statusGroup), u = ["proxy_logs.timestamp >= ?", "proxy_logs.timestamp <= ?"], f = [s, i], m = (b, ...T) => {
+      const { startTs: s, endTs: i } = r, c = e.buildDisplayState(a), l = df(t.requestGroup), d = ff(t.statusGroup), u = ["proxy_logs.timestamp >= ?", "proxy_logs.timestamp <= ?"], f = [s, i], m = (b, ...T) => {
         u.push(b), T.length > 0 && f.push(...T);
       }, p = "LOWER(proxy_logs.request_path)", g = String(t.keyword || "").trim();
       let h = !1;
@@ -14195,7 +14214,7 @@ function qg(o = {}) {
         const b = H.Defaults.LogKeywordMaxWindowDays * 24 * 60 * 60 * 1e3;
         if (i - s > b) return { errorResponse: K("LOG_QUERY_RANGE_TOO_WIDE", `关键词搜索必须限制在 ${H.Defaults.LogKeywordMaxWindowDays} 天内`, 400, { maxWindowDays: H.Defaults.LogKeywordMaxWindowDays }) };
         if (/^\d{3}$/.test(g)) m("proxy_logs.status_code = ?", Number(g));
-        else if (Pl(g) || ns(g)) {
+        else if (xl(g) || ns(g)) {
           const T = [], C = [];
           if (c.displayClientIp && (T.push("proxy_logs.client_ip = ?"), C.push(g)), c.displayColo) {
             const D = ns(g) ? g.toUpperCase() : g;
@@ -14203,7 +14222,7 @@ function qg(o = {}) {
           }
           m(T.length ? `(${T.join(" OR ")})` : "1 = 0", ...C);
         } else if (n === "fts")
-          m(`${vn} MATCH ?`, Sf(g)), h = !0;
+          m(`${vn} MATCH ?`, _f(g)), h = !0;
         else {
           const T = `%${xa(g)}%`;
           if (Ue(T) > ds) return { errorResponse: K("LOG_QUERY_KEYWORD_TOO_LONG", "LIKE 搜索关键词过长", 400, { maxPatternBytes: ds }) };
@@ -14231,7 +14250,7 @@ function qg(o = {}) {
           )
         )`, y, ...T.map((C) => `%${xa(C)}%`));
       }
-      const _ = ff(t.protocolFailureReason || "");
+      const _ = mf(t.protocolFailureReason || "");
       if (_ && m(`(
           LOWER(COALESCE(CAST(json_extract(proxy_logs.detail_json, '$.protocolFailureReason') AS TEXT), '')) = ?
           OR (
@@ -14267,7 +14286,7 @@ function qg(o = {}) {
           const D = d.slice(), P = u.slice();
           i && (D.push("(proxy_logs.timestamp < ? OR (proxy_logs.timestamp = ? AND proxy_logs.id < ?))"), P.push(i.timestamp, i.timestamp, i.id));
           const E = "WHERE " + D.join(" AND "), L = await t.prepare(`${m} ${f} ${E} ${p} LIMIT ?`).bind(...P, s + 1).all(), A = Array.isArray(L?.results) ? L.results : [];
-          b = A.length > s, C = b ? A.slice(0, s) : A, T = b ? _f(C[C.length - 1]) : null, _ = null, S = b ? n + 1 : n;
+          b = A.length > s, C = b ? A.slice(0, s) : A, T = b ? bf(C[C.length - 1]) : null, _ = null, S = b ? n + 1 : n;
         } else {
           _ = (await t.prepare(`SELECT COUNT(*) as total ${f} ${y}`).bind(...u).first())?.total || 0;
           const D = await t.prepare(`${m} ${f} ${y} ${p} LIMIT ? OFFSET ?`).bind(...u, s, l).all();
@@ -14292,34 +14311,34 @@ function qg(o = {}) {
   };
   return e;
 }
-var Xg = "sys_status";
-function Yg(o = {}) {
+var Yg = "sys_status";
+function Jg(o = {}) {
   const { logRepository: e } = o, t = {
     error(r, a, n = null) {
       Ne(r, a, n, "error");
     },
     scheduleFlush(r, a) {
-      const n = e.getDB(r), s = or.get(n);
+      const n = e.getDB(r), s = sr.get(n);
       if (!n || !a || s.LogFlushPending) return null;
       s.LogFlushPending = !0;
       const i = t.flush(r).finally(() => {
-        s.LogFlushTask === i && (s.LogFlushTask = null), s.LogFlushPending = !1, s.LogLastFlushAt = B();
+        s.LogFlushTask === i && (s.LogFlushTask = null), s.LogFlushPending = !1, s.LogLastFlushAt = $();
       });
       return s.LogFlushTask = i, a.waitUntil(i), i;
     },
     record(r, a, n) {
       const s = e.getDB(r);
       if (!s || !a) return;
-      const i = or.get(s);
+      const i = sr.get(s);
       if (n.requestMethod === "OPTIONS") return;
-      const c = $(n.runtimeConfig) ? n.runtimeConfig : Yn(r) || {};
+      const c = B(n.runtimeConfig) ? n.runtimeConfig : Yn(r) || {};
       if (i.runtimeConfig = c, c.logEnabled === !1) {
         i.LogQueue.length > 0 && (i.LogQueue.length = 0), i.LogDedupe.clear();
         return;
       }
       const l = Number(n.statusCode) || 0;
       if (!uc(c, n)) return;
-      const d = Bo(c.logWriteMode), u = c.logWriteClientIp !== !1, f = c.logWriteColo !== !1, m = c.logWriteUa !== !1, p = (A, N) => String(A || "").slice(0, N), g = p(n.inboundColo || n.inboundIp || n.clientIp || "unknown", 32), h = p(n.outboundColo || n.outboundIp || "", 32), y = u ? p(n.clientIp || "unknown", 128) : "", _ = p(n.nodeName || "unknown", 128) || "unknown", S = p(n.requestPath || "/", 2048) || "/", R = B(), b = Math.max(0, Number(i.LogClearEpochMs) || 0), T = R <= b ? b + 1 : R;
+      const d = $o(c.logWriteMode), u = c.logWriteClientIp !== !1, f = c.logWriteColo !== !1, m = c.logWriteUa !== !1, p = (A, N) => String(A || "").slice(0, N), g = p(n.inboundColo || n.inboundIp || n.clientIp || "unknown", 32), h = p(n.outboundColo || n.outboundIp || "", 32), y = u ? p(n.clientIp || "unknown", 128) : "", _ = p(n.nodeName || "unknown", 128) || "unknown", S = p(n.requestPath || "/", 2048) || "/", R = $(), b = Math.max(0, Number(i.LogClearEpochMs) || 0), T = R <= b ? b + 1 : R;
       let C = 0;
       if (n.requestMethod === "HEAD" ? C = 3e5 : (n.category === "segment" || n.category === "prewarm") && (C = 3e4), C > 0) {
         const A = [
@@ -14351,7 +14370,7 @@ function Yg(o = {}) {
         referer: p(n.referer, 1024) || null,
         category: n.category || "api",
         errorDetail: p(n.errorDetail, 2048) || null,
-        detailJson: n.detailJson ? Il(n.detailJson) : null,
+        detailJson: n.detailJson ? Ml(n.detailJson) : null,
         createdAt: new Date(T).toISOString()
       }), i.LogQueue.length > H.Defaults.LogQueueMax) {
         const A = Math.min(H.Defaults.LogQueueOverflowDropCount, i.LogQueue.length);
@@ -14366,9 +14385,9 @@ function Yg(o = {}) {
       (d === "error" || i.LogQueue.length >= L || E === 0 || R - i.LogLastFlushAt >= E) && t.scheduleFlush(r, a);
     },
     async flush(r) {
-      const a = e.getDB(r), n = or.get(a);
+      const a = e.getDB(r), n = sr.get(a);
       if (!a || n.LogQueue.length === 0) return;
-      const s = $(n.runtimeConfig) ? n.runtimeConfig : Yn(r) || {}, i = ke(s.scheduleUtcOffsetMinutes);
+      const s = B(n.runtimeConfig) ? n.runtimeConfig : Yn(r) || {}, i = ke(s.scheduleUtcOffsetMinutes);
       if (s.logEnabled === !1) {
         n.LogQueue.length = 0, n.LogDedupe.clear();
         return;
@@ -14429,7 +14448,7 @@ function Yg(o = {}) {
 						FROM json_each(?) AS entry
 						WHERE CAST(json_extract(entry.value, '$.timestamp') AS INTEGER) > COALESCE((
 							SELECT CAST(json_extract(payload, '$.clearEpochMs') AS INTEGER)
-							FROM ${Xg}
+							FROM ${Yg}
 							WHERE scope = ?
 							LIMIT 1
 						), 0)`).bind(P, g);
@@ -14483,17 +14502,17 @@ function Yg(o = {}) {
   };
   return t;
 }
-var Fn = "sys_status", tr = "sys_locks", oa = "scheduled", ci = Object.freeze({
+var Fn = "sys_status", rr = "sys_locks", oa = "scheduled", ci = Object.freeze({
   log: "ops_status:log",
   scheduled: "ops_status:scheduled",
   dnsIpPool: "ops_status:dns_ip_pool"
 });
-function Jg(o = {}) {
+function Qg(o = {}) {
   const { bindingPort: e, schemaReadinessPort: t, statusPersistence: r } = o, a = {
     async getOpsStatusPayloadFromDb(n, s) {
       if (!n || !s) return null;
       const i = r.getOpsStatusPayloadCache(n), c = i?.get(String(s));
-      if (c && Number(c.expiresAt) > B()) return c.payload;
+      if (c && Number(c.expiresAt) > $()) return c.payload;
       if (c && i.delete(String(s)), !await r.ensureSysStatusTable(n)) return null;
       try {
         const l = await n.prepare(`SELECT payload FROM ${Fn} WHERE scope = ? LIMIT 1`).bind(s).first(), d = l?.payload ? typeof l.payload == "string" ? JSON.parse(l.payload) : l.payload : null;
@@ -14515,7 +14534,7 @@ function Jg(o = {}) {
       if (!n || !s || !i || typeof i != "object" || !await r.ensureSysStatusTable(n)) return !1;
       const l = JSON.stringify(i);
       return Ue(l) > Yt ? !1 : (await n.prepare(`INSERT INTO ${Fn} (scope, payload, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(scope) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`).bind(s, l, Number(c) || B()).run(), r.cacheOpsStatusPayload(n, s, i), !0);
+		ON CONFLICT(scope) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`).bind(s, l, Number(c) || $()).run(), r.cacheOpsStatusPayload(n, s, i), !0);
     },
     getOpsStatusSectionEntries() {
       return Object.entries(ci);
@@ -14564,7 +14583,7 @@ function Jg(o = {}) {
       return Number.isFinite(s) && s > 0 ? Math.floor(s) : 0;
     },
     async getLogClearEpochMs(n) {
-      const s = await a.getOpsStatusSection(n, "log"), i = a.getLogClearEpochMsFromStatus(s), c = or.get(r.resolveOpsStatusStores(n).db);
+      const s = await a.getOpsStatusSection(n, "log"), i = a.getLogClearEpochMsFromStatus(s), c = sr.get(r.resolveOpsStatusStores(n).db);
       return i > c.LogClearEpochMs && (c.LogClearEpochMs = i), i;
     },
     async patchOpsStatus(n, s, i = null) {
@@ -14604,7 +14623,7 @@ function Jg(o = {}) {
       let s = ae.ScheduledLeaseDbReady.get(n);
       s || (s = (async () => {
         try {
-          return await n.batch([n.prepare(`CREATE TABLE IF NOT EXISTS ${tr} (scope TEXT PRIMARY KEY, token TEXT NOT NULL, owner TEXT NOT NULL, acquired_at INTEGER NOT NULL, renewed_at INTEGER, expires_at INTEGER NOT NULL)`), n.prepare(`CREATE INDEX IF NOT EXISTS idx_sys_locks_expires_at ON ${tr} (expires_at DESC)`)]), t.markD1SchemaReady(n, "scheduledLeaseTable"), !0;
+          return await n.batch([n.prepare(`CREATE TABLE IF NOT EXISTS ${rr} (scope TEXT PRIMARY KEY, token TEXT NOT NULL, owner TEXT NOT NULL, acquired_at INTEGER NOT NULL, renewed_at INTEGER, expires_at INTEGER NOT NULL)`), n.prepare(`CREATE INDEX IF NOT EXISTS idx_sys_locks_expires_at ON ${rr} (expires_at DESC)`)]), t.markD1SchemaReady(n, "scheduledLeaseTable"), !0;
         } catch (i) {
           return console.warn("scheduled lease table init failed", i), !1;
         }
@@ -14632,7 +14651,7 @@ function Jg(o = {}) {
     async getScheduledLeaseLockFromDb(n, s = oa) {
       if (!n || !await a.ensureScheduledLeaseTable(n)) return null;
       try {
-        const i = await n.prepare(`SELECT token, owner, acquired_at, renewed_at, expires_at FROM ${tr} WHERE scope = ? LIMIT 1`).bind(String(s || oa)).first();
+        const i = await n.prepare(`SELECT token, owner, acquired_at, renewed_at, expires_at FROM ${rr} WHERE scope = ? LIMIT 1`).bind(String(s || oa)).first();
         return a.normalizeScheduledLeaseLock(i, "d1");
       } catch {
         return null;
@@ -14649,9 +14668,9 @@ function Jg(o = {}) {
         reason: "db_init_failed",
         backend: "d1"
       };
-      const i = B(), c = Math.max(H.Defaults.ScheduledLeaseMinMs, Number(s.leaseMs) || H.Defaults.ScheduledLeaseMs), l = String(s.token || `${i}-${Math.random().toString(36).slice(2, 10)}`), d = String(s.owner || "scheduled"), u = String(s.scope || oa), f = i + c;
+      const i = $(), c = Math.max(H.Defaults.ScheduledLeaseMinMs, Number(s.leaseMs) || H.Defaults.ScheduledLeaseMs), l = String(s.token || `${i}-${Math.random().toString(36).slice(2, 10)}`), d = String(s.owner || "scheduled"), u = String(s.scope || oa), f = i + c;
       try {
-        await n.prepare(`INSERT INTO ${tr} (scope, token, owner, acquired_at, renewed_at, expires_at)
+        await n.prepare(`INSERT INTO ${rr} (scope, token, owner, acquired_at, renewed_at, expires_at)
           VALUES (?, ?, ?, ?, NULL, ?)
           ON CONFLICT(scope) DO UPDATE SET
             token = excluded.token,
@@ -14659,7 +14678,7 @@ function Jg(o = {}) {
             acquired_at = excluded.acquired_at,
             renewed_at = NULL,
             expires_at = excluded.expires_at
-          WHERE ${tr}.expires_at <= ?`).bind(u, l, d, i, f, i).run();
+          WHERE ${rr}.expires_at <= ?`).bind(u, l, d, i, f, i).run();
         const m = await a.getScheduledLeaseLockFromDb(n, u);
         return m && m.token === l ? {
           acquired: !0,
@@ -14695,9 +14714,9 @@ function Jg(o = {}) {
     },
     async renewScheduledLeaseWithDb(n, s, i, c = {}) {
       if (!n || !s || !await a.ensureScheduledLeaseTable(n)) return null;
-      const l = B(), d = Math.max(H.Defaults.ScheduledLeaseMinMs, Number(i) || H.Defaults.ScheduledLeaseMs), u = String(c.scope || oa);
+      const l = $(), d = Math.max(H.Defaults.ScheduledLeaseMinMs, Number(i) || H.Defaults.ScheduledLeaseMs), u = String(c.scope || oa);
       try {
-        await n.prepare(`UPDATE ${tr}
+        await n.prepare(`UPDATE ${rr}
           SET owner = ?, renewed_at = ?, expires_at = ?
           WHERE scope = ? AND token = ?`).bind(String(c.owner || "scheduled"), l, l + d, u, String(s)).run();
         const f = await a.getScheduledLeaseLockFromDb(n, u);
@@ -14714,7 +14733,7 @@ function Jg(o = {}) {
       if (!n || !s || !await a.ensureScheduledLeaseTable(n)) return !1;
       const c = String(i.scope || oa);
       try {
-        return await n.prepare(`DELETE FROM ${tr} WHERE scope = ? AND token = ?`).bind(c, String(s)).run(), !0;
+        return await n.prepare(`DELETE FROM ${rr} WHERE scope = ? AND token = ?`).bind(c, String(s)).run(), !0;
       } catch {
         return !1;
       }
@@ -14726,11 +14745,11 @@ function Jg(o = {}) {
   };
   return a;
 }
-function fr(o, e = "") {
+function mr(o, e = "") {
   const t = String(o || "request_aborted").trim() || "request_aborted", r = new Error(e ? `${t}_${e}` : t);
   return t === "client_aborted" ? r.code = "CLIENT_ABORTED" : t === "downstream_cancelled" ? r.code = "DOWNSTREAM_CANCELLED" : t === "stream_idle_timeout" ? r.code = "STREAM_IDLE_TIMEOUT" : r.code = "REQUEST_ABORTED", r;
 }
-function Cl(o) {
+function wl(o) {
   const e = new AbortController();
   let t = "", r = null, a = null, n = null;
   const s = /* @__PURE__ */ new Set(), i = (l) => {
@@ -14801,7 +14820,7 @@ function Cl(o) {
     }
   };
 }
-function Qg(o = []) {
+function Zg(o = []) {
   const e = new AbortController(), t = [], r = (a = "linked_abort") => {
     if (!e.signal.aborted)
       try {
@@ -14831,7 +14850,7 @@ function Qg(o = []) {
     }
   };
 }
-async function Zg(o, e, t = null) {
+async function eh(o, e, t = null) {
   return await new Promise((r, a) => {
     let n = !1, s = null, i = () => {
     };
@@ -14854,7 +14873,7 @@ async function Zg(o, e, t = null) {
         a(d);
       }
     };
-    t?.onAbort && (i = t.onAbort((d) => l(fr(d)))), Number(e) > 0 && (s = setTimeout(() => c({
+    t?.onAbort && (i = t.onAbort((d) => l(mr(d)))), Number(e) > 0 && (s = setTimeout(() => c({
       timedOut: !0,
       value: null
     }), Math.max(0, Number(e) || 0))), Promise.resolve(o).then((d) => c({
@@ -14863,7 +14882,7 @@ async function Zg(o, e, t = null) {
     }), l);
   });
 }
-async function eh(o, e = null) {
+async function th(o, e = null) {
   const t = Math.max(0, Number(o) || 0);
   if (!(t <= 0))
     return await new Promise((r, a) => {
@@ -14880,11 +14899,11 @@ async function eh(o, e = null) {
         }
       }, t);
       e?.onAbort && (s = e.onAbort((c) => {
-        n || (n = !0, clearTimeout(i), a(fr(c)));
+        n || (n = !0, clearTimeout(i), a(mr(c)));
       }));
     });
 }
-function th(o, e) {
+function rh(o, e) {
   return [
     String(o?.nodeName || ""),
     String(o?.nodeKey || ""),
@@ -14894,23 +14913,23 @@ function th(o, e) {
   ].join(`
 `);
 }
-function rh(o) {
+function ah(o) {
   const e = te.EntryDirectRangeProbeCache.get(o);
-  return e ? Number(e.expiresAt) > B() ? e : (te.EntryDirectRangeProbeCache.delete(o), null) : null;
+  return e ? Number(e.expiresAt) > $() ? e : (te.EntryDirectRangeProbeCache.delete(o), null) : null;
 }
 function li(o, e) {
-  const t = B() + od;
+  const t = $() + sd;
   Pe(te.EntryDirectRangeProbeCache, o, {
     ...e,
     expiresAt: t
-  }, sd);
+  }, id);
 }
-function ah(o = {}, e = {}) {
+function nh(o = {}, e = {}) {
   return {
     async tryServeMetadataCache(t) {
       if (!t.metadataCache || !t.metadataCacheKey) return null;
       try {
-        const r = Sg(t.metadataCacheKey, t.request);
+        const r = _g(t.metadataCacheKey, t.request);
         if (!r) return null;
         const a = await t.metadataCache.match(r);
         if (!a) return null;
@@ -14968,7 +14987,7 @@ function ah(o = {}, e = {}) {
     },
     async maybeProbeEntryDirectRangeRedirectResponse(t, r, a, n) {
       if (typeof a != "function") return null;
-      const s = e.resolveEntryDirectTargetUrl(t, r), i = th(t, s), c = rh(i);
+      const s = e.resolveEntryDirectTargetUrl(t, r), i = rh(t, s), c = ah(i);
       if (c) {
         if (c.redirect !== !0) return null;
         const _ = new URL(c.nextUrl), S = new Response(null, {
@@ -14995,7 +15014,7 @@ function ah(o = {}, e = {}) {
       }
       let l = null, d = () => {
       };
-      const u = Cl(t?.request?.signal);
+      const u = wl(t?.request?.signal);
       try {
         const _ = await e.performFetchWithTimeout(s, a, {
           method: "HEAD",
@@ -15014,7 +15033,7 @@ function ah(o = {}, e = {}) {
         }
         return d(), li(i, { redirect: !1 }), u.dispose(), null;
       }
-      const f = Aa(l.headers.get("Location"), s);
+      const f = ol(Aa(l.headers.get("Location"), s), t.playbackRelayTargetUrl || r, s, t);
       if (!f) {
         try {
           l.body?.cancel?.();
@@ -15153,7 +15172,7 @@ function ah(o = {}, e = {}) {
     }
   };
 }
-function nh(o = {}, e = {}) {
+function oh(o = {}, e = {}) {
   return {
     async executeUpstreamFlow(t, r, a) {
       const n = /* @__PURE__ */ new Set([
@@ -15171,7 +15190,7 @@ function nh(o = {}, e = {}) {
         mode: "proxy",
         forceVideoDirect: !1,
         forceVideoProxy: !1
-      } : qd(t.node, t.currentConfig), i = e.createRedirectTrace(t.requestUrl), c = Gd(t.requestMethod, t.requestTraits, { playbackRelayTargetUrl: t.playbackRelayTargetUrl });
+      } : Xd(t.node, t.currentConfig), i = e.createRedirectTrace(t.requestUrl), c = Vd(t.requestMethod, t.requestTraits, { playbackRelayTargetUrl: t.playbackRelayTargetUrl });
       t.redirectTrace = i;
       const l = t.playbackRelayTargetUrl ? await e.fetchAbsoluteWithRetryLoop({
         execution: t,
@@ -15213,7 +15232,7 @@ function nh(o = {}, e = {}) {
       const S = 8;
       let R = 0, b = t.requestMethod, T = r.preparedBodyMode, C = r.preparedBody;
       for (t.defaultOutboundColo = ja(d) || ""; d.status >= 300 && d.status < 400 && R < S; ) {
-        const D = Number(d.status) || 0, P = Aa(d.headers.get("Location"), m || f);
+        const D = Number(d.status) || 0, P = ol(Aa(d.headers.get("Location"), m || f), f, m, t);
         if (!P) {
           e.finalizeRedirectTrace(i, {
             terminalMode: "invalid_redirect_target",
@@ -15433,7 +15452,7 @@ function nh(o = {}, e = {}) {
     },
     async buildSuccessResponse(t, r, a, n = null) {
       let s = await e.guardApiResponseMime(t, a);
-      t?.requestTraits?.isPlaybackInfoRequest === !0 && (s = await e.guardPlaybackInfoResponseContract(t, s), nr(s.playbackInfoRepresentation) && (s = await e.maybeRewritePlaybackInfoResponse(t, s)));
+      t?.requestTraits?.isPlaybackInfoRequest === !0 && (s = await e.guardPlaybackInfoResponseContract(t, s), or(s.playbackInfoRepresentation) && (s = await e.maybeRewritePlaybackInfoResponse(t, s)));
       const i = String(s.redirectTrace?.terminalMode || t?.redirectTrace?.terminalMode || ""), c = t?.playbackAbsoluteFallbackEligible === !0 && !s.directRedirectUrl && i !== "web_proxy_disabled" && Number(s.response.status) === 404;
       c && (t.playbackFallback = "relative_307"), s = await e.applyTmdbEmptyResultFallback(t, s, r);
       const l = e.shouldLogDirectAccess(t, { directRedirectUrl: s.directRedirectUrl }), d = l ? "" : e.buildRedirectDiagnosticDetail(s.redirectTrace || t.redirectTrace), u = s.response.status, f = c ? 307 : s.directRedirectUrl && Number(s.redirectTrace?.finalStatus) || u, m = c ? "Temporary Redirect" : s.response.statusText;
@@ -15443,14 +15462,14 @@ function nh(o = {}, e = {}) {
         forceH1: t.forceH1,
         proxiedExternalRedirect: s.proxiedExternalRedirect,
         imageCacheMaxAge: t.imageCacheMaxAge
-      }), g = Pm(t, n);
+      }), g = xm(t, n);
       if (e.applyProxyRedirectHeaders(p, s.response, s.activeTargetBase, t.nodeName, t.nodeKey, s.directRedirectUrl, s.finalUrl, {
         linkVariant: t.linkVariant,
         entryMode: t.entryMode,
         externalRedirectAuth: g,
         workerOrigin: t.requestUrl instanceof URL ? t.requestUrl.origin : ""
-      }), g && g.canDirect !== !0 && !s.directRedirectUrl && Xc(Number(s.response.status)) && Mm(p.get("Location"), t.requestUrl instanceof URL ? t.requestUrl.origin : "")) throw e.createDirectTransportIncompatibleError(t, { redirectTrace: s.redirectTrace || t.redirectTrace });
-      c && (sl(p), p.set("Location", t.playbackAbsoluteFallbackLocation || "/"), p.set("Cache-Control", "no-store"));
+      }), g && g.canDirect !== !0 && !s.directRedirectUrl && Xc(Number(s.response.status)) && Pm(p.get("Location"), t.requestUrl instanceof URL ? t.requestUrl.origin : "")) throw e.createDirectTransportIncompatibleError(t, { redirectTrace: s.redirectTrace || t.redirectTrace });
+      c && (il(p), p.set("Location", t.playbackAbsoluteFallbackLocation || "/"), p.set("Cache-Control", "no-store"));
       const h = !c && e.shouldManageProxyResponseBody(t, s), y = t.defaultOutboundColo || "", _ = c ? f : u, S = e.classifyProxyLogCategory(t.requestTraits), R = e.shouldRecordAccessLog(t, {
         statusCode: _,
         category: S
@@ -15553,7 +15572,7 @@ function nh(o = {}, e = {}) {
     }
   };
 }
-function oh(o = {}, e = {}) {
+function sh(o = {}, e = {}) {
   return {
     buildErrorResponse(t, r) {
       const a = r?.message || String(r || "网关或 CF Workers 内部崩溃"), n = String(r?.code || "").toUpperCase();
@@ -15622,7 +15641,7 @@ function oh(o = {}, e = {}) {
         "Access-Control-Allow-Origin": t.finalOrigin || "*",
         "Cache-Control": "no-store"
       });
-      return t.finalOrigin !== "*" && Br(d, "Origin"), Me(d), new Response(JSON.stringify(c), {
+      return t.finalOrigin !== "*" && $r(d, "Origin"), Me(d), new Response(JSON.stringify(c), {
         status: s,
         statusText: i,
         headers: d
@@ -15630,10 +15649,10 @@ function oh(o = {}, e = {}) {
     },
     async handle(t, r, a, n, s, i, c, l = {}) {
       if (ya(a)) {
-        const y = $(l.runtimeConfig) ? l.runtimeConfig : {}, _ = Zr(i, t, e.resolveCorsOrigin(y, t));
+        const y = B(l.runtimeConfig) ? l.runtimeConfig : {}, _ = Zr(i, t, e.resolveCorsOrigin(y, t));
         return bn(t.method, _);
       }
-      const d = await cy(t, i, r, n, a);
+      const d = await ly(t, i, r, n, a);
       if (d) return d;
       let u = await e.prepareExecutionContext(t, r, a, n, s, i, c, l);
       if (u.invalidResponse) return u.invalidResponse;
@@ -15655,7 +15674,7 @@ function oh(o = {}, e = {}) {
         if (S) return S;
         const R = await e.maybeHandlePlaybackProgressRelay(u, h, _, h.retryTargetRecords);
         if (R) return R;
-        u.requestLifecycle = Cl(u.request?.signal);
+        u.requestLifecycle = wl(u.request?.signal);
         const b = await e.executeUpstreamFlow(u, h, _);
         return await e.buildSuccessResponse(u, _, b, h);
       } catch (y) {
@@ -15664,18 +15683,18 @@ function oh(o = {}, e = {}) {
     }
   };
 }
-function sh(o = {}, e = {}) {
+function ih(o = {}, e = {}) {
   return {
-    ...ah(o, e),
     ...nh(o, e),
-    ...oh(o, e)
+    ...oh(o, e),
+    ...sh(o, e)
   };
 }
-function ih(o = {}, e = {}) {
+function ch(o = {}, e = {}) {
   return {
     resolveEntryDirectTargetUrl(t, r) {
       if (t?.playbackRelayTargetUrl instanceof URL) return new URL(t.playbackRelayTargetUrl.toString());
-      const a = _r(r, t?.proxyPath || "/");
+      const a = Jt(r, t?.proxyPath || "/");
       return a.search = String(t?.requestUrl?.search || ""), a;
     },
     classifyProxyLogCategory(t) {
@@ -15786,7 +15805,7 @@ function ih(o = {}, e = {}) {
       const a = /* @__PURE__ */ new Set(), n = t?.requestUrl instanceof URL ? t.requestUrl : null;
       if (n) for (const c of n.searchParams.keys()) {
         const l = Pa(c);
-        if (Og.has(l) || Al.has(l)) {
+        if (vg.has(l) || Cl.has(l)) {
           a.add("query");
           break;
         }
@@ -15808,7 +15827,7 @@ function ih(o = {}, e = {}) {
     },
     resolveRoutingCapability(t = "proxy", r = [], a = "none") {
       const n = String(t || "").trim().toLowerCase() === "direct" ? "direct" : "proxy", s = e.pickPrimaryAuthCarrier(r), i = a === "same_origin" || a === "external" ? a : "none";
-      return Wg?.[n]?.[s]?.[i] || {
+      return Gg?.[n]?.[s]?.[i] || {
         deliveryMode: n,
         authCarrier: s,
         redirectScope: i,
@@ -15822,7 +15841,7 @@ function ih(o = {}, e = {}) {
       return String(r.abortReason || "").trim().toLowerCase() === "stream_idle_timeout" || a === "STREAM_IDLE_TIMEOUT" ? "idle_timeout" : a === "UPSTREAM_TIMEOUT" || n.includes("timed out") || n.includes("timeout") ? "connect_timeout" : n.includes("redirect loop") ? "redirect_loop" : n.includes("too many redirects") || n.includes("redirect limit") ? "redirect_limit_exceeded" : n.includes("tls") || n.includes("ssl") || n.includes("certificate") ? "tls_handshake_failed" : r.protocolFallbackRetry === !0 || n.includes("protocol_fallback") ? "http_version_fallback" : s === 416 || n.includes("range") && (n.includes("416") || n.includes("unsatisfied") || n.includes("satisfiable")) ? "range_unsatisfied" : s >= 400 && s < 500 ? "upstream_4xx" : s >= 500 ? "upstream_5xx" : "unknown_fetch_error";
     },
     buildStructuredLogDetail(t, r = {}, a = {}) {
-      const n = String(a.deliveryMode || (e.shouldLogDirectAccess(t, { directRedirectUrl: a.directRedirectUrl }) ? "direct" : "proxy")).trim().toLowerCase() === "direct" ? "direct" : "proxy", s = e.collectLogAuthKinds(t, a.transport), i = a.redirectScope || e.resolveRedirectScope(a.directRedirectUrl || a.redirectUrl || a.finalUrl, t?.requestUrl), c = e.resolveRoutingCapability(n, s, i), l = Number(a.upstreamStatus || r.statusCode || 0) || 0, d = pf(l), u = t?.routeContextDiagnostics && typeof t.routeContextDiagnostics == "object" ? t.routeContextDiagnostics : null, f = Array.isArray(a.authKindsForwarded) ? [...new Set(a.authKindsForwarded.map((p) => String(p || "").trim().toLowerCase()).filter(Boolean))] : n === "direct" ? s.filter((p) => p === "query") : s, m = e.ensureFailoverTelemetry(t);
+      const n = String(a.deliveryMode || (e.shouldLogDirectAccess(t, { directRedirectUrl: a.directRedirectUrl }) ? "direct" : "proxy")).trim().toLowerCase() === "direct" ? "direct" : "proxy", s = e.collectLogAuthKinds(t, a.transport), i = a.redirectScope || e.resolveRedirectScope(a.directRedirectUrl || a.redirectUrl || a.finalUrl, t?.requestUrl), c = e.resolveRoutingCapability(n, s, i), l = Number(a.upstreamStatus || r.statusCode || 0) || 0, d = gf(l), u = t?.routeContextDiagnostics && typeof t.routeContextDiagnostics == "object" ? t.routeContextDiagnostics : null, f = Array.isArray(a.authKindsForwarded) ? [...new Set(a.authKindsForwarded.map((p) => String(p || "").trim().toLowerCase()).filter(Boolean))] : n === "direct" ? s.filter((p) => p === "query") : s, m = e.ensureFailoverTelemetry(t);
       return {
         routingMode: vr(t?.routingDecisionMode),
         entryDecision: t?.entryRoutingDecision ? {
@@ -15922,13 +15941,13 @@ function ih(o = {}, e = {}) {
     }
   };
 }
-function ch(o = {}, e = {}) {
+function lh(o = {}, e = {}) {
   return {
-    buildProxyErrorState: $n,
+    buildProxyErrorState: Bn,
     async guardApiResponseMime(t, r) {
-      return $l(t, r, {
+      return Kl(t, r, {
         sanitizePath: re,
-        buildErrorState: $n
+        buildErrorState: Bn
       });
     },
     buildMetadataCacheStorageResponse(t, r, a = {}) {
@@ -15947,7 +15966,7 @@ function ch(o = {}, e = {}) {
         } catch {
         }
         return !1;
-      }, i = mr();
+      }, i = pr();
       if (!i || !t || !r || r.status !== 200 || n.proxiedExternalRedirect === !0 || a.isManifest && !fo(n.sourceUrl)) return s();
       const c = String(r.headers.get("Content-Encoding") || "").trim().toLowerCase();
       if (c && c !== "identity") return s();
@@ -15965,16 +15984,16 @@ function ch(o = {}, e = {}) {
         if (/^https?:\/\//i.test(s)) i = new URL(s);
         else {
           const d = new URL(s, "https://metadata-prewarm.invalid");
-          i = _r(r, d.pathname || "/"), i.search = d.search || "", i.hash = d.hash || "";
+          i = Jt(r, d.pathname || "/"), i.search = d.search || "", i.hash = d.hash || "";
         }
       } catch {
         return null;
       }
-      if (Ag(i.pathname)) return null;
+      if (Cg(i.pathname)) return null;
       const { proxyPath: c } = Ma(i, r);
       if (!c) return null;
       const l = c || "/";
-      return qr.test(l) || jr.test(l) || bt.test(l) || yr.test(l) ? {
+      return qr.test(l) || jr.test(l) || Et.test(l) || Sr.test(l) ? {
         upstreamUrl: i,
         proxyPath: l,
         proxySearch: i.search || ""
@@ -16065,7 +16084,7 @@ function ch(o = {}, e = {}) {
         joined: !0,
         result: await s
       };
-      if (a.size >= ld) return {
+      if (a.size >= ud) return {
         skipped: !0,
         result: null
       };
@@ -16096,18 +16115,18 @@ function ch(o = {}, e = {}) {
         }
         const h = e.buildMetadataPrewarmTargets(u.proxyPath, g, n, i, c, a.prewarmDepth);
         if (!h.length) return;
-        const y = mr();
+        const y = pr();
         if (!y) return;
         let _ = me(a.prewarmPrefetchBytes, H.Defaults.PrewarmPrefetchBytes, 0, xo);
         for (const S of h) {
           if (_ <= 0) break;
           if (!fo(S.upstreamUrl)) continue;
-          const R = await yg(t, S.upstreamUrl), b = Tl(l, i, c, S.proxyPath, {
+          const R = await Sg(t, S.upstreamUrl), b = Al(l, i, c, S.proxyPath, {
             search: S.proxySearch,
             nodeCacheRevision: u.nodeCacheRevision,
             entryMode: u.entryMode,
             identityPartition: R,
-            cachePolicyRevision: _l(S.proxyPath, u)
+            cachePolicyRevision: bl(S.proxyPath, u)
           });
           if (b) {
             if (y && b) try {
@@ -16122,7 +16141,7 @@ function ch(o = {}, e = {}) {
                 D.delete("Range"), D.delete("If-Modified-Since"), D.delete("If-None-Match"), D.set("X-Metadata-Prewarm", "1"), C.headers = D;
                 const P = new AbortController();
                 C.signal = P.signal;
-                const E = me(u.prewarmTimeoutMs, Zu, 250, 1e4), L = setTimeout(() => P.abort(), E);
+                const E = me(u.prewarmTimeoutMs, ed, 250, 1e4), L = setTimeout(() => P.abort(), E);
                 try {
                   const A = await Ge(S.upstreamUrl.toString(), C);
                   if (A.status !== 200) {
@@ -16142,8 +16161,8 @@ function ch(o = {}, e = {}) {
                   };
                   const v = {
                     isImage: qr.test(S.proxyPath) || jr.test(S.proxyPath),
-                    isSubtitle: yr.test(S.proxyPath),
-                    isManifest: bt.test(S.proxyPath)
+                    isSubtitle: Sr.test(S.proxyPath),
+                    isManifest: Et.test(S.proxyPath)
                   };
                   return {
                     cached: await e.storeMetadataCache(b, N.response, v, {
@@ -16285,7 +16304,7 @@ function ch(o = {}, e = {}) {
         g = !0;
         const b = {
           ...d,
-          ...$(R) ? R : {}
+          ...B(R) ? R : {}
         };
         b.errorDetail = e.appendLogDiagnosticDetail(R.errorDetail, d.errorDetail), b.detailJson = {
           ...d.detailJson,
@@ -16336,7 +16355,7 @@ function ch(o = {}, e = {}) {
                 statusCode: 502,
                 category: "error",
                 errorDetail: String(b)
-              }), R.error(fr(b, b === "stream_idle_timeout" ? `${l}ms` : ""));
+              }), R.error(mr(b, b === "stream_idle_timeout" ? `${l}ms` : ""));
               try {
                 Promise.resolve(c.cancel(b)).catch(() => {
                 });
@@ -16359,7 +16378,7 @@ function ch(o = {}, e = {}) {
                 R.enqueue(T);
               } catch (b) {
                 y();
-                const T = s.getAbortReason(), C = T === "stream_idle_timeout" ? fr(T, `${l}ms`) : T ? fr(T) : b;
+                const T = s.getAbortReason(), C = T === "stream_idle_timeout" ? mr(T, `${l}ms`) : T ? mr(T) : b;
                 if (_(), T === "client_aborted" || T === "downstream_cancelled") {
                   h({
                     statusCode: 499,
@@ -16397,7 +16416,7 @@ function ch(o = {}, e = {}) {
     }
   };
 }
-function lh(o = {}, e = {}) {
+function uh(o = {}, e = {}) {
   return {
     async performFetchWithTimeout(t, r, a = {}) {
       const n = await r(t, a), s = Math.max(0, Number(a.timeoutMs) || 0), i = a.requestLifecycle || null;
@@ -16419,7 +16438,7 @@ function lh(o = {}, e = {}) {
         }
         if (i && Wt(f)) {
           const m = i.getAbortReason();
-          if (m) throw fr(m);
+          if (m) throw mr(m);
         }
         throw f;
       } finally {
@@ -16427,7 +16446,7 @@ function lh(o = {}, e = {}) {
       }
     },
     async performUpstreamFetch(t, r, a, n, s = {}) {
-      const i = s.useFastSegmentBuilder === !0, c = i ? new URL(Wp(t, r, a?.search || "")) : _r(t, r);
+      const i = s.useFastSegmentBuilder === !0, c = i ? new URL(Gp(t, r, a?.search || "")) : Jt(t, r);
       return i || (c.search = a.search), {
         ...await e.performFetchWithTimeout(c, n, s),
         targetRecord: t
@@ -16484,7 +16503,7 @@ function lh(o = {}, e = {}) {
     async fetchUpstreamWithRetryLoop(t) {
       let r = null, a = Array.isArray(t.retryTargetRecords) ? t.retryTargetRecords.slice() : [];
       const n = ze(a[0]);
-      let s = a[0], i = _r(s, t.proxyPath);
+      let s = a[0], i = Jt(s, t.proxyPath);
       i.search = t.requestUrl.search;
       const c = Math.max(1, me(t.maxExtraAttempts, Gn, 0, 3) + 1);
       for (let l = 0; l < c; l++) for (let d = 0; d < a.length; d++) {
@@ -16589,12 +16608,12 @@ function lh(o = {}, e = {}) {
     }
   };
 }
-function uh(o = {}, e = {}) {
+function dh(o = {}, e = {}) {
   const { Logger: t } = o;
   return {
     shouldRecordAccessLog(r = {}, a = {}, n = {}) {
-      const s = $(r.currentConfig) ? r.currentConfig : Yn(r.env);
-      return $(s) ? uc(s, {
+      const s = B(r.currentConfig) ? r.currentConfig : Yn(r.env);
+      return B(s) ? uc(s, {
         requestMethod: r.requestMethod,
         requestPath: r.proxyPath,
         statusCode: a.statusCode,
@@ -16619,35 +16638,35 @@ function uh(o = {}, e = {}) {
     },
     buildOptionsResponse(r) {
       const a = new Headers(r.dynamicCors);
-      return Me(a), r.finalOrigin !== "*" && Br(a, "Origin"), new Response(null, { headers: a });
+      return Me(a), r.finalOrigin !== "*" && $r(a, "Origin"), new Response(null, { headers: a });
     }
   };
 }
-function dh(o = {}, e = {}) {
+function fh(o = {}, e = {}) {
   return {
-    ...ih(o, e),
     ...ch(o, e),
     ...lh(o, e),
-    ...uh(o, e)
+    ...uh(o, e),
+    ...dh(o, e)
   };
 }
-var fh = 4096, mh = 864e5, ph = 6e4, gh = /^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$/, ui = 262144;
-function wl(o) {
+var mh = 4096, ph = 864e5, gh = 6e4, hh = /^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$/, ui = 262144;
+function Ll(o) {
   const e = String(o || "").trim();
-  return gh.test(e) ? e : "zh-CN";
+  return hh.test(e) ? e : "zh-CN";
 }
-function hh(o, e, t) {
+function yh(o, e, t) {
   const r = new URL(o.toString());
   return r.searchParams.delete("AnyProviderIdEquals"), r.searchParams.set("SearchTerm", e), /^\d{4}$/.test(t) ? r.searchParams.set("Years", t) : r.searchParams.delete("Years"), r;
 }
-function yh(o, e) {
+function Sh(o, e) {
   const t = te.TmdbLookupCache.get(o);
   return t ? Number(t.expiresAt) > e ? t : (te.TmdbLookupCache.delete(o), null) : null;
 }
 function di(o, e) {
-  Pe(te.TmdbLookupCache, o, e, fh);
+  Pe(te.TmdbLookupCache, o, e, mh);
 }
-async function Sh(o, e = {}, t = {}) {
+async function _h(o, e = {}, t = {}) {
   const r = o?.searchParams?.get?.("AnyProviderIdEquals")?.match(/tmdb\.(\d+)/i);
   if (!r) return null;
   const a = String(t?.tmdbApiReadToken || "").trim(), n = String(t?.tmdbApiV3Key || "").trim(), s = String(e?.TMDB_API_READ_TOKEN || "").trim(), i = String(e?.TMDB_API_KEY || "").trim(), c = !!(a || n), l = c ? a : s, d = c ? n : i;
@@ -16662,19 +16681,19 @@ async function Sh(o, e = {}, t = {}) {
   if (u.includes("episode") || u.includes("season")) return null;
   const f = u.includes("movie");
   if (f === u.includes("series")) return null;
-  const m = f, p = m ? "movie" : "tv", g = wl(t?.tmdbLanguage || e?.TMDB_LANGUAGE || "zh-CN"), h = `${g}:${p}:${r[1]}`, y = (b, T) => ({
-    url: hh(o, b.title, b.year),
+  const m = f, p = m ? "movie" : "tv", g = Ll(t?.tmdbLanguage || e?.TMDB_LANGUAGE || "zh-CN"), h = `${g}:${p}:${r[1]}`, y = (b, T) => ({
+    url: yh(o, b.title, b.year),
     meta: {
       mediaType: p,
       cache: T,
       fallbackTitle: String(b.fallbackTitle || "").trim()
     }
-  }), _ = yh(h, B());
+  }), _ = Sh(h, $());
   if (_)
     return _.failed === !0 ? null : y(_, "hit");
   const S = () => di(h, {
     failed: !0,
-    expiresAt: B() + ph
+    expiresAt: $() + gh
   }), R = await Mt(tt(["tmdb", h]), async () => {
     const b = new URL(`https://api.themoviedb.org/3/${p}/${r[1]}`);
     b.searchParams.set("language", g), d && !l && b.searchParams.set("api_key", d);
@@ -16695,7 +16714,7 @@ async function Sh(o, e = {}, t = {}) {
         title: L,
         year: N,
         fallbackTitle: A && A !== L ? A : "",
-        expiresAt: B() + mh
+        expiresAt: $() + ph
       };
       return di(h, v), v;
     } catch (P) {
@@ -16706,13 +16725,13 @@ async function Sh(o, e = {}, t = {}) {
   });
   return R ? y(R, "miss") : null;
 }
-function _h(o = {}, e = {}) {
-  const { CacheManager: t } = o, r = new ql({
+function bh(o = {}, e = {}) {
+  const { CacheManager: t } = o, r = new Xl({
     entries: te.PlaybackInfoResponseCache,
-    now: B,
+    now: $,
     maxEntries: H.Defaults.PlaybackInfoCacheMax,
     maxEntryBytes: Po,
-    maxTotalBytes: rd
+    maxTotalBytes: ad
   });
   return {
     async prepareExecutionContext(a, n, s, i, c, l, d, u = {}) {
@@ -16721,13 +16740,13 @@ function _h(o = {}, e = {}) {
         status: 502,
         headers: Me(new Headers())
       }) };
-      const p = $(u.runtimeConfig) ? u.runtimeConfig : await Le(l), g = u.requestUrl || new URL(a.url), h = u.runtimeRouteContext && typeof u.runtimeRouteContext == "object" ? u.runtimeRouteContext : null, y = typeof h?.requestHost == "string" ? h.requestHost : oe(g.hostname), _ = typeof h?.configuredHost == "string" ? h.configuredHost : je(l), S = typeof h?.configuredLegacyHost == "string" ? h.configuredLegacyHost : Gr(l), R = sr(u.entryMode || n?.entryMode), b = String(u.routeKindOverride || "").trim(), T = !!(S && S !== _ && y && y === S), C = {
+      const p = B(u.runtimeConfig) ? u.runtimeConfig : await Le(l), g = u.requestUrl || new URL(a.url), h = u.runtimeRouteContext && typeof u.runtimeRouteContext == "object" ? u.runtimeRouteContext : null, y = typeof h?.requestHost == "string" ? h.requestHost : oe(g.hostname), _ = typeof h?.configuredHost == "string" ? h.configuredHost : je(l), S = typeof h?.configuredLegacyHost == "string" ? h.configuredLegacyHost : Gr(l), R = ir(u.entryMode || n?.entryMode), b = String(u.routeKindOverride || "").trim(), T = !!(S && S !== _ && y && y === S), C = {
         requestHost: y,
         configuredHost: _,
         configuredLegacyHost: S,
         isLegacyHostRequest: T,
         routeKind: b || (T ? "legacy_host_kv_route" : R === "host_prefix" ? "host_prefix" : "kv_route")
-      }, D = re(s), P = String(u?.pathNormalizationState?.kind || "").trim(), E = a.headers.get("cf-connecting-ip") || "unknown", L = ia(a), A = E, N = a.cf?.country || "UNKNOWN", v = e.resolveCorsOrigin(p, a), w = Zr(l, a, v), x = ic(u.linkVariant), I = ag(D, g);
+      }, D = re(s), P = String(u?.pathNormalizationState?.kind || "").trim(), E = a.headers.get("cf-connecting-ip") || "unknown", L = ia(a), A = E, N = a.cf?.country || "UNKNOWN", v = e.resolveCorsOrigin(p, a), w = Zr(l, a, v), x = ic(u.linkVariant), I = ng(D, g);
       if (I?.error) return { invalidResponse: new Response("Invalid Playback Relay", {
         status: 400,
         headers: Me(new Headers(w))
@@ -16738,7 +16757,7 @@ function _h(o = {}, e = {}) {
       if (ya(X) || U && ya(U)) return { invalidResponse: bn(m, w) };
       if ((I || O) && (W = new URL(g)), I) {
         W.searchParams.delete(sc);
-        const ve = il(g, i, c, X, {
+        const ve = cl(g, i, c, X, {
           linkVariant: x,
           entryMode: u.entryMode
         });
@@ -16747,14 +16766,14 @@ function _h(o = {}, e = {}) {
       O && W.searchParams.delete(Qn);
       let F = null;
       if (n.tmdbAggregationEnabled === !0 && (m === "GET" || m === "HEAD")) {
-        const ve = await Sh(W, l, p);
+        const ve = await _h(W, l, p);
         ve && (W = ve.url, F = ve.meta);
       }
-      const M = Im(n, p, i), k = e.classifyRequest(a, X, W, p, {
+      const M = Mm(n, p, i), k = e.classifyRequest(a, X, W, p, {
         nodeDirectSource: M,
         directStaticAssets: p.directStaticAssets === !0,
         directHlsDash: p.directHlsDash === !0
-      }), j = Zd(n, p), q = Jp(j), Y = j === "rewrite" && I?.targetUrl instanceof URL ? "proxy" : "", Q = x !== "main" ? "link_variant_force_proxy" : Y ? "rewrite_playback_entry_proxy" : "", ue = !!Q, de = ue ? {
+      }), j = ef(n, p), q = Qp(j), Y = j === "rewrite" && I?.targetUrl instanceof URL ? "proxy" : "", Q = x !== "main" ? "link_variant_force_proxy" : Y ? "rewrite_playback_entry_proxy" : "", ue = !!Q, de = ue ? {
         ...k,
         nodeDirectMedia: !1,
         directStaticAssets: !1,
@@ -16763,16 +16782,16 @@ function _h(o = {}, e = {}) {
         legacyEntryOffloadReason: "",
         enablePrewarm: p.enablePrewarm !== !1,
         isMetadataCacheable: m === "GET" && k.isWsUpgrade !== !0 && (k.isImage === !0 || k.isSubtitle === !0 || k.isManifest === !0)
-      } : k, he = Om(p), ye = p.protocolFallback !== !1, Ae = me(p.upstreamTimeoutMs, qu, 0, 18e4), He = me(p.upstreamRetryAttempts, Gn, 0, 3), Ot = p.hedgeFailoverEnabled === !0, Oe = p.hedgeProbePreferGet !== !1, ea = tf(n, p), at = me(p.hedgeProbeTimeoutMs, Mo, 250, 1e4), nt = me(p.hedgeProbeParallelism, Ui, 1, 2), br = me(p.hedgeWaitTimeoutMs, ki, 250, 1e4), ta = me(p.hedgeLockTtlMs, Hi, 1e3, 1e4), $e = me(p.hedgePreferredTtlSec, sa, 30, 3600), Qt = me(p.hedgeFailureCooldownSec, Bi, 1, 300), At = me(p.hedgeWakeJitterMs, $i, 0, 1e3), ot = me(p.cacheTtlImages, Wi, 0, 365) * 86400, vt = he.enableH3 === !0, Ft = he.forceH1 === !0, Ut = p.playbackInfoCacheEnabled !== !1, kt = me(p.playbackInfoCacheTtlSec, td, 0, 60), Ct = p.videoProgressForwardEnabled !== !1, Er = me(p.videoProgressForwardIntervalSec, zi, 0, 60), Ht = ef(n, p), Zt = Qd(n, p), z = String(u.nodeCacheRevision || "").trim() || uo(i, n), V = de.isMetadataCacheable ? await Sl(a) : "", J = de.isMetadataCacheable ? _l(X, {
+      } : k, he = vm(p), ye = p.protocolFallback !== !1, Ae = me(p.upstreamTimeoutMs, Xu, 0, 18e4), He = me(p.upstreamRetryAttempts, Gn, 0, 3), Ot = p.hedgeFailoverEnabled === !0, Oe = p.hedgeProbePreferGet !== !1, ea = rf(n, p), at = me(p.hedgeProbeTimeoutMs, Mo, 250, 1e4), nt = me(p.hedgeProbeParallelism, Ui, 1, 2), br = me(p.hedgeWaitTimeoutMs, ki, 250, 1e4), ta = me(p.hedgeLockTtlMs, Hi, 1e3, 1e4), Be = me(p.hedgePreferredTtlSec, sa, 30, 3600), Zt = me(p.hedgeFailureCooldownSec, $i, 1, 300), At = me(p.hedgeWakeJitterMs, Bi, 0, 1e3), ot = me(p.cacheTtlImages, Wi, 0, 365) * 86400, vt = he.enableH3 === !0, Ft = he.forceH1 === !0, Ut = p.playbackInfoCacheEnabled !== !1, kt = me(p.playbackInfoCacheTtlSec, rd, 0, 60), Ct = p.videoProgressForwardEnabled !== !1, Er = me(p.videoProgressForwardIntervalSec, zi, 0, 60), Ht = tf(n, p), er = Zd(n, p), z = String(u.nodeCacheRevision || "").trim() || uo(i, n), V = de.isMetadataCacheable ? await _l(a) : "", J = de.isMetadataCacheable ? bl(X, {
         imageCacheMaxAge: ot,
         prewarmCacheTtl: de.prewarmCacheTtl
-      }) : "", G = de.isMetadataCacheable && fo(W) ? Tl(W, i, c, X, {
+      }) : "", G = de.isMetadataCacheable && fo(W) ? Al(W, i, c, X, {
         search: W.search,
         nodeCacheRevision: z,
         entryMode: u.entryMode,
         identityPartition: V,
         cachePolicyRevision: J
-      }) : null, ne = G ? mr() : null, ce = kd(n, p), _e = e.getRoutingDecision({
+      }) : null, ne = G ? pr() : null, ce = Hd(n, p), _e = e.getRoutingDecision({
         phase: "entry",
         request: a,
         requestUrl: W,
@@ -16829,8 +16848,8 @@ function _h(o = {}, e = {}) {
         hedgeProbeParallelism: nt,
         hedgeWaitTimeoutMs: br,
         hedgeLockTtlMs: ta,
-        hedgePreferredTtlSec: $e,
-        hedgeFailureCooldownSec: Qt,
+        hedgePreferredTtlSec: Be,
+        hedgeFailureCooldownSec: Zt,
         hedgeWakeJitterMs: At,
         playbackInfoCacheEnabled: Ut,
         playbackInfoCacheTtlSec: kt,
@@ -16840,7 +16859,7 @@ function _h(o = {}, e = {}) {
         playbackInfoCacheKey: "",
         playbackInfoRewrite: de.isPlaybackInfoRequest === !0 && j === "passthrough" ? "passthrough" : "",
         playbackAbsoluteFallbackEligible: O,
-        playbackAbsoluteFallbackLocation: O ? Qp(D, g) : "",
+        playbackAbsoluteFallbackLocation: O ? Zp(D, g) : "",
         playbackUrlMode: O ? "absolute" : de.isPlaybackInfoRequest === !0 && j === "rewrite" ? String(q || "relative") : "",
         playbackFallback: O ? "none" : "",
         playbackPathFix: P,
@@ -16852,7 +16871,7 @@ function _h(o = {}, e = {}) {
         videoProgressForwardEnabled: Ct,
         videoProgressForwardIntervalSec: Er,
         effectiveRealClientIpMode: Ht,
-        effectiveMediaAuthMode: Zt,
+        effectiveMediaAuthMode: er,
         nodeDerivedCacheRevision: z,
         failoverContext: null,
         failoverTelemetry: null,
@@ -16868,18 +16887,18 @@ function _h(o = {}, e = {}) {
         redirectTrace: null
       };
     },
-    cleanupPlaybackInfoResponseCache(a = B()) {
+    cleanupPlaybackInfoResponseCache(a = $()) {
       r.cleanup(a);
     },
     buildPlaybackInfoAuthSignature(a, n = null) {
-      const s = a?.requestUrl instanceof URL ? a.requestUrl : null, i = n?.newHeaders || a?.request?.headers || null, c = rs(i), l = es(Be(i, "Cookie"), ha);
+      const s = a?.requestUrl instanceof URL ? a.requestUrl : null, i = n?.newHeaders || a?.request?.headers || null, c = rs(i), l = es($e(i, "Cookie"), ha);
       return as([
         s ? ie(s.searchParams.get("api_key") || s.searchParams.get("ApiKey") || s.searchParams.get("X-Emby-Token") || s.searchParams.get("X-MediaBrowser-Token") || "") : "",
         c?.token ? ie(c.token) : "",
         c?.deviceId ? ie(c.deviceId) : "",
-        Be(i, "Authorization") ? ie(Be(i, "Authorization")) : "",
-        Be(i, "X-Emby-Authorization") ? ie(Be(i, "X-Emby-Authorization")) : "",
-        Be(i, "X-MediaBrowser-Authorization") ? ie(Be(i, "X-MediaBrowser-Authorization")) : "",
+        $e(i, "Authorization") ? ie($e(i, "Authorization")) : "",
+        $e(i, "X-Emby-Authorization") ? ie($e(i, "X-Emby-Authorization")) : "",
+        $e(i, "X-MediaBrowser-Authorization") ? ie($e(i, "X-MediaBrowser-Authorization")) : "",
         l ? ie(l) : ""
       ]);
     },
@@ -16906,7 +16925,7 @@ function _h(o = {}, e = {}) {
     async storePlaybackInfoResponseCache(a, n, s = null, i = null) {
       if (a?.requestTraits?.isPlaybackInfoRequest !== !0) return !1;
       const c = a.playbackInfoCacheKey || e.buildPlaybackInfoCacheKey(a, s);
-      return !c || !nr(i) || i.response !== n ? !1 : r.set(c, i, {
+      return !c || !or(i) || i.response !== n ? !1 : r.set(c, i, {
         nodeName: String(a?.nodeName || "").trim().toLowerCase(),
         nodeRevision: String(a?.nodeDerivedCacheRevision || "").trim(),
         playbackInfoRewrite: String(a?.playbackInfoRewrite || "").trim(),
@@ -16951,7 +16970,7 @@ function _h(o = {}, e = {}) {
     }
   };
 }
-function bh(o = {}, e = {}) {
+function Eh(o = {}, e = {}) {
   return {
     parsePlaybackSessionControlPayload(t, r = null) {
       if (t?.playbackSessionControlPayload) return t.playbackSessionControlPayload;
@@ -16978,7 +16997,7 @@ function bh(o = {}, e = {}) {
       try {
         if (l === "application/json" || l === "text/json" || l === "text/plain" || /^application\/[a-z0-9!#$&^_.+-]+\+json$/i.test(l)) {
           const d = JSON.parse(c);
-          if (!$(d)) throw new TypeError("playback_control_body_not_object");
+          if (!B(d)) throw new TypeError("playback_control_body_not_object");
           s.body = Qi(d), s.parseMode = l === "text/plain" ? "text_plain_json" : "json";
         } else if (l === "application/x-www-form-urlencoded") {
           const d = {};
@@ -17033,12 +17052,12 @@ function bh(o = {}, e = {}) {
     }
   };
 }
-function Eh(o = {}, e = {}) {
+function Rh(o = {}, e = {}) {
   return {
     buildPlaybackProgressRelayEntry(t = 0, r = null) {
       return {
         lastForwardAt: 0,
-        lastTouchedAt: B(),
+        lastTouchedAt: $(),
         intervalMs: Math.max(0, Number(t) || 0),
         waitUntilCtx: r || null,
         nodeName: "",
@@ -17056,13 +17075,13 @@ function Eh(o = {}, e = {}) {
     getPlaybackProgressRelayTerminalTtlMs(t = 0) {
       return Math.max(6e5, Math.max(1, Number(t) || 0) * 20);
     },
-    isPlaybackProgressRelayTerminal(t, r = B()) {
+    isPlaybackProgressRelayTerminal(t, r = $()) {
       return !t || String(t.terminalState || "").trim().toLowerCase() !== "stopped" ? !1 : Number(t.terminalTombstoneUntil || 0) > r;
     },
     markPlaybackProgressRelayStopped(t, r) {
       const a = te.PlaybackProgressRelay;
       if (!(a instanceof Map) || !t) return null;
-      const n = Math.max(0, Number(r?.videoProgressForwardIntervalSec) || 0) * 1e3, s = a.get(t) || e.buildPlaybackProgressRelayEntry(n, r?.ctx || null), i = B();
+      const n = Math.max(0, Number(r?.videoProgressForwardIntervalSec) || 0) * 1e3, s = a.get(t) || e.buildPlaybackProgressRelayEntry(n, r?.ctx || null), i = $();
       s.intervalMs = n > 0 ? n : Math.max(0, Number(s.intervalMs) || 0), s.waitUntilCtx = r?.ctx || s.waitUntilCtx || null, s.nodeName = String(r?.nodeName || s.nodeName || "").trim().toLowerCase(), s.nodeRevision = String(r?.nodeDerivedCacheRevision || s.nodeRevision || "").trim();
       try {
         s.cancelScheduledDelay?.();
@@ -17070,7 +17089,7 @@ function Eh(o = {}, e = {}) {
       }
       return s.cancelScheduledDelay = null, s.scheduledPromise = null, s.pendingSnapshot = null, s.scheduledFlushAt = 0, s.terminalState = "stopped", s.terminalAt = i, s.terminalTombstoneUntil = i + e.getPlaybackProgressRelayTerminalTtlMs(s.intervalMs), s.lastTouchedAt = i, Xs(t, s) ? s : (co(s), null);
     },
-    cleanupPlaybackProgressRelay(t = B()) {
+    cleanupPlaybackProgressRelay(t = $()) {
       const r = te.PlaybackProgressRelay;
       if (!(r instanceof Map) || r.size <= 0) return;
       const a = Math.max(3e4, Math.max(1, Number(zi) || 1) * 2e4);
@@ -17094,7 +17113,7 @@ function Eh(o = {}, e = {}) {
       }
     },
     buildPlaybackProgressSnapshot(t, r, a, n) {
-      if (!t || !r || typeof a != "function" || !rt(n) || (r.preparedBodyMode === "buffered" && Number(r.preparedBody?.byteLength) || 0) > ad) return null;
+      if (!t || !r || typeof a != "function" || !rt(n) || (r.preparedBodyMode === "buffered" && Number(r.preparedBody?.byteLength) || 0) > nd) return null;
       const s = r.preparedBodyMode === "buffered" && r.preparedBody ? r.preparedBody.slice(0) : r.preparedBody;
       return {
         ctx: t.ctx,
@@ -17114,9 +17133,9 @@ function Eh(o = {}, e = {}) {
       if (!r?.pendingSnapshot || r?.scheduledFlushAt > 0 || e.isPlaybackProgressRelayTerminal(r)) return;
       const a = Math.max(0, Number(r.intervalMs) || 0);
       if (a <= 0) return;
-      const n = Math.max(B(), Number(r.lastForwardAt) || 0) + a;
-      r.scheduledFlushAt = n, r.lastTouchedAt = B();
-      const s = tu(Math.max(0, n - B())), i = (async () => {
+      const n = Math.max($(), Number(r.lastForwardAt) || 0) + a;
+      r.scheduledFlushAt = n, r.lastTouchedAt = $();
+      const s = ru(Math.max(0, n - $())), i = (async () => {
         if (!await s.promise) return;
         const l = te.PlaybackProgressRelay.get(t);
         !l || l !== r || Number(l.scheduledFlushAt) !== n || (l.scheduledFlushAt = 0, await e.flushPlaybackProgressRelayEntry(t, {
@@ -17168,16 +17187,16 @@ function Eh(o = {}, e = {}) {
         n.cancelScheduledDelay?.();
       } catch {
       }
-      n.cancelScheduledDelay = null, n.scheduledPromise = null, n.scheduledFlushAt = 0, n.lastForwardAt = B(), n.lastTouchedAt = n.lastForwardAt;
+      n.cancelScheduledDelay = null, n.scheduledPromise = null, n.scheduledFlushAt = 0, n.lastForwardAt = $(), n.lastTouchedAt = n.lastForwardAt;
       const i = (async () => {
         try {
           return await e.forwardPlaybackProgressSnapshot(s), !0;
         } catch {
           const c = a.get(t);
-          return c && c === n && !c.pendingSnapshot && (c.pendingSnapshot = s, c.lastForwardAt = B(), c.lastTouchedAt = c.lastForwardAt), !1;
+          return c && c === n && !c.pendingSnapshot && (c.pendingSnapshot = s, c.lastForwardAt = $(), c.lastTouchedAt = c.lastForwardAt), !1;
         } finally {
           const c = a.get(t);
-          c && c === n && (c.activeFlushPromise = null, c.lastTouchedAt = B(), c.pendingSnapshot && e.schedulePlaybackProgressRelayFlush(t, c));
+          c && c === n && (c.activeFlushPromise = null, c.lastTouchedAt = $(), c.pendingSnapshot && e.schedulePlaybackProgressRelayFlush(t, c));
         }
       })();
       return n.activeFlushPromise = i, r.attachToCtx === !0 && n.waitUntilCtx?.waitUntil && n.waitUntilCtx.waitUntil(i), await i === !0;
@@ -17256,7 +17275,7 @@ function Eh(o = {}, e = {}) {
       const d = t.progressForwardSessionKey || `fallback:${t.clientIp}:${t.proxyPath}`;
       let u = l.get(d);
       u || (u = e.buildPlaybackProgressRelayEntry(s * 1e3, t.ctx)), u.intervalMs = s * 1e3, u.waitUntilCtx = t.ctx, u.nodeName = String(t.nodeName || "").trim().toLowerCase(), u.nodeRevision = String(t.nodeDerivedCacheRevision || "").trim();
-      const f = B();
+      const f = $();
       if (u.lastTouchedAt = f, e.isPlaybackProgressRelayTerminal(u, f))
         return t.progressForwardMode = "late_progress_dropped_after_stopped", e.buildPlaybackProgressThrottleResponse(t);
       if (u.terminalState = "", u.terminalAt = 0, u.terminalTombstoneUntil = 0, !Xs(d, u))
@@ -17268,14 +17287,14 @@ function Eh(o = {}, e = {}) {
     }
   };
 }
-function Rh(o = {}, e = {}) {
+function Th(o = {}, e = {}) {
   return {
-    ..._h(o, e),
     ...bh(o, e),
-    ...Eh(o, e)
+    ...Eh(o, e),
+    ...Rh(o, e)
   };
 }
-function Th(o = {}, e = {}) {
+function Ah(o = {}, e = {}) {
   const { nodeRepository: t } = o;
   return {
     resolveCorsOrigin(r, a) {
@@ -17291,12 +17310,12 @@ function Th(o = {}, e = {}) {
       return Me(n), n;
     },
     classifyRequest(r, a, n, s, i = {}) {
-      const c = r.method, l = r.headers.get("Range"), d = r.headers.get("If-Range"), u = qr.test(a) || jr.test(a), f = pd.test(a), m = yr.test(a), p = bt.test(a), g = ji.test(a), h = !(g && /\/(?:hls\d*|dash|stream(?:\.[^/]+)?|universal(?:\.[^/]+)?)\//i.test(a)) && (/\/videos\/[^/]+\/(?:stream|original|download|file)(?:\.[^/]+)?\/?$/i.test(a) || /\/audio\/[^/]+\/(?:stream|original|download|file|universal)(?:\.[^/]+)?\/?$/i.test(a) || /\/items\/[^/]+\/download(?:\/[^/]+)?\/?$/i.test(a) || n.searchParams.get("Static") === "true" || n.searchParams.get("Download") === "true"), y = g && !h, _ = Ko(a), S = r.headers.get("Upgrade")?.toLowerCase() === "websocket", R = wc(a), b = Lc(a), T = Nc(a), C = Hf(a), D = b || T || C, P = gd.test(a) || h, E = c === "GET" || c === "HEAD", L = P && !p && !y && !m && !u, A = R || _ || L || p || y, N = !u && !f && !m && !p && !y && !_ && !L && !S, v = i.nodeDirectSource === !0 && E && L, w = i.directStaticAssets === !0 && E && f, x = i.directHlsDash === !0 && E && (p || y), I = v ? "entry_direct_media" : w ? "entry_direct_static_asset" : x ? "entry_direct_hls_dash" : "", O = !!I;
+      const c = r.method, l = r.headers.get("Range"), d = r.headers.get("If-Range"), u = qr.test(a) || jr.test(a), f = gd.test(a), m = Sr.test(a), p = Et.test(a), g = ji.test(a), h = !(g && /\/(?:hls\d*|dash|stream(?:\.[^/]+)?|universal(?:\.[^/]+)?)\//i.test(a)) && (/\/videos\/[^/]+\/(?:stream|original|download|file)(?:\.[^/]+)?\/?$/i.test(a) || /\/audio\/[^/]+\/(?:stream|original|download|file|universal)(?:\.[^/]+)?\/?$/i.test(a) || /\/items\/[^/]+\/download(?:\/[^/]+)?\/?$/i.test(a) || /\/api\/stream\/[^/]+\/?$/i.test(a) || n.searchParams.get("Static") === "true" || n.searchParams.get("Download") === "true"), y = g && !h, _ = Ko(a), S = r.headers.get("Upgrade")?.toLowerCase() === "websocket", R = wc(a), b = Lc(a), T = Nc(a), C = $f(a), D = b || T || C, P = hd.test(a) || h, E = c === "GET" || c === "HEAD", L = P && !p && !y && !m && !u, A = R || _ || L || p || y, N = !u && !f && !m && !p && !y && !_ && !L && !S, v = i.nodeDirectSource === !0 && E && L, w = i.directStaticAssets === !0 && E && f, x = i.directHlsDash === !0 && E && (p || y), I = v ? "entry_direct_media" : w ? "entry_direct_static_asset" : x ? "entry_direct_hls_dash" : "", O = !!I;
       return {
         rangeHeader: l,
         ifRangeHeader: d,
         enablePrewarm: s.enablePrewarm !== !1 && !O,
-        prewarmCacheTtl: me(s.prewarmCacheTtl, ed, 0, 3600),
+        prewarmCacheTtl: me(s.prewarmCacheTtl, td, 0, 3600),
         prewarmDepth: dc(s.prewarmDepth),
         prewarmPrefetchBytes: s.disablePrewarmPrefetch === !0 ? 0 : me(s.prewarmPrefetchBytes, H.Defaults.PrewarmPrefetchBytes, 0, xo),
         isImage: u,
@@ -17410,7 +17429,7 @@ function Th(o = {}, e = {}) {
       return vr(r.routingDecisionMode) === "legacy" ? e.buildLegacyEntryRoutingDecision(r.requestTraits) : e.buildSimplifiedEntryRoutingDecision(r);
     },
     buildSimplifiedRedirectRoutingDecision(r, a, n, s, i = {}, c = {}) {
-      const l = r.origin === a.origin, d = i.forceVideoDirect === !0, u = i.forceVideoProxy === !0, f = xm(i.currentStatus, n);
+      const l = r.origin === a.origin, d = i.forceVideoDirect === !0, u = i.forceVideoProxy === !0, f = Om(i.currentStatus, n);
       let m = s;
       if ((f === "GET" || f === "HEAD") && (m = "none"), c.forceWorkerProxy === !0) {
         const p = String(c.forceWorkerProxyReason || "").trim() || "link_variant_force_proxy";
@@ -17514,12 +17533,12 @@ function Th(o = {}, e = {}) {
     }
   };
 }
-function Ah(o) {
+function Ch(o) {
   if (!o || !o.body) return !0;
   const e = nn(o?.headers?.get("Content-Length"));
   return Number.isFinite(e) && e >= 0 && e <= Ki;
 }
-function Ch(o = {}, e = {}) {
+function wh(o = {}, e = {}) {
   const { nodeRepository: t } = o;
   return {
     ensureFailoverTelemetry(r) {
@@ -17536,7 +17555,7 @@ function Ch(o = {}, e = {}) {
           eligible: !1,
           reason: "non_idempotent"
         };
-        if (!Ah(r.request)) return {
+        if (!Ch(r.request)) return {
           eligible: !1,
           reason: "non_replayable_body"
         };
@@ -17547,7 +17566,7 @@ function Ch(o = {}, e = {}) {
       } : r?.playbackRelayTargetUrl instanceof URL ? {
         eligible: !1,
         reason: "absolute_target"
-      } : Wd(a) < 2 ? {
+      } : Gd(a) < 2 ? {
         eligible: !1,
         reason: "single_target"
       } : {
@@ -17562,7 +17581,7 @@ function Ch(o = {}, e = {}) {
         String(n || "").trim()
       ].filter(Boolean).join(":");
     },
-    pruneFailoverStateEntry(r, a = sa * 1e3, n = B()) {
+    pruneFailoverStateEntry(r, a = sa * 1e3, n = $()) {
       if (!r || typeof r != "object") return null;
       r.failingTargets instanceof Map || (r.failingTargets = /* @__PURE__ */ new Map());
       for (const [u, f] of r.failingTargets) Number(f) <= n && r.failingTargets.delete(u);
@@ -17584,15 +17603,15 @@ function Ch(o = {}, e = {}) {
         inFlightProbe: null,
         lastProbeResult: null
       });
-      const c = e.pruneFailoverStateEntry(i, a, B()) || i;
-      return Pe(s, n, c, cr), c;
+      const c = e.pruneFailoverStateEntry(i, a, $()) || i;
+      return Pe(s, n, c, lr), c;
     },
     getFailoverStateSnapshot(r, a = sa * 1e3) {
       const n = String(r || "").trim();
       if (!n) return null;
       const s = te.ProxyFailoverStateCache, i = s.get(n);
       if (!i) return null;
-      const c = e.pruneFailoverStateEntry(i, a, B());
+      const c = e.pruneFailoverStateEntry(i, a, $());
       return c ? (tn(s, n), {
         preferredTargetKey: String(c.preferredTargetKey || "").trim(),
         failingTargetKeys: [...c.failingTargets.keys()].map((l) => String(l || "").trim()).filter(Boolean),
@@ -17649,7 +17668,7 @@ function Ch(o = {}, e = {}) {
       ];
     },
     prepareFailoverOverlay(r, a = []) {
-      const n = e.ensureFailoverTelemetry(r), s = zd(a), i = Math.max(1e3, (Number(r?.hedgePreferredTtlSec) || sa) * 1e3), c = e.isFailoverEligible(r, a), l = e.buildFailoverCacheKey(r?.nodeName, s, r?.nodeDerivedCacheRevision), d = c.eligible ? e.getFailoverStateSnapshot(l, i) : null, u = c.eligible ? e.reorderRetryTargetsForFailover(a, d) : Array.isArray(a) ? a.slice() : [];
+      const n = e.ensureFailoverTelemetry(r), s = Wd(a), i = Math.max(1e3, (Number(r?.hedgePreferredTtlSec) || sa) * 1e3), c = e.isFailoverEligible(r, a), l = e.buildFailoverCacheKey(r?.nodeName, s, r?.nodeDerivedCacheRevision), d = c.eligible ? e.getFailoverStateSnapshot(l, i) : null, u = c.eligible ? e.reorderRetryTargetsForFailover(a, d) : Array.isArray(a) ? a.slice() : [];
       let f = "disabled";
       return r?.hedgeFailoverEnabled === !0 && (c.eligible ? d?.preferredTargetKey ? f = "preferred_reordered" : d?.probeWinnerTargetKey ? f = "probe_hint_reordered" : Array.isArray(d?.failingTargetKeys) && d.failingTargetKeys.length > 0 ? f = "failure_demoted" : f = "ready" : f = c.reason || "ineligible"), n.overlay = f, n.preferredTarget = String(d?.preferredTargetKey || "").trim(), r.failoverContext = {
         enabled: r?.hedgeFailoverEnabled === !0,
@@ -17664,8 +17683,8 @@ function Ch(o = {}, e = {}) {
         probeParallelism: Math.max(1, Math.min(2, Number(r?.hedgeProbeParallelism) || Ui)),
         waitTimeoutMs: Math.max(250, Number(r?.hedgeWaitTimeoutMs) || ki),
         lockTtlMs: Math.max(1e3, Number(r?.hedgeLockTtlMs) || Hi),
-        failureCooldownMs: Math.max(1e3, (Number(r?.hedgeFailureCooldownSec) || Bi) * 1e3),
-        wakeJitterMs: Math.max(0, Number(r?.hedgeWakeJitterMs) || $i),
+        failureCooldownMs: Math.max(1e3, (Number(r?.hedgeFailureCooldownSec) || $i) * 1e3),
+        wakeJitterMs: Math.max(0, Number(r?.hedgeWakeJitterMs) || Bi),
         originalTargetRecords: Array.isArray(a) ? a.slice() : [],
         retryTargetRecords: u.slice(),
         snapshot: d
@@ -17682,7 +17701,7 @@ function Ch(o = {}, e = {}) {
       const c = ze(a);
       if (!c) return;
       const l = e.ensureFailoverTelemetry(r), d = e.getOrCreateFailoverStateEntry(i.cacheKey, i.preferredTtlMs);
-      d && (d.failingTargets.set(c, B() + i.failureCooldownMs), String(d.preferredTargetKey || "").trim() === c && (d.preferredTargetKey = "", d.preferredTargetExpiresAt = 0), Pe(te.ProxyFailoverStateCache, i.cacheKey, d, cr), l.overlay = String(s.overlay || "target_demoted").trim() || "target_demoted", l.demotedTarget = c, l.fastFailReason = String(n || s.fastFailReason || l.fastFailReason || "").trim(), e.maybeInvalidateHotSnapshotOnFailover(r, a));
+      d && (d.failingTargets.set(c, $() + i.failureCooldownMs), String(d.preferredTargetKey || "").trim() === c && (d.preferredTargetKey = "", d.preferredTargetExpiresAt = 0), Pe(te.ProxyFailoverStateCache, i.cacheKey, d, lr), l.overlay = String(s.overlay || "target_demoted").trim() || "target_demoted", l.demotedTarget = c, l.fastFailReason = String(n || s.fastFailReason || l.fastFailReason || "").trim(), e.maybeInvalidateHotSnapshotOnFailover(r, a));
     },
     markFailoverBusinessSuccess(r, a, n = {}) {
       const s = r?.failoverContext;
@@ -17692,7 +17711,7 @@ function Ch(o = {}, e = {}) {
       const c = ze(a);
       if (!c) return;
       const l = e.ensureFailoverTelemetry(r), d = e.getOrCreateFailoverStateEntry(s.cacheKey, s.preferredTtlMs);
-      d && (d.failingTargets.delete(c), d.preferredTargetKey = c, d.preferredTargetExpiresAt = B() + s.preferredTtlMs, Pe(te.ProxyFailoverStateCache, s.cacheKey, d, cr), l.overlay = String(n.overlay || "preferred_promoted").trim() || "preferred_promoted", l.preferredTarget = c);
+      d && (d.failingTargets.delete(c), d.preferredTargetKey = c, d.preferredTargetExpiresAt = $() + s.preferredTtlMs, Pe(te.ProxyFailoverStateCache, s.cacheKey, d, lr), l.overlay = String(n.overlay || "preferred_promoted").trim() || "preferred_promoted", l.preferredTarget = c);
     },
     getFailoverProbeCandidates(r, a = {}) {
       const n = r?.failoverContext;
@@ -17705,13 +17724,13 @@ function Ch(o = {}, e = {}) {
     }
   };
 }
-function wh(o = {}, e = {}) {
+function Lh(o = {}, e = {}) {
   return {
     buildFailoverProbeHeaders(t = "") {
       return new Headers(Io(t));
     },
     async performFailoverProbeRequest(t, r, a, n, s = null, i = null) {
-      const c = Qg([
+      const c = Zg([
         t?.request?.signal,
         t?.requestLifecycle?.signal,
         s
@@ -17731,7 +17750,7 @@ function wh(o = {}, e = {}) {
           const f = /* @__PURE__ */ new Error(`probe_timeout_${n}ms`);
           throw f.code = "UPSTREAM_TIMEOUT", f;
         }
-        throw t?.requestLifecycle?.getAbortReason?.() && Wt(u) ? fr(t.requestLifecycle.getAbortReason()) : u;
+        throw t?.requestLifecycle?.getAbortReason?.() && Wt(u) ? mr(t.requestLifecycle.getAbortReason()) : u;
       } finally {
         l !== null && clearTimeout(l), c.dispose();
       }
@@ -17746,7 +17765,7 @@ function wh(o = {}, e = {}) {
         reason: "invalid_probe_target",
         elapsedMs: 0
       };
-      const d = B(), u = n?.probePreferGet !== !1;
+      const d = $(), u = n?.probePreferGet !== !1;
       for (let f = 0; f < l.length; f += 1) {
         const m = l[f].probeUrl, p = f < l.length - 1;
         let g = null, h = u ? "GET" : "HEAD";
@@ -17760,7 +17779,7 @@ function wh(o = {}, e = {}) {
           }
           const y = String(t?.request?.headers?.get("User-Agent") || "").trim();
           if (g.status === 403 && y && y !== Vn) {
-            const R = Number(n?.waitTimeoutMs) || 0, b = R > 0 ? Math.min(i, R - (B() - d)) : i;
+            const R = Number(n?.waitTimeoutMs) || 0, b = R > 0 ? Math.min(i, R - ($() - d)) : i;
             if (b >= 250) {
               try {
                 g.body?.cancel?.();
@@ -17769,7 +17788,7 @@ function wh(o = {}, e = {}) {
               g = await e.performFailoverProbeRequest(t, m, h, b, a.parentSignal || null, Vn);
             }
           }
-          const _ = Math.max(0, B() - d), S = Number(g.status) || 0;
+          const _ = Math.max(0, $() - d), S = Number(g.status) || 0;
           if (S >= 200 && S < 400 || S === 403) {
             const R = g.status;
             try {
@@ -17799,7 +17818,7 @@ function wh(o = {}, e = {}) {
             elapsedMs: _
           };
         } catch (y) {
-          const _ = Math.max(0, B() - d), S = String(y?.code || "").trim().toUpperCase(), R = String(t?.requestLifecycle?.getAbortReason?.() || "").trim();
+          const _ = Math.max(0, $() - d), S = String(y?.code || "").trim().toUpperCase(), R = String(t?.requestLifecycle?.getAbortReason?.() || "").trim();
           return R ? {
             ok: !1,
             targetRecord: r,
@@ -17846,7 +17865,7 @@ function wh(o = {}, e = {}) {
       };
       const i = new AbortController(), c = [];
       let l = null;
-      const d = B();
+      const d = $();
       await Promise.all(s.map(async (_) => {
         const S = await e.runFailoverProbeCandidate(t, _, { parentSignal: i.signal });
         if (c.push(S), !l && S?.ok === !0) {
@@ -17857,14 +17876,14 @@ function wh(o = {}, e = {}) {
           }
         }
       }));
-      const u = Math.max(0, B() - d), f = e.getOrCreateFailoverStateEntry(n.cacheKey, n.preferredTtlMs), m = l ? "ok" : "miss", p = l ? String(a.reason || "probe_ok").trim() || "probe_ok" : String(c.find((_) => _?.aborted !== !0 && _?.reason)?.reason || "probe_no_winner").trim() || "probe_no_winner", g = l && typeof l == "object" ? l : null, h = String(g ? g.targetKey : "").trim(), y = g ? g.targetRecord : null;
+      const u = Math.max(0, $() - d), f = e.getOrCreateFailoverStateEntry(n.cacheKey, n.preferredTtlMs), m = l ? "ok" : "miss", p = l ? String(a.reason || "probe_ok").trim() || "probe_ok" : String(c.find((_) => _?.aborted !== !0 && _?.reason)?.reason || "probe_no_winner").trim() || "probe_no_winner", g = l && typeof l == "object" ? l : null, h = String(g ? g.targetKey : "").trim(), y = g ? g.targetRecord : null;
       return f && (f.lastProbeResult = {
         status: m,
         reason: p,
         winnerTargetKey: h,
-        completedAt: B(),
+        completedAt: $(),
         elapsedMs: u
-      }, Pe(te.ProxyFailoverStateCache, n.cacheKey, f, cr)), {
+      }, Pe(te.ProxyFailoverStateCache, n.cacheKey, f, lr)), {
         status: m,
         reason: p,
         winnerTargetRecord: y,
@@ -17876,7 +17895,7 @@ function wh(o = {}, e = {}) {
     startOrJoinFailoverProbe(t, r = {}) {
       const a = t?.failoverContext, n = e.ensureFailoverTelemetry(t);
       if (!a?.eligible) return null;
-      const s = e.getOrCreateFailoverStateEntry(a.cacheKey, a.preferredTtlMs), i = B();
+      const s = e.getOrCreateFailoverStateEntry(a.cacheKey, a.preferredTtlMs), i = $();
       if (s?.inFlightProbe && Number(s.inFlightProbe.expiresAt) > i && s.inFlightProbe.promise)
         return n.overlay = (r.background === !0 ? "background_probe_joined" : "probe_joined").trim(), {
           joined: !0,
@@ -17899,7 +17918,7 @@ function wh(o = {}, e = {}) {
         };
       const l = `${i}-${Math.random().toString(36).slice(2, 10)}`, d = e.runFailoverProbeTask(t, c, r).finally(() => {
         const u = e.getOrCreateFailoverStateEntry(a.cacheKey, a.preferredTtlMs);
-        !u?.inFlightProbe || String(u.inFlightProbe.token || "").trim() !== l || (u.inFlightProbe = null, Pe(te.ProxyFailoverStateCache, a.cacheKey, u, cr));
+        !u?.inFlightProbe || String(u.inFlightProbe.token || "").trim() !== l || (u.inFlightProbe = null, Pe(te.ProxyFailoverStateCache, a.cacheKey, u, lr));
       });
       return s && (s.inFlightProbe = {
         token: l,
@@ -17907,7 +17926,7 @@ function wh(o = {}, e = {}) {
         expiresAt: i + a.lockTtlMs,
         reason: String(r.reason || "").trim(),
         promise: d
-      }, Pe(te.ProxyFailoverStateCache, a.cacheKey, s, cr)), n.overlay = (r.background === !0 ? "background_probe_started" : "probe_started").trim(), {
+      }, Pe(te.ProxyFailoverStateCache, a.cacheKey, s, lr)), n.overlay = (r.background === !0 ? "background_probe_started" : "probe_started").trim(), {
         joined: !1,
         startedAt: i,
         promise: d
@@ -17924,8 +17943,8 @@ function wh(o = {}, e = {}) {
         failedTargetRecord: i
       });
       if (!d?.promise) return null;
-      const u = await Zg(d.promise, n.waitTimeoutMs, a?.requestLifecycle);
-      if (s.waitJoinMs = u.timedOut === !0 ? n.waitTimeoutMs : Math.max(0, B() - Number(d.startedAt || B())), u.timedOut === !0)
+      const u = await eh(d.promise, n.waitTimeoutMs, a?.requestLifecycle);
+      if (s.waitJoinMs = u.timedOut === !0 ? n.waitTimeoutMs : Math.max(0, $() - Number(d.startedAt || $())), u.timedOut === !0)
         return s.overlay = "probe_wait_timeout", s.fastFailReason = "probe_wait_timeout", null;
       const f = u.value && typeof u.value == "object" ? u.value : null;
       if (s.probeReason = d.joined === !0 ? "join_existing_probe" : l, s.probeElapsedMs = Math.max(0, Number(f?.elapsedMs) || 0), s.probeWinner = String(f?.winnerTargetKey || "").trim(), !f || f.status !== "ok" || !rt(f.winnerTargetRecord))
@@ -17933,7 +17952,7 @@ function wh(o = {}, e = {}) {
       const m = ze(i), p = ze(f.winnerTargetRecord);
       if (!p || p === m)
         return s.overlay = "probe_miss", s.fastFailReason = "probe_reused_failed_target", null;
-      n.wakeJitterMs > 0 && await eh(Math.floor(Math.random() * (n.wakeJitterMs + 1)), a?.requestLifecycle);
+      n.wakeJitterMs > 0 && await th(Math.floor(Math.random() * (n.wakeJitterMs + 1)), a?.requestLifecycle);
       try {
         const g = await e.performUpstreamFetch(f.winnerTargetRecord, t.proxyPath, t.requestUrl, t.buildFetchOptions, {
           isRetry: !0,
@@ -17962,7 +17981,7 @@ function wh(o = {}, e = {}) {
           "DOWNSTREAM_CANCELLED",
           "REQUEST_ABORTED"
         ].includes(h) || (e.markFailoverTargetFailure(a, f.winnerTargetRecord, h || "wake_retry_error", { overlay: "wake_retry_failed" }), s.fastFailReason = String(h || "wake_retry_error").trim().toLowerCase() || "wake_retry_error"), g && typeof g == "object") {
-          const y = _r(f.winnerTargetRecord, t.proxyPath);
+          const y = Jt(f.winnerTargetRecord, t.proxyPath);
           y.search = String(t.requestUrl?.search || ""), g.lastFinalUrl = y, g.lastTargetRecord = f.winnerTargetRecord, g.lastTargetBase = f.winnerTargetRecord?.targetUrl || null;
         }
         if ([
@@ -17979,7 +17998,7 @@ function wh(o = {}, e = {}) {
       const n = e.getFailoverStateSnapshot(a.cacheKey, a.preferredTtlMs);
       if ((Array.isArray(n?.failingTargetKeys) ? n.failingTargetKeys : []).length <= 0) return;
       const s = Number(n?.lastProbeResult?.completedAt) || 0;
-      if (s > 0 && s + a.preferredTtlMs > B() || n?.inFlightProbe) return;
+      if (s > 0 && s + a.preferredTtlMs > $() || n?.inFlightProbe) return;
       const i = e.startOrJoinFailoverProbe(t, {
         reason: "stale_refresh",
         activeTargetRecord: r?.activeTargetRecord || null,
@@ -17990,17 +18009,17 @@ function wh(o = {}, e = {}) {
     }
   };
 }
-function Lh(o = {}, e = {}) {
+function Nh(o = {}, e = {}) {
   return {
-    ...Th(o, e),
-    ...Ch(o, e),
-    ...wh(o, e)
+    ...Ah(o, e),
+    ...wh(o, e),
+    ...Lh(o, e)
   };
 }
-function Nh(o = {}, e = {}) {
+function Dh(o = {}, e = {}) {
   const t = {
     async buildProxyRequestState(r, a, n, s, i, c, l, d, u = {}) {
-      const f = Ug(r.headers);
+      const f = kg(r.headers);
       qn.forEach((x) => f.delete(x));
       const m = /* @__PURE__ */ new Set();
       let p = null;
@@ -18011,9 +18030,9 @@ function Nh(o = {}, e = {}) {
       const g = Zs(f.get("Cookie"), p, ["auth_token", ...ha]);
       g ? f.set("Cookie", g) : f.delete("Cookie");
       const h = p ? Zs(null, p, ["auth_token", ...ha]) : null;
-      oi(f, u.effectiveMediaAuthMode || a.mediaAuthMode, Kg(s));
-      const y = rf(u.effectiveRealClientIpMode || a.realClientIpMode);
-      y === "none" && Sd.forEach((x) => f.delete(x)), (y === "full" || y === "real-ip-only") && f.set("X-Real-IP", i), y === "full" && f.set("X-Forwarded-For", i), f.set("X-Forwarded-Host", s.host), f.set("X-Forwarded-Proto", s.protocol.replace(":", "")), c.isWsUpgrade ? (f.set("Upgrade", "websocket"), f.set("Connection", "Upgrade")) : l && f.set("Connection", "keep-alive"), (c.isBigStream || c.isSmartStrmMedia || c.isSegment || c.isManifest) && !m.has("referer") && f.delete("Referer");
+      oi(f, u.effectiveMediaAuthMode || a.mediaAuthMode, zg(s));
+      const y = af(u.effectiveRealClientIpMode || a.realClientIpMode);
+      y === "none" && _d.forEach((x) => f.delete(x)), (y === "full" || y === "real-ip-only") && f.set("X-Real-IP", i), y === "full" && f.set("X-Forwarded-For", i), c.isWsUpgrade ? (f.set("Upgrade", "websocket"), f.set("Connection", "Upgrade")) : l && f.set("Connection", "keep-alive"), (c.isBigStream || c.isSmartStrmMedia || c.isSegment || c.isManifest) && !m.has("referer") && f.delete("Referer");
       const _ = m.has("origin"), S = m.has("referer"), R = f.has("Origin"), b = f.has("Referer");
       let T = "", C = "/";
       if (b && !S) try {
@@ -18059,9 +18078,9 @@ function Nh(o = {}, e = {}) {
     },
     buildProxyResponseHeaders(r, a, n, s, i, c = {}) {
       const l = new Headers(r.headers);
-      _d.forEach((m) => l.delete(m)), r.status === 101 && r.headers.has("Connection") && l.set("Connection", r.headers.get("Connection")), l.set("Access-Control-Allow-Origin", s), n && n["Access-Control-Expose-Headers"] && l.set("Access-Control-Expose-Headers", n["Access-Control-Expose-Headers"]), n && n["Access-Control-Allow-Methods"] && l.set("Access-Control-Allow-Methods", n["Access-Control-Allow-Methods"]);
+      bd.forEach((m) => l.delete(m)), r.status === 101 && r.headers.has("Connection") && l.set("Connection", r.headers.get("Connection")), l.set("Access-Control-Allow-Origin", s), n && n["Access-Control-Expose-Headers"] && l.set("Access-Control-Expose-Headers", n["Access-Control-Expose-Headers"]), n && n["Access-Control-Allow-Methods"] && l.set("Access-Control-Allow-Methods", n["Access-Control-Allow-Methods"]);
       const d = a.headers.get("Access-Control-Request-Headers");
-      d ? (l.set("Access-Control-Allow-Headers", d), Br(l, "Access-Control-Request-Headers")) : n && n["Access-Control-Allow-Headers"] && l.set("Access-Control-Allow-Headers", n["Access-Control-Allow-Headers"]), s !== "*" && Br(l, "Origin"), (!c.enableH3 || c.forceH1) && l.delete("Alt-Svc");
+      d ? (l.set("Access-Control-Allow-Headers", d), $r(l, "Access-Control-Request-Headers")) : n && n["Access-Control-Allow-Headers"] && l.set("Access-Control-Allow-Headers", n["Access-Control-Allow-Headers"]), s !== "*" && $r(l, "Origin"), (!c.enableH3 || c.forceH1) && l.delete("Alt-Svc");
       const u = me(c.imageCacheMaxAge, Wi * 86400, 0, 31536e3), f = i.isImage === !0 && (r.status === 404 || r.status === 410);
       if (r.status >= 400 && !f || r.status === 206 || i.isManifest || i.isBigStream || i.isSmartStrmMedia) l.set("Cache-Control", "no-store");
       else if (f) {
@@ -18086,7 +18105,7 @@ function Nh(o = {}, e = {}) {
         }
       };
       if (c) {
-        sl(r), r.set("Location", u(c)), r.set("Cache-Control", "no-store");
+        il(r), r.set("Location", u(c)), r.set("Cache-Control", "no-store");
         return;
       }
       if (!Xc(a.status)) {
@@ -18114,7 +18133,7 @@ function Nh(o = {}, e = {}) {
       const d = Js(l, a, n, s, {
         linkVariant: c.linkVariant,
         entryMode: c.entryMode
-      }), u = Et(n, s, {
+      }), u = dt(n, s, {
         linkVariant: c.linkVariant,
         entryMode: c.entryMode
       });
@@ -18128,17 +18147,17 @@ function Nh(o = {}, e = {}) {
     },
     buildPlaybackInfoClientVisibleUrl(r, a = "/", n = {}) {
       const s = re(a), i = String(n.search || ""), c = String(n.hash || "");
-      return String(r?.playbackInfoRewriteUrlMode || "").trim() === "absolute" ? il(r?.requestUrl || r?.rawRequestUrl || "https://playback-info.local/", r?.nodeName, r?.nodeKey, s, {
+      return String(r?.playbackInfoRewriteUrlMode || "").trim() === "absolute" ? cl(r?.requestUrl || r?.rawRequestUrl || "https://playback-info.local/", r?.nodeName, r?.nodeKey, s, {
         linkVariant: r?.linkVariant,
         entryMode: r?.entryMode,
         search: i,
         hash: c
-      }).toString() : `${rg(eg(s, r?.nodeName, r?.nodeKey, { entryMode: r?.entryMode }), tg(r))}${i}${c}`;
+      }).toString() : `${ag(tg(s, r?.nodeName, r?.nodeKey, { entryMode: r?.entryMode }), rg(r))}${i}${c}`;
     },
     buildPlaybackInfoProxyUrl(r, a, n, s) {
       const i = String(a || "").trim();
       if (!i) return "";
-      const c = Xp(i, r?.proxyPath || "/", n, r?.requestUrl || r?.rawRequestUrl || s, Et(r?.nodeName, r?.nodeKey, {
+      const c = Yp(i, r?.proxyPath || "/", n, r?.requestUrl || r?.rawRequestUrl || s, dt(r?.nodeName, r?.nodeKey, {
         linkVariant: r?.linkVariant,
         entryMode: r?.entryMode
       }));
@@ -18157,14 +18176,14 @@ function Nh(o = {}, e = {}) {
       if (n) {
         const { resolvedUrl: u, proxyPath: f } = Ma(l, n);
         if (u && f) {
-          const m = Yp(f, r?.proxyPath || "/", n);
+          const m = Jp(f, r?.proxyPath || "/", n);
           return t.buildPlaybackInfoClientVisibleUrl(r, m, {
             search: u.search,
             hash: u.hash
           });
         }
       }
-      const d = Zp(r?.requestUrl || r?.rawRequestUrl || "https://playback-info.local/", r?.nodeName, r?.nodeKey, l, {
+      const d = eg(r?.requestUrl || r?.rawRequestUrl || "https://playback-info.local/", r?.nodeName, r?.nodeKey, l, {
         linkVariant: r?.linkVariant,
         entryMode: r?.entryMode
       });
@@ -18183,16 +18202,16 @@ function Nh(o = {}, e = {}) {
         message: "Upstream PlaybackInfo response must be a JSON object.",
         guardHeader: "X-Proxy-Contract-Guard",
         guardValue: "playback-info",
-        details: $(s) ? s : {
+        details: B(s) ? s : {
           reason: String(n || "invalid_payload"),
           upstreamStatus: Number(i?.status) || 0,
-          contentType: pr(i?.headers?.get?.("Content-Type")) || "missing"
+          contentType: gr(i?.headers?.get?.("Content-Type")) || "missing"
         }
       });
     },
     async guardPlaybackInfoResponseContract(r, a) {
-      if (r?.requestTraits?.isPlaybackInfoRequest !== !0 || nr(a?.playbackInfoRepresentation) && a.playbackInfoRepresentation.response === a?.response) return a;
-      const n = await Wl(a?.response, {
+      if (r?.requestTraits?.isPlaybackInfoRequest !== !0 || or(a?.playbackInfoRepresentation) && a.playbackInfoRepresentation.response === a?.response) return a;
+      const n = await Gl(a?.response, {
         requestMethod: r.requestMethod,
         maxBytes: Po
       });
@@ -18213,10 +18232,10 @@ function Nh(o = {}, e = {}) {
       const n = qt(r?.effectivePlaybackInfoMode) === "rewrite", s = n ? "not_needed" : "passthrough", i = a?.response;
       if (!i || !(i.status >= 200 && i.status < 300) || r.requestMethod === "HEAD" || i.status === 204 || i.status === 205 || !i.body)
         return r.playbackInfoRewrite !== "rejected" && (r.playbackInfoRewrite = s), a;
-      if ((!nr(a?.playbackInfoRepresentation) || a.playbackInfoRepresentation.response !== i) && (a = await t.guardPlaybackInfoResponseContract(r, a), !nr(a?.playbackInfoRepresentation)))
+      if ((!or(a?.playbackInfoRepresentation) || a.playbackInfoRepresentation.response !== i) && (a = await t.guardPlaybackInfoResponseContract(r, a), !or(a?.playbackInfoRepresentation)))
         return a;
       try {
-        const c = Gl(a.playbackInfoRepresentation, {
+        const c = Vl(a.playbackInfoRepresentation, {
           rewriteEnabled: n,
           buildProxyUrl: (l) => t.buildPlaybackInfoProxyUrl(r, l, a?.activeTargetBase, a?.finalUrl || new URL(String(r?.requestUrl || r?.rawRequestUrl || "")))
         });
@@ -18232,7 +18251,7 @@ function Nh(o = {}, e = {}) {
   };
   return t;
 }
-function Dh({ configReader: o, nodeRepository: e, logger: t, cachePort: r, fetchPort: a }) {
+function Ih({ configReader: o, nodeRepository: e, logger: t, cachePort: r, fetchPort: a }) {
   const n = {}, s = {
     CacheManager: r,
     Logger: t,
@@ -18240,17 +18259,17 @@ function Dh({ configReader: o, nodeRepository: e, logger: t, cachePort: r, fetch
     fetchPort: a,
     nodeRepository: e
   }, i = [
-    sh(s, n),
-    dh(s, n),
-    Rh(s, n),
-    Lh(s, n),
-    Nh(s, n)
+    ih(s, n),
+    fh(s, n),
+    Th(s, n),
+    Nh(s, n),
+    Dh(s, n)
   ];
   for (const c of i) for (const [l, d] of Object.entries(c)) n[l] = d;
   return n;
 }
-function Ih({ configReader: o, nodeRepository: e, logger: t, cachePort: r, fetchPort: a }) {
-  const n = Dh({
+function Mh({ configReader: o, nodeRepository: e, logger: t, cachePort: r, fetchPort: a }) {
+  const n = Ih({
     configReader: o,
     nodeRepository: e,
     logger: t,
@@ -18262,7 +18281,7 @@ function Ih({ configReader: o, nodeRepository: e, logger: t, cachePort: r, fetch
     testingSupport: n
   });
 }
-function Mh(o = {}, e = {}) {
+function Ph(o = {}, e = {}) {
   return {
     getStatsBucketParts(t, r = H.Defaults.ScheduleUtcOffsetMinutes) {
       const a = ct(Number(t) || 0, r);
@@ -18283,7 +18302,7 @@ function Mh(o = {}, e = {}) {
           playCount: 0,
           playbackInfoCount: 0
         };
-        u.requestCount += 1, lf(s?.requestPath, s?.category) && (u.playCount += 1), cf(s?.requestPath, s?.category) && (u.playbackInfoCount += 1), n.set(d, u);
+        u.requestCount += 1, uf(s?.requestPath, s?.category) && (u.playCount += 1), lf(s?.requestPath, s?.category) && (u.playbackInfoCount += 1), n.set(d, u);
       }
       return [...n.values()].sort((s, i) => s.bucketDate !== i.bucketDate ? String(s.bucketDate).localeCompare(String(i.bucketDate)) : Number(s.bucketHour) - Number(i.bucketHour));
     },
@@ -18302,7 +18321,7 @@ function Mh(o = {}, e = {}) {
         playbackInfoCount: Math.max(0, Number(c?.playbackInfoCount) || 0)
       })).filter((c) => c.bucketDate);
       if (!n.length) return !0;
-      const s = /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(), i = Ba("proxy_stats_hourly.batch", JSON.stringify(n));
+      const s = /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(), i = $a("proxy_stats_hourly.batch", JSON.stringify(n));
       return await t.prepare(`INSERT INTO ${e.STATS_HOURLY_TABLE} (
 				bucket_date, bucket_hour, request_count, play_count, playback_info_count, updated_at
 			)
@@ -18441,7 +18460,7 @@ function Mh(o = {}, e = {}) {
     }
   };
 }
-function Ph(o = {}, e = {}) {
+function xh(o = {}, e = {}) {
   return {
     async ensureDnsIpWorkspaceSchema(t) {
       if (!t) return !1;
@@ -18535,7 +18554,7 @@ function Ph(o = {}, e = {}) {
         const r = await t.prepare(`SELECT id, ip, ip_type, source_kind, source_label, line_label, remark, created_at, updated_at
               FROM ${e.DNS_IP_POOL_ITEMS_TABLE}
               ORDER BY updated_at DESC, ip ASC`).all();
-        return (Array.isArray(r?.results) ? r.results : []).map((a) => gr(a)).filter(Boolean);
+        return (Array.isArray(r?.results) ? r.results : []).map((a) => hr(a)).filter(Boolean);
       } catch {
         return [];
       }
@@ -18545,7 +18564,7 @@ function Ph(o = {}, e = {}) {
       await e.ensureDnsIpWorkspaceSchema(t);
       const n = /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString(), s = /* @__PURE__ */ new Map();
       for (const d of Array.isArray(r) ? r : []) {
-        const u = gr(d, {
+        const u = hr(d, {
           createdAt: n,
           updatedAt: n,
           sourceKind: a.sourceKind,
@@ -18566,7 +18585,7 @@ function Ph(o = {}, e = {}) {
         createdAt: d.createdAt,
         updatedAt: d.updatedAt
       })));
-      Ba("dns_ip_pool_items.batch", c);
+      $a("dns_ip_pool_items.batch", c);
       const l = t.prepare(`INSERT INTO ${e.DNS_IP_POOL_ITEMS_TABLE} (
             id, ip, ip_type, source_kind, source_label, line_label, remark, created_at, updated_at
           )
@@ -18597,7 +18616,7 @@ function Ph(o = {}, e = {}) {
       const a = [...new Set((Array.isArray(r) ? r : []).map((s) => String(s || "").trim()).filter((s) => Qe(s)))];
       if (!a.length) return 0;
       const n = JSON.stringify(a);
-      return Ba("dns_ip_pool_items.delete_batch", n), await t.batch([t.prepare(`DELETE FROM ${e.DNS_IP_POOL_ITEMS_TABLE} WHERE ip IN (SELECT value FROM json_each(?))`).bind(n), t.prepare(`DELETE FROM ${e.DNS_IP_PROBE_CACHE_TABLE} WHERE ip IN (SELECT value FROM json_each(?))`).bind(n)]), a.length;
+      return $a("dns_ip_pool_items.delete_batch", n), await t.batch([t.prepare(`DELETE FROM ${e.DNS_IP_POOL_ITEMS_TABLE} WHERE ip IN (SELECT value FROM json_each(?))`).bind(n), t.prepare(`DELETE FROM ${e.DNS_IP_PROBE_CACHE_TABLE} WHERE ip IN (SELECT value FROM json_each(?))`).bind(n)]), a.length;
     },
     async getDnsIpPoolSourcesFromDb(t, r = {}) {
       if (!t) return [];
@@ -18606,7 +18625,7 @@ function Ph(o = {}, e = {}) {
         const a = await t.prepare(`SELECT id, name, url, source_type, domain, source_kind, preset_id, builtin_id, enabled, sort_order, ip_limit, last_fetch_at, last_fetch_status, last_fetch_count, created_at, updated_at
               FROM ${e.DNS_IP_POOL_SOURCES_TABLE}
               ORDER BY sort_order ASC, updated_at ASC`).all();
-        return (Array.isArray(a?.results) ? a.results : []).map((n, s) => It(n, s)).filter((n) => ir(n));
+        return (Array.isArray(a?.results) ? a.results : []).map((n, s) => It(n, s)).filter((n) => cr(n));
       } catch {
         return [];
       }
@@ -18617,7 +18636,7 @@ function Ph(o = {}, e = {}) {
       const r = await t.prepare(`SELECT id, name, url, source_type, domain, source_kind, preset_id, builtin_id, enabled, sort_order, ip_limit, last_fetch_at, last_fetch_status, last_fetch_count, created_at, updated_at
             FROM ${e.DNS_IP_POOL_SOURCES_TABLE}
             ORDER BY sort_order ASC, updated_at ASC`).all();
-      return (Array.isArray(r?.results) ? r.results : []).map((a, n) => It(a, n)).filter((a) => ir(a));
+      return (Array.isArray(r?.results) ? r.results : []).map((a, n) => It(a, n)).filter((a) => cr(a));
     },
     async getDnsIpPoolSources(t) {
       const r = e.resolveOpsStatusStores(t)?.db || null;
@@ -18628,7 +18647,7 @@ function Ph(o = {}, e = {}) {
       return await e.getDnsIpPoolSourcesFromDb(r);
     },
     async persistDnsIpPoolSources(t, r = [], a = null) {
-      const n = (Array.isArray(r) ? r : []).map((c, l) => It(c, l)).filter((c) => ir(c)), s = e.resolveOpsStatusStores(t)?.db || null;
+      const n = (Array.isArray(r) ? r : []).map((c, l) => It(c, l)).filter((c) => cr(c)), s = e.resolveOpsStatusStores(t)?.db || null;
       if (!s) throw new Error("D1 not configured");
       await e.ensureDnsIpWorkspaceSchema(s);
       const i = [s.prepare(`DELETE FROM ${e.DNS_IP_POOL_SOURCES_TABLE}`)];
@@ -18651,7 +18670,7 @@ function Ph(o = {}, e = {}) {
           createdAt: l.createdAt,
           updatedAt: l.updatedAt
         })));
-        Ba("dns_ip_pool_sources.batch", c), i.push(s.prepare(`INSERT INTO ${e.DNS_IP_POOL_SOURCES_TABLE} (
+        $a("dns_ip_pool_sources.batch", c), i.push(s.prepare(`INSERT INTO ${e.DNS_IP_POOL_SOURCES_TABLE} (
             id, name, url, source_type, domain, source_kind, preset_id, builtin_id, enabled, sort_order, ip_limit, last_fetch_at, last_fetch_status, last_fetch_count, created_at, updated_at
           ) SELECT
             json_extract(entry.value, '$.id'),
@@ -18689,9 +18708,9 @@ function Ph(o = {}, e = {}) {
         const a = await t.prepare(`SELECT signature, items_json, source_results_json, imported_count, enabled_source_count, cached_at, expires_at, created_at, updated_at
               FROM ${e.DNS_IP_POOL_FETCH_CACHE_TABLE}
               WHERE signature = ? AND expires_at > ?
-              LIMIT 1`).bind(String(r), B()).first();
+              LIMIT 1`).bind(String(r), $()).first();
         if (!a) return null;
-        const n = JSON.parse(String(a.items_json || "[]")), s = JSON.parse(String(a.source_results_json || "[]")), i = hr(Array.isArray(n) ? n : []), c = Array.isArray(s) ? s : [];
+        const n = JSON.parse(String(a.items_json || "[]")), s = JSON.parse(String(a.source_results_json || "[]")), i = yr(Array.isArray(n) ? n : []), c = Array.isArray(s) ? s : [];
         return {
           signature: String(a.signature || ""),
           items: i,
@@ -18712,7 +18731,7 @@ function Ph(o = {}, e = {}) {
       await e.ensureDnsIpWorkspaceSchema(t);
       const a = String(r?.signature || "").trim();
       if (!a) return null;
-      const n = hr(r?.items || []), s = (Array.isArray(r?.sourceResults) ? r.sourceResults : []).map((g) => Di(g, g)), i = Math.max(0, Number(r?.cachedAtMs ?? r?.cached_at ?? B()) || B()), c = Math.max(i, Number(r?.expiresAtMs ?? r?.expires_at ?? i + 24e5) || i + 24e5), l = String(r?.createdAt || r?.created_at || new Date(i).toISOString()), d = String(r?.updatedAt || r?.updated_at || new Date(i).toISOString()), u = Math.max(0, Number(r?.importedCount ?? r?.imported_count) || n.length), f = Math.max(0, Number(r?.enabledSourceCount ?? r?.enabled_source_count) || 0), m = JSON.stringify(n), p = JSON.stringify(s);
+      const n = yr(r?.items || []), s = (Array.isArray(r?.sourceResults) ? r.sourceResults : []).map((g) => Di(g, g)), i = Math.max(0, Number(r?.cachedAtMs ?? r?.cached_at ?? $()) || $()), c = Math.max(i, Number(r?.expiresAtMs ?? r?.expires_at ?? i + 24e5) || i + 24e5), l = String(r?.createdAt || r?.created_at || new Date(i).toISOString()), d = String(r?.updatedAt || r?.updated_at || new Date(i).toISOString()), u = Math.max(0, Number(r?.importedCount ?? r?.imported_count) || n.length), f = Math.max(0, Number(r?.enabledSourceCount ?? r?.enabled_source_count) || 0), m = JSON.stringify(n), p = JSON.stringify(s);
       return Ue(m) + Ue(p) > Yt ? null : (await t.prepare(`INSERT INTO ${e.DNS_IP_POOL_FETCH_CACHE_TABLE} (
             signature, items_json, source_results_json, imported_count, enabled_source_count, cached_at, expires_at, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -18742,7 +18761,7 @@ function Ph(o = {}, e = {}) {
         const n = await t.prepare(`SELECT ip, entry_colo, probe_status, latency_ms, cf_ray, colo_code, city_name, country_code, country_name, probed_at, expires_at
               FROM ${e.DNS_IP_PROBE_CACHE_TABLE}
               WHERE ip = ? AND entry_colo = ? AND expires_at > ?
-              LIMIT 1`).bind(String(r), String(a).toUpperCase(), B()).first();
+              LIMIT 1`).bind(String(r), String(a).toUpperCase(), $()).first();
         return n ? {
           ip: String(n.ip || ""),
           entryColo: String(n.entry_colo || "").toUpperCase(),
@@ -18765,7 +18784,7 @@ function Ph(o = {}, e = {}) {
       const n = [...new Set((Array.isArray(r) ? r : []).map((c) => String(c || "").trim()).filter(Boolean))];
       if (!n.length) return [];
       await e.ensureDnsIpWorkspaceSchema(t);
-      const s = [], i = B();
+      const s = [], i = $();
       try {
         for (let c = 0; c < n.length; c += 98) {
           const l = n.slice(c, c + 98);
@@ -18806,7 +18825,7 @@ function Ph(o = {}, e = {}) {
         countryCode: String(s?.countryCode || s?.country_code || "").toUpperCase(),
         countryName: String(s?.countryName || s?.country_name || ""),
         probedAt: String(s?.probedAt || s?.probed_at || /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString()),
-        expiresAt: Math.max(B(), Number(s?.expiresAt ?? s?.expires_at) || 0)
+        expiresAt: Math.max($(), Number(s?.expiresAt ?? s?.expires_at) || 0)
       })).filter((s) => Qe(s.ip) && s.entryColo);
       if (!a.length) return [];
       const n = JSON.stringify(a);
@@ -18842,7 +18861,7 @@ function Ph(o = {}, e = {}) {
     }
   };
 }
-function xh(o = {}, e = {}) {
+function Oh(o = {}, e = {}) {
   return {
     resolveOpsStatusStores(t) {
       return t && typeof t == "object" && !Array.isArray(t) && ("kv" in t || "db" in t) ? {
@@ -18873,7 +18892,7 @@ function xh(o = {}, e = {}) {
     },
     getOpsStatusShadowPatch(t) {
       const r = e.getOpsStatusShadowState(t);
-      return $(r?.pendingPatch) ? r.pendingPatch : {};
+      return B(r?.pendingPatch) ? r.pendingPatch : {};
     },
     getOpsStatusPayloadCache(t) {
       const r = e.getOpsStatusShadowState(t);
@@ -18883,7 +18902,7 @@ function xh(o = {}, e = {}) {
       const n = e.getOpsStatusPayloadCache(t);
       n && Pe(n, String(r || ""), {
         payload: a && typeof a == "object" ? a : null,
-        expiresAt: B() + Math.max(1e3, Number(H.Defaults.OpsStatusReadCacheTtlMs) || 1e3)
+        expiresAt: $() + Math.max(1e3, Number(H.Defaults.OpsStatusReadCacheTtlMs) || 1e3)
       }, 8);
     },
     buildOpsStatusRootPatch(t = {}) {
@@ -18905,11 +18924,11 @@ function xh(o = {}, e = {}) {
       if (!s) return {};
       if (s.flushPromise) return s.flushPromise;
       const i = (async () => {
-        const c = $(s.pendingPatch) ? s.pendingPatch : {};
+        const c = B(s.pendingPatch) ? s.pendingPatch : {};
         if (!Object.keys(c).length) return await e.getOpsStatusFromStores(t);
         s.pendingPatch = {};
         try {
-          const l = B(), d = new Date(l).toISOString();
+          const l = $(), d = new Date(l).toISOString();
           if (!await e.ensureSysStatusTable(a))
             return Ne("ops_status.db_unavailable", /* @__PURE__ */ new Error("sys_status table unavailable"), { patchKeys: n }), s.pendingPatch = Ye(c, s.pendingPatch), await e.getOpsStatusFromStores(t);
           const u = await e.getOpsStatusPayloadFromDb(a, e.getOpsStatusDbScope()), f = Ye(u && typeof u == "object" ? u : {}, c);
@@ -18971,7 +18990,7 @@ function xh(o = {}, e = {}) {
               LIMIT 1`).bind(a).first();
         if (!n) return null;
         const s = Number(n?.expires_at ?? n?.expiresAt) || 0;
-        return s > 0 && s <= B() ? (await e.deleteAuthFailureEntry(t, a).catch(() => !1), null) : {
+        return s > 0 && s <= $() ? (await e.deleteAuthFailureEntry(t, a).catch(() => !1), null) : {
           ip: a,
           failCount: Math.max(0, Number(n?.fail_count ?? n?.failCount) || 0),
           expiresAt: s,
@@ -18984,7 +19003,7 @@ function xh(o = {}, e = {}) {
     async upsertAuthFailureEntry(t, r = "", a = {}) {
       const n = String(r || "").trim();
       if (!n || !t || !await e.ensureAuthFailuresTable(t)) return null;
-      const s = Math.max(0, Number(a?.failCount) || 0), i = Math.max(0, Number(a?.expiresAt) || 0), c = Math.max(0, Number(a?.updatedAt) || B());
+      const s = Math.max(0, Number(a?.failCount) || 0), i = Math.max(0, Number(a?.expiresAt) || 0), c = Math.max(0, Number(a?.updatedAt) || $());
       return await t.prepare(`INSERT INTO ${e.AUTH_FAILURES_TABLE} (ip, fail_count, expires_at, updated_at)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(ip) DO UPDATE SET
@@ -19003,7 +19022,7 @@ function xh(o = {}, e = {}) {
     }
   };
 }
-function Oh(o = {}, e = {}) {
+function vh(o = {}, e = {}) {
   return {
     async ensureCfDashboardCacheTable(t) {
       if (!t || typeof t.prepare != "function") return !1;
@@ -19034,7 +19053,7 @@ function Oh(o = {}, e = {}) {
     async getCfDashboardCacheEntry(t, r = "", a = {}) {
       const n = String(r || "").trim();
       if (!n || !t || !await e.ensureCfDashboardCacheTable(t)) return null;
-      const s = Math.max(0, Number(a.nowMs) || B()), i = a.includeExpired === !0, c = i ? `SELECT cache_key, zone_id, bucket_date, payload, version, cached_at, expires_at, updated_at
+      const s = Math.max(0, Number(a.nowMs) || $()), i = a.includeExpired === !0, c = i ? `SELECT cache_key, zone_id, bucket_date, payload, version, cached_at, expires_at, updated_at
                 FROM ${e.CF_DASH_CACHE_TABLE}
                 WHERE cache_key = ?
                 LIMIT 1` : `SELECT cache_key, zone_id, bucket_date, payload, version, cached_at, expires_at, updated_at
@@ -19070,7 +19089,7 @@ function Oh(o = {}, e = {}) {
       if (!t || !await e.ensureCfDashboardCacheTable(t)) return null;
       const a = String(r?.cacheKey || "").trim();
       if (!a) return null;
-      const n = String(r?.zoneId || "").trim() || "default", s = String(r?.bucketDate || "").trim() || "current", i = Math.max(0, Number(r?.version) || 0), c = Math.max(0, Number(r?.cachedAt) || B()), l = Math.max(c, Number(r?.expiresAt) || c), d = Math.max(c, Number(r?.updatedAt) || c), u = JSON.stringify(io(r?.payload || {}));
+      const n = String(r?.zoneId || "").trim() || "default", s = String(r?.bucketDate || "").trim() || "current", i = Math.max(0, Number(r?.version) || 0), c = Math.max(0, Number(r?.cachedAt) || $()), l = Math.max(c, Number(r?.expiresAt) || c), d = Math.max(c, Number(r?.updatedAt) || c), u = JSON.stringify(io(r?.payload || {}));
       return Ue(u) > Yt ? null : (await t.prepare(`INSERT INTO ${e.CF_DASH_CACHE_TABLE} (
             cache_key, zone_id, bucket_date, payload, version, cached_at, expires_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -19103,7 +19122,7 @@ function Oh(o = {}, e = {}) {
     async invalidateDashboardSnapshotCacheForConfigChange(t, r = {}) {
       const a = r?.db || e.getDB(t);
       if (!a) return 0;
-      const n = Math.max(0, Number(r.nowMs) || B()), s = /* @__PURE__ */ new Set();
+      const n = Math.max(0, Number(r.nowMs) || $()), s = /* @__PURE__ */ new Set();
       for (const i of [r?.prevConfig, r?.nextConfig]) {
         if (!i || typeof i != "object") continue;
         const c = se(i), l = lt(new Date(n), c.scheduleUtcOffsetMinutes);
@@ -19139,7 +19158,7 @@ function Oh(o = {}, e = {}) {
     async getCfRuntimeCacheEntry(t, r = "", a = {}) {
       const n = String(r || "").trim();
       if (!n || !t || !await e.ensureCfRuntimeCacheTable(t)) return null;
-      const s = Math.max(0, Number(a.nowMs) || B()), i = a.includeExpired === !0, c = i ? `SELECT cache_key, cache_group, resource_id, payload, cached_at, expires_at, updated_at
+      const s = Math.max(0, Number(a.nowMs) || $()), i = a.includeExpired === !0, c = i ? `SELECT cache_key, cache_group, resource_id, payload, cached_at, expires_at, updated_at
                 FROM ${e.CF_RUNTIME_CACHE_TABLE}
                 WHERE cache_key = ?
                 LIMIT 1` : `SELECT cache_key, cache_group, resource_id, payload, cached_at, expires_at, updated_at
@@ -19161,7 +19180,7 @@ function Oh(o = {}, e = {}) {
           cacheKey: n,
           cacheGroup: String(d?.cache_group || d?.cacheGroup || ""),
           resourceId: String(d?.resource_id || d?.resourceId || ""),
-          payload: ($(u), u),
+          payload: (B(u), u),
           cachedAt: Number(d?.cached_at ?? d?.cachedAt) || 0,
           expiresAt: Number(d?.expires_at ?? d?.expiresAt) || 0,
           updatedAt: Number(d?.updated_at ?? d?.updatedAt) || 0
@@ -19174,7 +19193,7 @@ function Oh(o = {}, e = {}) {
       if (!t || !await e.ensureCfRuntimeCacheTable(t)) return null;
       const a = String(r?.cacheKey || "").trim();
       if (!a) return null;
-      const n = String(r?.cacheGroup || "").trim() || "runtime", s = String(r?.resourceId || "").trim() || "default", i = Math.max(0, Number(r?.cachedAt) || B()), c = Math.max(i, Number(r?.expiresAt) || i), l = Math.max(i, Number(r?.updatedAt) || i), d = JSON.stringify(r?.payload ?? {});
+      const n = String(r?.cacheGroup || "").trim() || "runtime", s = String(r?.resourceId || "").trim() || "default", i = Math.max(0, Number(r?.cachedAt) || $()), c = Math.max(i, Number(r?.expiresAt) || i), l = Math.max(i, Number(r?.updatedAt) || i), d = JSON.stringify(r?.payload ?? {});
       return Ue(d) > Yt ? null : (await t.prepare(`INSERT INTO ${e.CF_RUNTIME_CACHE_TABLE} (
             cache_key, cache_group, resource_id, payload, cached_at, expires_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -19194,7 +19213,7 @@ function Oh(o = {}, e = {}) {
       });
     },
     async loadCfRuntimeCachePayload(t, r = {}) {
-      const a = String(r.cacheKey || "").trim(), n = String(r.cacheGroup || "").trim() || "runtime", s = String(r.resourceId || "").trim() || "default", i = Math.max(1e3, Number(r.ttlMs) || 3e5), c = Math.max(0, Number(r.nowMs) || B()), l = r.skipCacheRead === !0, d = typeof r.loader == "function" ? r.loader : null;
+      const a = String(r.cacheKey || "").trim(), n = String(r.cacheGroup || "").trim() || "runtime", s = String(r.resourceId || "").trim() || "default", i = Math.max(1e3, Number(r.ttlMs) || 3e5), c = Math.max(0, Number(r.nowMs) || $()), l = r.skipCacheRead === !0, d = typeof r.loader == "function" ? r.loader : null;
       if (!a || !d) throw new Error("cf_runtime_cache_loader_missing");
       const u = t ? await e.getCfRuntimeCacheEntry(t, a, {
         nowMs: c,
@@ -19254,10 +19273,10 @@ function Oh(o = {}, e = {}) {
     }
   };
 }
-function vh(o = {}, e = {}) {
+function Fh(o = {}, e = {}) {
   return {
-    buildCloudflareKvQuotaCard({ planProfile: t = {}, planState: r = {}, usageState: a = {}, namespaceId: n = "", nowTimestamp: s = B() } = {}) {
-      const i = Ra(t?.planClass), c = $(a?.payload) ? a.payload : {}, l = String(c.namespaceTitle || t?.resourceMeta?.kv?.namespaceTitle || n || "未命名 Namespace").trim(), d = [
+    buildCloudflareKvQuotaCard({ planProfile: t = {}, planState: r = {}, usageState: a = {}, namespaceId: n = "", nowTimestamp: s = $() } = {}) {
+      const i = Ra(t?.planClass), c = B(a?.payload) ? a.payload : {}, l = String(c.namespaceTitle || t?.resourceMeta?.kv?.namespaceTitle || n || "未命名 Namespace").trim(), d = [
         Ar({
           key: "read",
           label: "读",
@@ -19286,7 +19305,7 @@ function vh(o = {}, e = {}) {
       const m = Ls(a?.cachedAt, s);
       m && f.push(m), f.push(i.planClass === "paid" ? "容量条按 1 GB included quota 展示，PAID 下这是 included quota，不是硬停止线" : "容量条按 1 GB included quota 展示");
       const p = Ns(d);
-      return p.length > 0 && f.push(`超额项目：${p.join("、")}（进度条按 100% 封顶）`), a?.error && f.push(`Cloudflare 详情：${$t(a.error)}`), Qa({
+      return p.length > 0 && f.push(`超额项目：${p.join("、")}（进度条按 100% 封顶）`), a?.error && f.push(`Cloudflare 详情：${Bt(a.error)}`), Qa({
         title: "KV",
         status: u.length > 0 ? "partial_failure" : "success",
         summary: `${i.planLabel} 计划 · ${i.periodLabel}配额`,
@@ -19297,8 +19316,8 @@ function vh(o = {}, e = {}) {
         metrics: d
       });
     },
-    buildCloudflareD1QuotaCard({ planProfile: t = {}, planState: r = {}, usageState: a = {}, databaseId: n = "", nowTimestamp: s = B() } = {}) {
-      const i = Ra(t?.planClass), c = $(a?.payload) ? a.payload : {}, l = String(c.databaseName || t?.resourceMeta?.d1?.databaseName || n || "未命名数据库").trim(), d = [
+    buildCloudflareD1QuotaCard({ planProfile: t = {}, planState: r = {}, usageState: a = {}, databaseId: n = "", nowTimestamp: s = $() } = {}) {
+      const i = Ra(t?.planClass), c = B(a?.payload) ? a.payload : {}, l = String(c.databaseName || t?.resourceMeta?.d1?.databaseName || n || "未命名数据库").trim(), d = [
         Ar({
           key: "rowsRead",
           label: "读",
@@ -19327,7 +19346,7 @@ function vh(o = {}, e = {}) {
       const m = Ls(a?.cachedAt, s);
       m && f.push(m), f.push(`容量条按单库硬上限 ${Ja(i.d1.storageBytes)} 展示`);
       const p = Ns(d);
-      return p.length > 0 && f.push(`超额项目：${p.join("、")}（进度条按 100% 封顶）`), a?.error && f.push(`Cloudflare 详情：${$t(a.error)}`), Qa({
+      return p.length > 0 && f.push(`超额项目：${p.join("、")}（进度条按 100% 封顶）`), a?.error && f.push(`Cloudflare 详情：${Bt(a.error)}`), Qa({
         title: "D1",
         status: u.length > 0 ? "partial_failure" : "success",
         summary: `${i.planLabel} 计划 · ${i.periodLabel}配额`,
@@ -19339,7 +19358,7 @@ function vh(o = {}, e = {}) {
       });
     },
     async buildDashboardD1WriteHotspotPayload(t, r = {}) {
-      const a = se(r?.config || await pe(t)), n = Math.max(0, Number(r?.nowMs) || B()), s = ke(a.scheduleUtcOffsetMinutes), i = String(a.cfAccountId || "").trim(), c = String(a.cfApiToken || "").trim(), l = String(a.cfD1DatabaseId || "").trim(), d = {
+      const a = se(r?.config || await pe(t)), n = Math.max(0, Number(r?.nowMs) || $()), s = ke(a.scheduleUtcOffsetMinutes), i = String(a.cfAccountId || "").trim(), c = String(a.cfApiToken || "").trim(), l = String(a.cfD1DatabaseId || "").trim(), d = {
         utcOffsetMinutes: s,
         nowMs: n,
         source: "cloudflare_d1_analytics"
@@ -19350,7 +19369,7 @@ function vh(o = {}, e = {}) {
         summary: "D1 写入热点尚未启用",
         detail: "请先在账号设置中填写 Cloudflare 账号 ID、API 令牌与 D1 Database ID。"
       });
-      const u = lt(new Date(n), s).startTs - 5184e5, f = await rm({
+      const u = lt(new Date(n), s).startTs - 5184e5, f = await am({
         accountId: i,
         apiToken: c,
         databaseId: l,
@@ -19391,14 +19410,14 @@ function vh(o = {}, e = {}) {
       };
     },
     async buildDashboardMonthlyTrafficPayload(t, r = {}) {
-      const a = se(r?.config || await pe(t)), n = Math.max(0, Number(r.nowMs) || B()), s = r?.monthWindow || Vs(new Date(n), a.scheduleUtcOffsetMinutes), i = String(a.cfZoneId || "").trim(), c = String(a.cfApiToken || "").trim(), l = {
+      const a = se(r?.config || await pe(t)), n = Math.max(0, Number(r.nowMs) || $()), s = r?.monthWindow || Vs(new Date(n), a.scheduleUtcOffsetMinutes), i = String(a.cfZoneId || "").trim(), c = String(a.cfApiToken || "").trim(), l = {
         period: "month",
         periodKey: s.monthKey,
         periodLabel: s.periodLabel,
         generatedAt: new Date(n).toISOString(),
         cacheStatus: "live"
       };
-      if (!i || !c) return er({
+      if (!i || !c) return tr({
         ...l,
         traffic: "未配置",
         cfAnalyticsLoaded: !1,
@@ -19406,7 +19425,7 @@ function vh(o = {}, e = {}) {
         cfAnalyticsError: "请在账号设置中填写并保存 Cloudflare Zone ID 与 API 令牌",
         trafficSourceText: "本月视频流量：未配置 Cloudflare，无法获取 CF Zone 总流量"
       });
-      const d = 864e5, u = ke(a.scheduleUtcOffsetMinutes), f = r?.kv || e.getKV(t), m = n - $a * d, p = [];
+      const d = 864e5, u = ke(a.scheduleUtcOffsetMinutes), f = r?.kv || e.getKV(t), m = n - Ba * d, p = [];
       for (let T = s.startTs; T <= s.endTs; T += d) p.push({
         startTs: T,
         endTs: Math.min(s.endTs, T + d - 1),
@@ -19448,8 +19467,8 @@ function vh(o = {}, e = {}) {
           g += Math.max(0, Number(D?.bytes) || 0), D?.source === "archive" ? h += 1 : D?.source === "missing" ? y += 1 : D?.source === "cf" && (_ += 1);
       }
       if (_ === 0 && h === 0 && S) throw S;
-      const b = y > 0 ? `本地归档缺失 ${y} 天（免费版 CF Zone 分析仅保留约 ${$a} 天）` : "";
-      return er({
+      const b = y > 0 ? `本地归档缺失 ${y} 天（免费版 CF Zone 分析仅保留约 ${Ba} 天）` : "";
+      return tr({
         ...l,
         traffic: Ja(g),
         totalBytes: g,
@@ -19468,10 +19487,10 @@ function vh(o = {}, e = {}) {
         storedCount: 0,
         errors: []
       };
-      const c = Math.max(0, Number(r?.nowMs) || B()), l = ke(a.scheduleUtcOffsetMinutes), d = lt(new Date(c), l), u = 864e5, f = c - $a * u;
+      const c = Math.max(0, Number(r?.nowMs) || $()), l = ke(a.scheduleUtcOffsetMinutes), d = lt(new Date(c), l), u = 864e5, f = c - Ba * u;
       let m = 0;
       const p = [];
-      for (let g = 1; g <= Dp; g += 1) {
+      for (let g = 1; g <= Ip; g += 1) {
         const h = d.startTs - g * u, y = h + u - 1, _ = ct(new Date(h), l).dateKey;
         if (!(h < f) && await js(n, s, _) === null)
           try {
@@ -19491,17 +19510,17 @@ function vh(o = {}, e = {}) {
       };
     },
     async getDashboardMonthlyTrafficPayload(t, r = {}) {
-      const a = se(r?.config || await pe(t)), n = r?.ctx || null, s = r?.forceRefresh === !0, i = Math.max(0, Number(r.nowMs) || B()), c = r?.monthWindow || Vs(new Date(i), a.scheduleUtcOffsetMinutes), l = String(a.cfZoneId || "").trim();
+      const a = se(r?.config || await pe(t)), n = r?.ctx || null, s = r?.forceRefresh === !0, i = Math.max(0, Number(r.nowMs) || $()), c = r?.monthWindow || Vs(new Date(i), a.scheduleUtcOffsetMinutes), l = String(a.cfZoneId || "").trim();
       if (!l || !String(a.cfApiToken || "").trim()) return await e.buildDashboardMonthlyTrafficPayload(t, {
         config: a,
         monthWindow: c,
         nowMs: i
       });
-      const d = Ip(l, c.monthKey, a.scheduleUtcOffsetMinutes), u = Mp(d), f = mr();
+      const d = Mp(l, c.monthKey, a.scheduleUtcOffsetMinutes), u = Pp(d), f = pr();
       let m = null;
       const p = te.DashboardMonthlyTrafficCache.get(d);
       if (p?.staleUntil > i) {
-        if (Pe(te.DashboardMonthlyTrafficCache, d, p, 64), m = p, !s && p.expiresAt > i) return er({
+        if (Pe(te.DashboardMonthlyTrafficCache, d, p, 64), m = p, !s && p.expiresAt > i) return tr({
           ...p.payload,
           cacheStatus: "cache"
         });
@@ -19511,12 +19530,12 @@ function vh(o = {}, e = {}) {
         if (g) {
           const h = await we(g, ln), y = h.exceeded ? null : JSON.parse(h.text || "null");
           if (Number(y?.version) === 1 && String(y?.cacheKey || "") === d && Number(y?.staleUntil) > i && (m = {
-            payload: er(y.payload),
+            payload: tr(y.payload),
             cachedAt: Number(y.cachedAt) || 0,
             expiresAt: Number(y.expiresAt) || 0,
             staleUntil: Number(y.staleUntil) || 0
           }, Pe(te.DashboardMonthlyTrafficCache, d, m, 64), !s && m.expiresAt > i))
-            return er({
+            return tr({
               ...m.payload,
               cacheStatus: "cache"
             });
@@ -19534,7 +19553,7 @@ function vh(o = {}, e = {}) {
             config: a,
             monthWindow: c,
             nowMs: i
-          }), h = i, y = h + wp, _ = h + Ws, S = {
+          }), h = i, y = h + Lp, _ = h + Ws, S = {
             version: 1,
             cacheKey: d,
             cachedAt: h,
@@ -19557,13 +19576,13 @@ function vh(o = {}, e = {}) {
           return g;
         });
       } catch (g) {
-        if (m?.payload && m.staleUntil > i) return er({
+        if (m?.payload && m.staleUntil > i) return tr({
           ...m.payload,
           cacheStatus: "stale",
           warning: al(g, "monthly_traffic_refresh_failed")
         });
         const h = Ac(g?.message || g, { zoneId: l });
-        return er({
+        return tr({
           periodKey: c.monthKey,
           periodLabel: c.periodLabel,
           traffic: "CF 查询失败",
@@ -19579,11 +19598,11 @@ function vh(o = {}, e = {}) {
     }
   };
 }
-function Fh(o = {}, e = {}) {
+function Uh(o = {}, e = {}) {
   const { CacheManager: t, withAdminShellRuntimeStatus: r } = o;
   return {
     async buildDashboardStatsPayload(a, n = {}) {
-      const s = n?.ctx || null, i = n?.kv || e.getKV(a), c = n?.db || e.getDB(a), l = se(n?.config || await pe(a)), d = Math.max(0, Number(n.nowMs) || B()), u = n?.dayWindow || lt(new Date(d), l.scheduleUtcOffsetMinutes), f = n?.skipD1WriteHotspot !== !1, m = f ? null : e.buildDashboardD1WriteHotspotPayload(a, {
+      const s = n?.ctx || null, i = n?.kv || e.getKV(a), c = n?.db || e.getDB(a), l = se(n?.config || await pe(a)), d = Math.max(0, Number(n.nowMs) || $()), u = n?.dayWindow || lt(new Date(d), l.scheduleUtcOffsetMinutes), f = n?.skipD1WriteHotspot !== !1, m = f ? null : e.buildDashboardD1WriteHotspotPayload(a, {
         config: l,
         nowMs: d
       });
@@ -19631,7 +19650,7 @@ function Fh(o = {}, e = {}) {
               }
             }), g = Ja(Y), y = !0, S = "Cloudflare 统计正常", D = "视频流量当前对齐：CF Zone 总流量（edgeResponseBytes）";
             try {
-              const ue = await am({
+              const ue = await nm({
                 cfAccountId: String(l.cfAccountId || "").trim(),
                 cfZoneId: O,
                 cfApiToken: W,
@@ -19687,7 +19706,7 @@ function Fh(o = {}, e = {}) {
           status: "failed",
           source: "cloudflare_d1_analytics",
           summary: "D1 写入热点暂不可用",
-          detail: $t(U, "d1_write_hotspot_failed")
+          detail: Bt(U, "d1_write_hotspot_failed")
         });
       }
       const X = p == null ? T === "unconfigured" ? "未配置" : "暂不可用" : String(Number(p) || 0);
@@ -19728,7 +19747,7 @@ function Fh(o = {}, e = {}) {
           forceRefresh: l
         });
       } catch (f) {
-        const m = $t(f, "runtime_config_read_failed");
+        const m = Bt(f, "runtime_config_read_failed");
         u = {
           kv: wr("KV", "Cloudflare 配额读取失败", m),
           d1: wr("D1", "Cloudflare 配额读取失败", m)
@@ -19740,7 +19759,7 @@ function Fh(o = {}, e = {}) {
       };
     },
     async getRuntimeStatusPayload(a, n = {}) {
-      const s = n?.db || e.getDB(a), i = n?.kv || e.getKV(a), c = se(n?.config || await pe(a)), l = We(a), d = n?.forceRefresh === !0, u = Math.max(0, Number(n.nowMs) || B()), f = await Mt(tt(["runtime_status", d ? "force" : "default"]), async () => e.buildDashboardRuntimeStatusPayload(a, {
+      const s = n?.db || e.getDB(a), i = n?.kv || e.getKV(a), c = se(n?.config || await pe(a)), l = We(a), d = n?.forceRefresh === !0, u = Math.max(0, Number(n.nowMs) || $()), f = await Mt(tt(["runtime_status", d ? "force" : "default"]), async () => e.buildDashboardRuntimeStatusPayload(a, {
         kv: i,
         db: s,
         config: c,
@@ -19760,7 +19779,7 @@ function Fh(o = {}, e = {}) {
       };
     },
     async getDashboardSnapshotPayload(a, n = {}) {
-      const s = n?.db || e.getDB(a), i = n?.kv || e.getKV(a), c = n?.ctx || null, l = se(n?.config || await pe(a)), d = n?.forceRefresh === !0, u = Math.max(0, Number(n.nowMs) || B()), f = n?.dayWindow || lt(new Date(u), l.scheduleUtcOffsetMinutes), m = String(l.cfZoneId || "").trim(), p = oo(m, f.dateKey), g = s ? await e.getCfDashboardCacheEntry(s, p, {
+      const s = n?.db || e.getDB(a), i = n?.kv || e.getKV(a), c = n?.ctx || null, l = se(n?.config || await pe(a)), d = n?.forceRefresh === !0, u = Math.max(0, Number(n.nowMs) || $()), f = n?.dayWindow || lt(new Date(u), l.scheduleUtcOffsetMinutes), m = String(l.cfZoneId || "").trim(), p = oo(m, f.dateKey), g = s ? await e.getCfDashboardCacheEntry(s, p, {
         nowMs: u,
         includeExpired: !0
       }) : null;
@@ -19840,7 +19859,7 @@ function Fh(o = {}, e = {}) {
     async getDashboardCachedSnapshotPayload(a, n = {}) {
       const s = n?.db || e.getDB(a);
       if (!s) return null;
-      const i = se(n?.config || await pe(a)), c = Math.max(0, Number(n.nowMs) || B()), l = lt(new Date(c), i.scheduleUtcOffsetMinutes), d = oo(String(i.cfZoneId || "").trim(), l.dateKey), u = await e.getCfDashboardCacheEntry(s, d, {
+      const i = se(n?.config || await pe(a)), c = Math.max(0, Number(n.nowMs) || $()), l = lt(new Date(c), i.scheduleUtcOffsetMinutes), d = oo(String(i.cfZoneId || "").trim(), l.dateKey), u = await e.getCfDashboardCacheEntry(s, d, {
         nowMs: c,
         includeExpired: !0
       });
@@ -19859,7 +19878,7 @@ function Fh(o = {}, e = {}) {
         kv: Cr("KV", "未配置 Cloudflare 账号联动", "请先在账号设置中填写 Cloudflare 账号 ID 与 API 令牌。"),
         d1: Cr("D1", "未配置 Cloudflare 账号联动", "请先在账号设置中填写 Cloudflare 账号 ID 与 API 令牌。")
       };
-      const m = B(), p = me(i.cfQuotaPlanCacheMinutes, H.Defaults.CfQuotaPlanCacheMinutes, 1, 1440), g = p * 60 * 1e3;
+      const m = $(), p = me(i.cfQuotaPlanCacheMinutes, H.Defaults.CfQuotaPlanCacheMinutes, 1, 1440), g = p * 60 * 1e3;
       let h;
       try {
         h = await e.loadCfRuntimeCachePayload(s, {
@@ -19870,7 +19889,7 @@ function Fh(o = {}, e = {}) {
           nowMs: m,
           skipCacheRead: c,
           loader: async () => {
-            const T = Mc(await Uc(l, d)), [C, D] = await Promise.all([u ? ge(Zf(l, u, d), "cf_runtime.plan_profile.kv_details", {
+            const T = Mc(await Uc(l, d)), [C, D] = await Promise.all([u ? ge(em(l, u, d), "cf_runtime.plan_profile.kv_details", {
               accountId: l,
               namespaceId: u
             }, null) : null, f ? ge(Ms(l, f, d), "cf_runtime.plan_profile.d1_details", {
@@ -19890,13 +19909,13 @@ function Fh(o = {}, e = {}) {
           }
         });
       } catch (T) {
-        const C = $t(T);
+        const C = Bt(T);
         return {
           kv: wr("KV", "Cloudflare 计划信息读取失败", C),
           d1: wr("D1", "Cloudflare 计划信息读取失败", C)
         };
       }
-      const y = $(h?.payload) ? h.payload : {}, _ = {
+      const y = B(h?.payload) ? h.payload : {}, _ = {
         ...to({
           usageModel: y.usageModel || y.planClass,
           override: i.cfQuotaPlanOverride
@@ -19905,7 +19924,7 @@ function Fh(o = {}, e = {}) {
           kv: { namespaceTitle: String(y?.resourceMeta?.kv?.namespaceTitle || "").trim() },
           d1: { databaseName: String(y?.resourceMeta?.d1?.databaseName || "").trim() }
         }
-      }, S = Xf(_.planClass), [R, b] = await Promise.all([(async () => {
+      }, S = Yf(_.planClass), [R, b] = await Promise.all([(async () => {
         if (!u) return Cr("KV", "未配置 KV Namespace", "请在账号设置中填写 Cloudflare KV Namespace ID。");
         try {
           const T = await e.loadCfRuntimeCachePayload(s, {
@@ -19916,7 +19935,7 @@ function Fh(o = {}, e = {}) {
             nowMs: m,
             skipCacheRead: c,
             loader: async () => ({
-              ...await em({
+              ...await tm({
                 accountId: l,
                 apiToken: d,
                 namespaceId: u,
@@ -19934,7 +19953,7 @@ function Fh(o = {}, e = {}) {
             nowTimestamp: m
           });
         } catch (T) {
-          return wr("KV", "KV 指标读取失败", $t(T));
+          return wr("KV", "KV 指标读取失败", Bt(T));
         }
       })(), (async () => {
         if (!f) return Cr("D1", "未配置 D1 数据库", "请在账号设置中填写 Cloudflare D1 Database ID。");
@@ -19947,7 +19966,7 @@ function Fh(o = {}, e = {}) {
             nowMs: m,
             skipCacheRead: c,
             loader: async () => {
-              const [C, D] = await Promise.all([tm({
+              const [C, D] = await Promise.all([rm({
                 accountId: l,
                 apiToken: d,
                 databaseId: f,
@@ -19969,7 +19988,7 @@ function Fh(o = {}, e = {}) {
             nowTimestamp: m
           });
         } catch (T) {
-          return wr("D1", "D1 指标读取失败", $t(T));
+          return wr("D1", "D1 指标读取失败", Bt(T));
         }
       })()]);
       return {
@@ -19979,23 +19998,23 @@ function Fh(o = {}, e = {}) {
     }
   };
 }
-function Uh(o = {}, e = {}) {
+function kh(o = {}, e = {}) {
   return {
-    ...Mh(o, e),
     ...Ph(o, e),
     ...xh(o, e),
     ...Oh(o, e),
     ...vh(o, e),
-    ...Fh(o, e)
+    ...Fh(o, e),
+    ...Uh(o, e)
   };
 }
-function kh(o = {}, e = {}) {
+function Hh(o = {}, e = {}) {
   return {
     getKV(t) {
       return Ia(t);
     },
     getDB(t) {
-      return nf(t);
+      return of(t);
     },
     buildD1CreateTableSql(t, r = t, a = {}) {
       const n = fe(r), s = `CREATE TABLE${a.ifNotExists === !0 ? " IF NOT EXISTS" : ""}`, i = {
@@ -20054,7 +20073,7 @@ function kh(o = {}, e = {}) {
     },
     async signD1SchemaAttestation(t, r = {}) {
       const a = String(t?.JWT_SECRET || "").trim();
-      return a ? await yt(a, e.buildD1SchemaAttestationPayload(r)) : "";
+      return a ? await St(a, e.buildD1SchemaAttestationPayload(r)) : "";
     },
     async readD1SchemaMeta(t) {
       try {
@@ -20136,7 +20155,7 @@ function kh(o = {}, e = {}) {
       };
     },
     async acquireD1SchemaRepairLease(t, r, a = {}) {
-      const n = Math.max(0, Number(a.nowMs ?? B()) || 0), s = n + md, i = await t.prepare(`INSERT INTO ${fe(e.D1_SCHEMA_META_TABLE)} (scope, contract_version, contract_hash, schema_fingerprint, schema_cookie, last_plan_hash, verified_at, attestation, migration_owner, lease_expires_at)
+      const n = Math.max(0, Number(a.nowMs ?? $()) || 0), s = n + pd, i = await t.prepare(`INSERT INTO ${fe(e.D1_SCHEMA_META_TABLE)} (scope, contract_version, contract_hash, schema_fingerprint, schema_cookie, last_plan_hash, verified_at, attestation, migration_owner, lease_expires_at)
         VALUES ('main', 0, '', '', 0, '', '', '', ?, ?)
         ON CONFLICT(scope) DO UPDATE SET migration_owner = excluded.migration_owner, lease_expires_at = excluded.lease_expires_at
         WHERE ${fe(e.D1_SCHEMA_META_TABLE)}.migration_owner IS NULL OR ${fe(e.D1_SCHEMA_META_TABLE)}.lease_expires_at IS NULL OR ${fe(e.D1_SCHEMA_META_TABLE)}.lease_expires_at < ? OR ${fe(e.D1_SCHEMA_META_TABLE)}.migration_owner = excluded.migration_owner`).bind(r, s, n).run();
@@ -20375,11 +20394,11 @@ function kh(o = {}, e = {}) {
     },
     isD1SchemaReadyCached(t, r) {
       const a = e.getD1SchemaReadyState(t);
-      return !!a && (Number(a.get(String(r || ""))) || 0) > B();
+      return !!a && (Number(a.get(String(r || ""))) || 0) > $();
     },
     markD1SchemaReady(t, r) {
       const a = e.getD1SchemaReadyState(t);
-      a && a.set(String(r || ""), B() + Math.max(1e3, Number(H.Defaults.D1SchemaReadyTtlMs) || 1e3));
+      a && a.set(String(r || ""), $() + Math.max(1e3, Number(H.Defaults.D1SchemaReadyTtlMs) || 1e3));
     },
     clearD1SchemaReady(t, r = []) {
       const a = ae.D1SchemaReadyState.get(t);
@@ -20392,7 +20411,7 @@ function kh(o = {}, e = {}) {
       for (const s of n) a.delete(s);
     },
     normalizeRevisionMeta(t, r) {
-      const a = $(t) ? t : {}, n = $(r) ? r : {}, s = String(a.updatedAt || n.updatedAt || "").trim(), i = String(a.hash || n.hash || "").trim();
+      const a = B(t) ? t : {}, n = B(r) ? r : {}, s = String(a.updatedAt || n.updatedAt || "").trim(), i = String(a.hash || n.hash || "").trim();
       return {
         ...n,
         ...a,
@@ -20412,7 +20431,7 @@ function kh(o = {}, e = {}) {
     async readRevisionMetaForRead(t, r, a) {
       if (!t || !r) return null;
       const n = await De(t, r, { type: "json" });
-      return $(n) ? e.normalizeRevisionMeta(n, a) : null;
+      return B(n) ? e.normalizeRevisionMeta(n, a) : null;
     },
     async writeRevisionMeta(t, r, a, n = null) {
       if (!t || !r) return a;
@@ -20456,23 +20475,23 @@ function kh(o = {}, e = {}) {
     },
     async getNodesRevision(t, r = {}) {
       if (!t) return "";
-      const a = be(t), n = B();
+      const a = be(t), n = $();
       if (r.forceFresh !== !0 && a.NodesRevisionCache?.loaded === !0 && a.NodesRevisionCache.exp > n) return String(a.NodesRevisionCache.revision || "").trim();
       const s = a.NodesRevisionCacheGeneration;
       return await pn(a.SingleFlightTasks, tt(["nodes_revision", s]), async () => {
         const i = a.NodesRevisionCache;
-        if (r.forceFresh !== !0 && i?.loaded === !0 && i.exp > B()) return String(i.revision || "").trim();
+        if (r.forceFresh !== !0 && i?.loaded === !0 && i.exp > $()) return String(i.revision || "").trim();
         let c = null;
         try {
           c = await t.get(e.NODES_INDEX_META_KEY, { type: "json" });
         } catch {
           return "";
         }
-        const l = $(c) ? String(c.revision || "").trim() : "";
+        const l = B(c) ? String(c.revision || "").trim() : "";
         return a.NodesRevisionCacheGeneration === s && (a.NodesRevisionCache = {
           loaded: !0,
           revision: l,
-          exp: B() + H.Defaults.NodesRevisionCacheTtlMs
+          exp: $() + H.Defaults.NodesRevisionCacheTtlMs
         }), l;
       });
     },
@@ -20543,7 +20562,7 @@ function kh(o = {}, e = {}) {
     }
   };
 }
-function Hh(o = {}, e = {}) {
+function $h(o = {}, e = {}) {
   return {
     async hasLogsFtsTable(t) {
       if (!t) return !1;
@@ -21022,7 +21041,7 @@ function Hh(o = {}, e = {}) {
         const l = /* @__PURE__ */ new Error("JWT_SECRET is required to sign the D1 schema repair plan");
         throw l.code = "SERVER_MISCONFIGURED", l.status = 503, l;
       }
-      const s = Math.max(0, Math.floor(Number(a.nowMs ?? B()) / 1e3)), i = s + Math.floor(fd / 1e3), c = Sa(JSON.stringify({
+      const s = Math.max(0, Math.floor(Number(a.nowMs ?? $()) / 1e3)), i = s + Math.floor(md / 1e3), c = Sa(JSON.stringify({
         version: Fa,
         scope: "d1_schema_repair",
         phase: String(r?.phase || ""),
@@ -21036,7 +21055,7 @@ function Hh(o = {}, e = {}) {
         expiresAt: i
       }));
       return {
-        token: `${c}.${await yt(n, c)}`,
+        token: `${c}.${await St(n, c)}`,
         expiresAt: i
       };
     },
@@ -21055,14 +21074,14 @@ function Hh(o = {}, e = {}) {
       const l = i.indexOf(".");
       if (l <= 0 || l === i.length - 1) throw c("invalid_token");
       const d = i.slice(0, l);
-      if (i.slice(l + 1) !== await yt(s, d)) throw c("invalid_signature");
+      if (i.slice(l + 1) !== await St(s, d)) throw c("invalid_signature");
       let u = null;
       try {
         u = JSON.parse(Xr(d));
       } catch {
       }
-      if (!$(u) || u.version !== Fa || u.scope !== "d1_schema_repair" || u.phase !== "destructive") throw c("invalid_payload");
-      const f = Math.max(0, Math.floor(Number(n.nowMs ?? B()) / 1e3));
+      if (!B(u) || u.version !== Fa || u.scope !== "d1_schema_repair" || u.phase !== "destructive") throw c("invalid_payload");
+      const f = Math.max(0, Math.floor(Number(n.nowMs ?? $()) / 1e3));
       if (Number(u.expiresAt) <= f) throw c("expired", { expiresAt: Number(u.expiresAt) || 0 });
       if (String(u.planHash || "") !== String(a?.planHash || "") || String(u.schemaFingerprint || "") !== String(a?.schemaFingerprint || "") || Number(u.schemaCookie) !== Number(a?.schemaCookie) || String(u.contractHash || "") !== String(a?.contractHash || "") || Number(u.contractVersion) !== Number(a?.contractVersion)) throw c("schema_changed", {
         previewPlanHash: String(u.planHash || ""),
@@ -21297,7 +21316,7 @@ function Hh(o = {}, e = {}) {
         if (s.steps.find((w) => w.kind === "create_table" && w.target === e.D1_SCHEMA_META_TABLE && w.risk !== "high") && (await t.prepare(e.buildD1CreateTableSql(e.D1_SCHEMA_META_TABLE, e.D1_SCHEMA_META_TABLE, { ifNotExists: !0 })).run(), d.push({
           kind: "create_table",
           target: e.D1_SCHEMA_META_TABLE
-        })), (s.phase === "safe" || s.phase === "destructive") && (u = String(globalThis.crypto?.randomUUID?.() || `${B()}-${Math.random()}`), await e.acquireD1SchemaRepairLease(t, u)), s.phase === "destructive") {
+        })), (s.phase === "safe" || s.phase === "destructive") && (u = String(globalThis.crypto?.randomUUID?.() || `${$()}-${Math.random()}`), await e.acquireD1SchemaRepairLease(t, u)), s.phase === "destructive") {
           const w = await e.buildD1SchemaRepairPlan(t);
           await e.verifyD1SchemaRepairToken(r.env, r.repairToken, w);
         }
@@ -21440,7 +21459,7 @@ function Hh(o = {}, e = {}) {
         } catch {
         }
         if (f && typeof f == "object" && (f.details = {
-          ...$(f.details) ? f.details : {},
+          ...B(f.details) ? f.details : {},
           executedSteps: d,
           remainingIssues: m,
           recoveryBookmark: String(c?.bookmark || ""),
@@ -21448,7 +21467,7 @@ function Hh(o = {}, e = {}) {
         }), String(f?.code || "").startsWith("D1_SCHEMA_REPAIR_")) throw f;
         const p = new Error(le(f, "D1 schema repair failed"));
         throw p.code = "D1_SCHEMA_REPAIR_FAILED", p.status = 503, p.details = {
-          ...$(f?.details) ? f.details : {},
+          ...B(f?.details) ? f.details : {},
           phase: "execution"
         }, p;
       } finally {
@@ -21464,7 +21483,7 @@ function Hh(o = {}, e = {}) {
         probedAt: /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString()
       };
       const a = te.LogsReadinessProbeCache.get(t), n = Math.max(1e3, Number(r.maxAgeMs) || 15e3);
-      if (r.force !== !0 && a && B() - a.ts < n) return a.data;
+      if (r.force !== !0 && a && $() - a.ts < n) return a.data;
       const [s, i, c] = await Promise.all([
         e.hasLogsBaseTable(t),
         e.isLogsFtsReady(t),
@@ -21476,7 +21495,7 @@ function Hh(o = {}, e = {}) {
         probedAt: /* @__PURE__ */ (/* @__PURE__ */ new Date()).toISOString()
       };
       return te.LogsReadinessProbeCache.set(t, {
-        ts: B(),
+        ts: $(),
         data: l
       }), l;
     },
@@ -21542,7 +21561,7 @@ function Bh(o = {}, e = {}) {
     }
   };
 }
-function $h(o = {}, e = {}) {
+function Kh(o = {}, e = {}) {
   return {
     normalizeD1SchemaProfile(t = "") {
       const r = String(t || "").trim().toLowerCase();
@@ -21631,7 +21650,7 @@ function $h(o = {}, e = {}) {
       };
       if (c) {
         const f = await c.run();
-        $(f) && (u = {
+        B(f) && (u = {
           migratedRows: Math.max(0, Number(f.migratedRows) || 0),
           droppedTriggers: Math.max(0, Number(f.droppedTriggers) || 0),
           rebuilt: f.rebuilt === !0,
@@ -21653,15 +21672,15 @@ function $h(o = {}, e = {}) {
     }
   };
 }
-function Kh(o = {}, e = {}) {
+function zh(o = {}, e = {}) {
   return {
-    ...kh(o, e),
     ...Hh(o, e),
+    ...$h(o, e),
     ...Bh(o, e),
-    ...$h(o, e)
+    ...Kh(o, e)
   };
 }
-function zh() {
+function Wh() {
   const o = {
     createSummary(e = {}, t = "manual", r = {}) {
       return {
@@ -21787,7 +21806,7 @@ function zh() {
     },
     async runBudgetedDeleteScopes(e = [], t = {}, r = async (n) => {
     }, a = {}) {
-      const n = Number(a.startedAt) || B();
+      const n = Number(a.startedAt) || $();
       let s = 0, i = "", c = [...e];
       for (; c.length > 0 && !i; ) {
         const u = [];
@@ -21796,7 +21815,7 @@ function zh() {
             i = "row_limit";
             break;
           }
-          if (B() - n >= Or) {
+          if ($() - n >= Or) {
             i = "time_limit";
             break;
           }
@@ -21808,7 +21827,7 @@ function zh() {
       }
       const l = [];
       for (const u of e) await o.hasScopeRows(u) && l.push(u.key);
-      const d = Math.max(0, B() - n);
+      const d = Math.max(0, $() - n);
       return !i && l.length > 0 && (i = d >= Or ? "time_limit" : s >= Oa ? "row_limit" : ""), {
         hasMore: l.length > 0,
         remainingScopes: l,
@@ -21835,7 +21854,7 @@ function zh() {
   };
   return o;
 }
-function Wh() {
+function Gh() {
   return {
     async readBoundedCount(o, e, t = "", r = []) {
       const a = String(t || "").trim(), n = `SELECT COUNT(*) AS total FROM (SELECT 1 FROM ${e}${a ? ` WHERE ${a}` : ""} LIMIT ${va + 1})`, s = await o.prepare(n).bind(...r).first(), i = Math.max(0, Number(s?.total ?? s?.count) || 0);
@@ -21846,7 +21865,7 @@ function Wh() {
       };
     },
     buildContext(o = {}, e = {}) {
-      const t = String(e.mode || "manual").trim().toLowerCase() === "scheduled" ? "scheduled" : "manual", r = it(e.maintenanceMode, t), a = e.scheduledNow instanceof Date ? new Date(e.scheduledNow.getTime()) : new Date(e.scheduledNow || B()), n = Number(e.nowMs) || (t === "scheduled" ? a.getTime() : B()), s = me(o.logRetentionDays, H.Defaults.LogRetentionDays, 1, H.Defaults.LogRetentionDaysMax), i = Math.max(0, n - s * 24 * 60 * 60 * 1e3), c = ke(o.scheduleUtcOffsetMinutes), l = $(e.dayWindow) ? e.dayWindow : lt(a, o.scheduleUtcOffsetMinutes);
+      const t = String(e.mode || "manual").trim().toLowerCase() === "scheduled" ? "scheduled" : "manual", r = it(e.maintenanceMode, t), a = e.scheduledNow instanceof Date ? new Date(e.scheduledNow.getTime()) : new Date(e.scheduledNow || $()), n = Number(e.nowMs) || (t === "scheduled" ? a.getTime() : $()), s = me(o.logRetentionDays, H.Defaults.LogRetentionDays, 1, H.Defaults.LogRetentionDaysMax), i = Math.max(0, n - s * 24 * 60 * 60 * 1e3), c = ke(o.scheduleUtcOffsetMinutes), l = B(e.dayWindow) ? e.dayWindow : lt(a, o.scheduleUtcOffsetMinutes);
       return {
         mode: t,
         maintenanceMode: r,
@@ -21861,7 +21880,7 @@ function Wh() {
         statsStartTs: Number(e.statsStartTs ?? l?.startTs) || 0,
         statsEndTs: Number(e.statsEndTs ?? l?.endTs) || 0,
         statsUtcOffsetMinutes: ke(e.statsUtcOffsetMinutes ?? l?.utcOffsetMinutes ?? o.scheduleUtcOffsetMinutes),
-        previousScheduledState: $(e.previousScheduledState) ? e.previousScheduledState : {},
+        previousScheduledState: B(e.previousScheduledState) ? e.previousScheduledState : {},
         previousD1State: null,
         lastFtsRebuildAt: "",
         lastOptimizeAt: ""
@@ -21924,7 +21943,7 @@ function Wh() {
       };
     },
     buildFlags(o, e, t, r) {
-      const a = t.deletedExpiredLogCount > 0, n = bm(e.maintenanceMode, e.mode), s = o.shouldRunLogsFtsRebuild(e.lastFtsRebuildAt, { nowMs: e.nowTimestamp }), i = (!t.ftsReady || n || a) && s, c = t.preservedLogCount > dd || t.preservedLogCountExceedsLimit === !0, l = i && !c, d = n ? !0 : a && o.shouldRunLogsOptimize(e.lastOptimizeAt, { nowMs: e.nowTimestamp }), u = n || t.statsUtcOffsetMinutes !== e.utcOffsetMinutes;
+      const a = t.deletedExpiredLogCount > 0, n = Em(e.maintenanceMode, e.mode), s = o.shouldRunLogsFtsRebuild(e.lastFtsRebuildAt, { nowMs: e.nowTimestamp }), i = (!t.ftsReady || n || a) && s, c = t.preservedLogCount > fd || t.preservedLogCountExceedsLimit === !0, l = i && !c, d = n ? !0 : a && o.shouldRunLogsOptimize(e.lastOptimizeAt, { nowMs: e.nowTimestamp }), u = n || t.statsUtcOffsetMinutes !== e.utcOffsetMinutes;
       return {
         deleteExpiredLogs: a,
         deleteExpiredLocks: t.deletedExpiredLockCount > 0,
@@ -21947,31 +21966,31 @@ function Wh() {
       };
     },
     buildPreview(o, e, t, r) {
-      const a = [], n = xf(e.d1DnsIpPoolSources);
+      const a = [], n = Of(e.d1DnsIpPoolSources);
       Re(a, e.deletedExpiredLogCount > 0, "proxy_logs", "超保留期 proxy_logs 日志", [], e.deletedExpiredLogCount, `只会删除早于 ${new Date(o.retentionCutoffMs).toISOString()} 的日志。`), Re(a, e.deletedExpiredLockCount > 0, "sys_locks", "过期 sys_locks 定时租约", [], e.deletedExpiredLockCount, "只会删除 expires_at 已过期的租约记录。"), Re(a, e.deletedExpiredFetchCacheCount > 0, "dns_ip_pool_fetch_cache", "过期 dns_ip_pool_fetch_cache 聚合缓存", [], e.deletedExpiredFetchCacheCount, "只会删除 expires_at 已过期的 API 抓取聚合缓存。"), Re(a, e.deletedExpiredProbeCacheCount > 0, "dns_ip_probe_cache", "过期 dns_ip_probe_cache 探测缓存", [], e.deletedExpiredProbeCacheCount, "只会删除 expires_at 已过期的探测缓存。"), Re(a, e.deletedExpiredAuthFailureCount > 0, "auth_failures", "过期 auth_failures 登录失败计数", [], e.deletedExpiredAuthFailureCount, "只会删除 expires_at 已过期的登录失败计数。"), Re(a, e.deletedExpiredDashboardCacheCount > 0, "cf_dashboard_cache", "过期 cf_dashboard_cache 仪表盘缓存", [], e.deletedExpiredDashboardCacheCount, "只会删除 expires_at 已过期的仪表盘缓存。"), Re(a, e.deletedExpiredRuntimeCacheCount > 0, "cf_runtime_cache", "过期 cf_runtime_cache 运行缓存", [], e.deletedExpiredRuntimeCacheCount, "只会删除 expires_at 已过期的运行缓存。"), Re(a, e.deletedExpiredStatsHourlyCount > 0, "proxy_stats_hourly_expired", "过期 proxy_stats_hourly 日期桶", [], e.deletedExpiredStatsHourlyCount, `只删除早于边界日 ${e.statsRetentionBoundaryDate} 的统计桶。`);
       const s = [
-        mt("proxy_stats_hourly", "proxy_stats_hourly 统计表", [], {
+        pt("proxy_stats_hourly", "proxy_stats_hourly 统计表", [], {
           count: Math.max(1, e.statsHourlyRowCount),
           note: r.rebuildStatsHourly ? `会清空当前统计（当前行数 ${e.statsHourlyRowCount}），并从后续新日志重新累计，不扫描历史日志。` : `保留当前统计，仅分页删除保留期边界前的日期桶（当前行数 ${e.statsHourlyRowCount}）。`
         }),
-        mt("proxy_logs_fts", "proxy_logs_fts 全文索引", [], {
+        pt("proxy_logs_fts", "proxy_logs_fts 全文索引", [], {
           count: Math.max(1, e.preservedLogCount),
           note: r.ftsRebuildDeferredReason === "deferred_size_guard" ? "基础日志超过 10000 行，本轮不会自动 rebuild。" : e.ftsReady ? "仅在无清理积压、预算有余量且满足最小间隔时重建。" : "当前未检测到 FTS 表，整理时会按资源预算决定是否补建。"
         }),
-        mt("scheduled_d1_tidy", "scheduled.d1Tidy 运行状态", ["scheduled.d1Tidy"], {
+        pt("scheduled_d1_tidy", "scheduled.d1Tidy 运行状态", ["scheduled.d1Tidy"], {
           count: 1,
           note: "整理完成后会写入一份新的运行状态摘要。"
         })
       ], i = [
-        mt("proxy_logs_retained", "保留期内 proxy_logs 日志", [], {
+        pt("proxy_logs_retained", "保留期内 proxy_logs 日志", [], {
           count: e.preservedLogCount,
           note: `会保留最近 ${o.retentionDays} 天的日志。`
         }),
-        mt("dns_ip_pool_items", "dns_ip_pool_items 共享 IP 池", [], {
+        pt("dns_ip_pool_items", "dns_ip_pool_items 共享 IP 池", [], {
           count: e.dnsIpPoolItemCount,
           note: "不会删除 dns_ip_pool_items。"
         }),
-        mt("sys_status", "sys_status 运行状态", [], {
+        pt("sys_status", "sys_status 运行状态", [], {
           count: e.sysStatusCount,
           note: "不会删除 sys_status 中的有效运行状态。"
         })
@@ -22027,13 +22046,13 @@ function Wh() {
     }
   };
 }
-var Gh = Object.freeze({
+var Vh = Object.freeze({
   PREFIX: "node:",
   CONFIG_KEY: "sys:theme",
   NODES_INDEX_KEY: "sys:nodes_index:v1",
   NODES_SUMMARY_INDEX_KEY: "sys:nodes_index_full:v2",
-  ADMIN_INDEX_UPLOAD_PREFIX: $u,
-  ADMIN_ACTIVE_INDEX_KEY: Ku,
+  ADMIN_INDEX_UPLOAD_PREFIX: Ku,
+  ADMIN_ACTIVE_INDEX_KEY: zu,
   LEGACY_OPS_STATUS_KEY: "sys:ops_status:v1",
   LEGACY_SCHEDULED_LOCK_KEY: "sys:scheduled_lock:v1",
   WORKER_PLACEMENT_REGION_OVERRIDE_PREFIX: "sys:worker_placement_region:v1:",
@@ -22073,14 +22092,14 @@ var Gh = Object.freeze({
     dnsIpPool: "sys:ops_status:dns_ip_pool:v1"
   })
 });
-function Vh(o = {}) {
+function jh(o = {}) {
   const { nodeRepository: e } = o;
   return {
     async getNodesList(t, r) {
       const a = e.getKV(t);
       if (!a) return [];
       const n = be(a);
-      if (n.NodesListCache && n.NodesListCache.exp > B()) return n.NodesListCache.data;
+      if (n.NodesListCache && n.NodesListCache.exp > $()) return n.NodesListCache.data;
       const s = await e.getNodesSummaryIndex(a, { ctx: r });
       if (Array.isArray(s)) return s;
       const i = await e.rebuildNodeIndexesFromKv(a, { ctx: r });
@@ -22090,7 +22109,7 @@ function Vh(o = {}) {
       const a = e.getKV(t);
       if (!a) return [];
       const n = be(a);
-      if (n.NodesListCache && n.NodesListCache.exp > B()) return n.NodesListCache.data;
+      if (n.NodesListCache && n.NodesListCache.exp > $()) return n.NodesListCache.data;
       const s = await e.getNodesSummaryIndexStrict(a, { ctx: r });
       if (Array.isArray(s)) return s;
       const i = await e.rebuildNodeIndexesFromKvStrict(a, { ctx: r });
@@ -22098,10 +22117,10 @@ function Vh(o = {}) {
     },
     async invalidateList(t, r = null) {
       const a = e.getKV(r), n = be(a);
-      n.NodesListCache = null, n.NodesIndexCache = null, dr(a);
+      n.NodesListCache = null, n.NodesIndexCache = null, fr(a);
     },
     maybeCleanup(t = null) {
-      const r = t ? be(e.getKV(t)) : _t.current(), a = B(), n = r.CleanupState;
+      const r = t ? be(e.getKV(t)) : bt.current(), a = $(), n = r.CleanupState;
       if (a - (n.lastRunAt || 0) < H.Defaults.CleanupMinIntervalMs) return;
       n.lastRunAt = a;
       const s = H.Defaults.CleanupBudgetMs, i = H.Defaults.CleanupChunkSize, c = n.iterators || (n.iterators = {
@@ -22118,7 +22137,7 @@ function Vh(o = {}) {
         let h = p[m];
         h || (h = u.entries(), p[m] = h);
         let y = 0;
-        for (; y < i && (y === 0 || B() - l < s); ) {
+        for (; y < i && (y === 0 || $() - l < s); ) {
           const _ = h.next();
           if (_.done) {
             p[m] = null;
@@ -22139,7 +22158,7 @@ function Vh(o = {}) {
         d(qe.RateLimitCache, (u) => !u || u.resetAt < a, "rate"), n.phase = 4;
       else if (n.phase === 4) n.phase = 5;
       else if (n.phase === 5)
-        d(te.PlaybackInfoResponseCache, (u) => !u || (Number(u.expiresAt) || 0) <= a || !jl(u, Po), "playbackInfo", c), n.phase = 6;
+        d(te.PlaybackInfoResponseCache, (u) => !u || (Number(u.expiresAt) || 0) <= a || !ql(u, Po), "playbackInfo", c), n.phase = 6;
       else if (n.phase === 6)
         d(te.ProxyFailoverStateCache, (u) => {
           if (!u || typeof u != "object") return !0;
@@ -22162,18 +22181,18 @@ function Vh(o = {}) {
     }
   };
 }
-function jh(o = {}, e = {}) {
+function qh(o = {}, e = {}) {
   return {
     normalizeNodeIndex(t = []) {
       return [...new Set((Array.isArray(t) ? t : []).map((r) => String(r || "").toLowerCase().trim()).filter(Boolean))];
     },
     normalizeNodeSummaryPayload(t, r = {}) {
-      if (!$(r)) return null;
+      if (!B(r)) return null;
       const a = String(t || r.name || "").toLowerCase().trim();
       if (!a) return null;
       const n = e.normalizeLines(r.lines, r.target, r.port).slice(0, jn);
       if (!n.length) return null;
-      const s = e.resolveActiveLineId(r.activeLineId, n, Array.isArray(r.lines) ? r.lines : [], r.port), i = sr(r.entryMode);
+      const s = e.resolveActiveLineId(r.activeLineId, n, Array.isArray(r.lines) ? r.lines : [], r.port), i = ir(r.entryMode);
       return {
         name: a,
         cacheRevision: uo(a, r),
@@ -22207,21 +22226,21 @@ function jh(o = {}, e = {}) {
       return Z(e.buildComparableNodeSummary(t)) === Z(e.buildComparableNodeSummary(r));
     },
     hasLegacyNodeMirrorFields(t = {}) {
-      return $(t) ? Object.prototype.hasOwnProperty.call(t, "headers") || Object.prototype.hasOwnProperty.call(t, "target") || Object.prototype.hasOwnProperty.call(t, "port") || Object.prototype.hasOwnProperty.call(t, "schemaVersion") || Object.prototype.hasOwnProperty.call(t, "createdAt") || Object.prototype.hasOwnProperty.call(t, "updatedAt") || Object.prototype.hasOwnProperty.call(t, "remarkColor") || Object.prototype.hasOwnProperty.call(t, "wangpanDirectMode") || Object.prototype.hasOwnProperty.call(t, "wangpanMode") || [...ko, ...Ho].some((r) => Object.prototype.hasOwnProperty.call(t, r)) ? !0 : (Array.isArray(t.lines) ? t.lines : []).some((r) => $(r) ? Object.prototype.hasOwnProperty.call(r, "port") || Object.prototype.hasOwnProperty.call(r, "latencyMs") || Object.prototype.hasOwnProperty.call(r, "latencyUpdatedAt") : !1) : !1;
+      return B(t) ? Object.prototype.hasOwnProperty.call(t, "headers") || Object.prototype.hasOwnProperty.call(t, "target") || Object.prototype.hasOwnProperty.call(t, "port") || Object.prototype.hasOwnProperty.call(t, "schemaVersion") || Object.prototype.hasOwnProperty.call(t, "createdAt") || Object.prototype.hasOwnProperty.call(t, "updatedAt") || Object.prototype.hasOwnProperty.call(t, "remarkColor") || Object.prototype.hasOwnProperty.call(t, "wangpanDirectMode") || Object.prototype.hasOwnProperty.call(t, "wangpanMode") || [...ko, ...Ho].some((r) => Object.prototype.hasOwnProperty.call(t, r)) ? !0 : (Array.isArray(t.lines) ? t.lines : []).some((r) => B(r) ? Object.prototype.hasOwnProperty.call(r, "port") || Object.prototype.hasOwnProperty.call(r, "latencyMs") || Object.prototype.hasOwnProperty.call(r, "latencyUpdatedAt") : !1) : !1;
     },
     summaryEntryRequiresNodeEntityRebuild(t = {}) {
-      if (!$(t) || e.hasLegacyNodeMirrorFields(t)) return !0;
+      if (!B(t) || e.hasLegacyNodeMirrorFields(t)) return !0;
       const r = Array.isArray(t.lines) ? t.lines : [], a = e.normalizeLines(r, t.target, t.port);
       if (!a.length || r.length !== a.length) return !0;
       for (let n = 0; n < a.length; n += 1) {
         const s = r[n], i = a[n];
-        if (!$(s) || !$(i) || String(s.target || "").trim() !== String(i.target || "").trim()) return !0;
+        if (!B(s) || !B(i) || String(s.target || "").trim() !== String(i.target || "").trim()) return !0;
       }
       return String(t.activeLineId || "").trim() !== e.resolveActiveLineId(t.activeLineId, a, r, t.port);
     },
     buildNodeSummary(t, r = {}, a = {}) {
       const n = String(t || r.name || "").toLowerCase().trim();
-      if (!n || !$(r)) return {
+      if (!n || !B(r)) return {
         summary: null,
         changed: !1,
         legacyMirrorDetected: !1
@@ -22243,7 +22262,7 @@ function jh(o = {}, e = {}) {
       const r = [], a = /* @__PURE__ */ new Set();
       let n = !1, s = !1, i = !1;
       for (const c of Array.isArray(t) ? t : []) {
-        if (!$(c)) {
+        if (!B(c)) {
           n = !0, i = !0;
           continue;
         }
@@ -22267,19 +22286,19 @@ function jh(o = {}, e = {}) {
       };
     },
     primeNodeSummaryCaches(t = [], r = null) {
-      const a = be(r), n = Array.isArray(t) ? t.filter((i) => $(i) && i.name) : [], s = e.normalizeNodeIndex(n.map((i) => i.name));
+      const a = be(r), n = Array.isArray(t) ? t.filter((i) => B(i) && i.name) : [], s = e.normalizeNodeIndex(n.map((i) => i.name));
       return a.NodesListCache = {
         data: n.map((i) => ({ ...i })),
-        exp: B() + 6e4
+        exp: $() + 6e4
       }, a.NodesIndexCache = {
         data: s,
-        exp: B() + 6e4
+        exp: $() + 6e4
       }, n;
     },
     async getNodesSummaryIndex(t, r = {}) {
       if (!t) return null;
       const a = be(t);
-      if (r.useCache !== !1 && a.NodesListCache?.exp > B() && Array.isArray(a.NodesListCache.data)) return a.NodesListCache.data;
+      if (r.useCache !== !1 && a.NodesListCache?.exp > $() && Array.isArray(a.NodesListCache.data)) return a.NodesListCache.data;
       const n = a.NodesRevisionCacheGeneration;
       let s = null;
       try {
@@ -22299,7 +22318,7 @@ function jh(o = {}, e = {}) {
     async getNodesSummaryIndexStrict(t, r = {}) {
       if (!t) return null;
       const a = be(t);
-      if (r.useCache !== !1 && a.NodesListCache?.exp > B() && Array.isArray(a.NodesListCache.data)) return a.NodesListCache.data;
+      if (r.useCache !== !1 && a.NodesListCache?.exp > $() && Array.isArray(a.NodesListCache.data)) return a.NodesListCache.data;
       const n = a.NodesRevisionCacheGeneration, s = await De(t, e.NODES_SUMMARY_INDEX_KEY, { type: "json" });
       if (a.NodesRevisionCacheGeneration !== n) return Array.isArray(s) ? e.normalizeNodeSummaryIndex(s).nodes : [];
       if (!Array.isArray(s)) {
@@ -22338,7 +22357,7 @@ function jh(o = {}, e = {}) {
         n && n.waitUntil(g), await g;
       }
       const m = e.primeNodeSummaryCaches(i, a), p = f ? l : d;
-      return $s(p.revision, a), {
+      return Bs(p.revision, a), {
         summaries: m,
         meta: p
       };
@@ -22347,7 +22366,7 @@ function jh(o = {}, e = {}) {
       const { kv: a, ctx: n, syncLegacyIndex: s = !1 } = r, i = e.normalizeNodeSummaryIndex(t).nodes;
       if (!a) {
         const c = e.primeNodeSummaryCaches(i, a);
-        return dr(a), c;
+        return fr(a), c;
       }
       return await Dr(async () => (await e.commitNodesSummaryIndexMutation(i, {
         kv: a,
@@ -22429,7 +22448,7 @@ function jh(o = {}, e = {}) {
       if (!i || Je(i, r)) return null;
       const c = e.buildNodeSummary(i, r).summary;
       if (!c) return null;
-      const l = be(n), d = l.NodesListCache?.exp > B() && Array.isArray(l.NodesListCache.data) ? l.NodesListCache.data.find((u) => String(u?.name || "").toLowerCase().trim() === i) : null;
+      const l = be(n), d = l.NodesListCache?.exp > $() && Array.isArray(l.NodesListCache.data) ? l.NodesListCache.data.find((u) => String(u?.name || "").toLowerCase().trim() === i) : null;
       return d && e.areNodeSummariesEquivalent(d, c) ? d : await Dr(async () => {
         const u = await e.loadNodeSummariesForMutation(n, { ctx: s });
         let f = !1;
@@ -22455,12 +22474,12 @@ function jh(o = {}, e = {}) {
     async getNodesIndex(t) {
       if (!t) return [];
       const r = be(t);
-      if (r.NodesIndexCache?.exp > B() && Array.isArray(r.NodesIndexCache.data)) return [...r.NodesIndexCache.data];
-      if (r.NodesListCache?.exp > B() && Array.isArray(r.NodesListCache.data)) {
+      if (r.NodesIndexCache?.exp > $() && Array.isArray(r.NodesIndexCache.data)) return [...r.NodesIndexCache.data];
+      if (r.NodesListCache?.exp > $() && Array.isArray(r.NodesListCache.data)) {
         const s = e.normalizeNodeIndex(r.NodesListCache.data.map((i) => i?.name));
         return r.NodesIndexCache = {
           data: s,
-          exp: B() + 6e4
+          exp: $() + 6e4
         }, [...s];
       }
       const a = r.NodesRevisionCacheGeneration, n = e.normalizeNodeIndex(await t.get(e.NODES_INDEX_KEY, { type: "json" }) || []);
@@ -22471,7 +22490,7 @@ function jh(o = {}, e = {}) {
       }
       return r.NodesRevisionCacheGeneration === a && (r.NodesIndexCache = {
         data: n,
-        exp: B() + 6e4
+        exp: $() + 6e4
       }), [...n];
     },
     buildPlaybackRouteHotSignature(t, r = {}) {
@@ -22483,10 +22502,10 @@ function jh(o = {}, e = {}) {
     },
     buildPlaybackRouteHotSnapshot(t, r = {}, a = {}) {
       const n = String(t || "").toLowerCase().trim();
-      if (!n || !$(r) || Je(n, r)) return null;
+      if (!n || !B(r) || Je(n, r)) return null;
       const s = e.getOrderedNodeLines(r), i = (s.length ? s.map((m) => m?.target) : String(r.target || "").split(",").map((m) => m.trim()).filter(Boolean)).map((m) => hn(m)).filter(rt);
       if (!i.length) return null;
-      const c = Array.isArray(r.lines) ? r.lines.map((m) => $(m) ? { ...m } : m) : [], l = $(r.headers) ? { ...r.headers } : {}, d = {
+      const c = Array.isArray(r.lines) ? r.lines.map((m) => B(m) ? { ...m } : m) : [], l = B(r.headers) ? { ...r.headers } : {}, d = {
         ...r,
         lines: c,
         headers: l
@@ -22494,7 +22513,7 @@ function jh(o = {}, e = {}) {
       return {
         nodeName: n,
         cacheKey: u,
-        expiresAt: B() + nd,
+        expiresAt: $() + od,
         nodesRevision: String(a.nodesRevision || "").trim(),
         nodeCacheRevision: uo(n, d),
         orderedTargetSignature: f,
@@ -22515,7 +22534,7 @@ function jh(o = {}, e = {}) {
       const a = String(t || "").toLowerCase().trim();
       if (!a) return null;
       const n = be(r ? e.getKV(r) : null).PlaybackRouteHotCache, s = n.get(a);
-      return s ? Number(s.expiresAt) <= B() ? (n.delete(a), null) : (tn(n, a), s) : null;
+      return s ? Number(s.expiresAt) <= $() ? (n.delete(a), null) : (tn(n, a), s) : null;
     },
     async getVerifiedPlaybackRouteHotSnapshot(t, r) {
       const a = e.getKV(r), n = be(a), s = Fe(t, n), i = e.getPlaybackRouteHotSnapshot(t, r);
@@ -22526,7 +22545,7 @@ function jh(o = {}, e = {}) {
     },
     setPlaybackRouteHotSnapshot(t, r = {}, a = {}, n = null) {
       const s = e.buildPlaybackRouteHotSnapshot(t, r, a);
-      return s ? (Pe(be(n ? e.getKV(n) : null).PlaybackRouteHotCache, s.nodeName, s, cr), s) : null;
+      return s ? (Pe(be(n ? e.getKV(n) : null).PlaybackRouteHotCache, s.nodeName, s, lr), s) : null;
     },
     async primePlaybackRouteHotSnapshot(t, r = {}, a) {
       const n = e.getKV(a), s = be(n), i = Fe(t, s), c = n ? await e.getNodesRevision(n) : "";
@@ -22545,7 +22564,7 @@ function jh(o = {}, e = {}) {
         const c = String(i || "").toLowerCase().trim();
         c && (s.push(c), n.NodeCache.delete(c), n.PlaybackRouteHotCache.delete(c));
       }
-      s.length > 0 && (Ep(s, n), El(s), Rl(s)), r.invalidateList && (n.NodesListCache = null, n.NodesIndexCache = null, dr(a));
+      s.length > 0 && (Rp(s, n), Rl(s), Tl(s)), r.invalidateList && (n.NodesListCache = null, n.NodesIndexCache = null, fr(a));
     },
     async persistNodesIndex(t, r = {}) {
       const { kv: a, ctx: n, invalidateList: s = !1 } = r, i = be(a), c = e.normalizeNodeIndex(t);
@@ -22575,16 +22594,16 @@ function jh(o = {}, e = {}) {
         }
         return i.NodesIndexCache = {
           data: c,
-          exp: B() + 6e4
-        }, $s(f.revision, a), c;
+          exp: $() + 6e4
+        }, Bs(f.revision, a), c;
       }, a) : (i.NodesIndexCache = {
         data: c,
-        exp: B() + 6e4
-      }, dr(a), c);
+        exp: $() + 6e4
+      }, fr(a), c);
     }
   };
 }
-function qh(o = {}, e = {}) {
+function Xh(o = {}, e = {}) {
   return {
     getDnsRecordHistoryKey(t, r) {
       const a = encodeURIComponent(String(t || "").trim() || "default"), n = encodeURIComponent(String(r || "").trim() || "unknown");
@@ -22695,7 +22714,7 @@ function qh(o = {}, e = {}) {
     }
   };
 }
-function Xh(o = {}, e = {}) {
+function Yh(o = {}, e = {}) {
   return {
     buildLegacyConfigCacheKeys(...t) {
       const r = /* @__PURE__ */ new Set([Xo]);
@@ -22754,7 +22773,7 @@ function Xh(o = {}, e = {}) {
       const l = /* @__PURE__ */ new Set();
       for (; i < 1e3; ) {
         i += 1;
-        const d = await Of(t, s ? {
+        const d = await vf(t, s ? {
           prefix: a,
           cursor: s
         } : { prefix: a });
@@ -22817,9 +22836,9 @@ function Xh(o = {}, e = {}) {
       try {
         const a = JSON.parse(String(r));
         return {
-          config: se($(a) ? a : {}),
-          rawConfig: $(a) ? a : {},
-          hadMalformedValue: !$(a),
+          config: se(B(a) ? a : {}),
+          rawConfig: B(a) ? a : {},
+          hadMalformedValue: !B(a),
           source: "text_json",
           rawText: String(r)
         };
@@ -22918,7 +22937,7 @@ function Xh(o = {}, e = {}) {
     }
   };
 }
-function Yh(o = {}, e = {}) {
+function Jh(o = {}, e = {}) {
   return {
     createEmptyTidyPreview(t = "kv") {
       return {
@@ -23016,7 +23035,7 @@ function Yh(o = {}, e = {}) {
     },
     async collectKvTidyNodeMutations(t, r = [], a = {}, n = []) {
       const s = [], i = [];
-      let c = 0, l = 0, d = 0, u = 0, f = 0, m = 0, p = St(a.sourceDirectNodes || []);
+      let c = 0, l = 0, d = 0, u = 0, f = 0, m = 0, p = _t(a.sourceDirectNodes || []);
       const g = [];
       for (const y of r) {
         const _ = `${e.PREFIX}${y}`;
@@ -23031,15 +23050,15 @@ function Yh(o = {}, e = {}) {
             cause: le(C, "kv_read_failed")
           }, D;
         }
-        if (!$(S)) {
+        if (!B(S)) {
           const C = /* @__PURE__ */ new Error(`KV tidy found an invalid node entity: ${y}`);
           throw C.code = "KV_TIDY_NODE_INVALID", C.status = 409, C.details = {
             key: _,
             nodeName: y
           }, C;
         }
-        const R = jd(S);
-        R.shouldAddToSourceDirectNodes && (p = St([...p, y])), R.topLevelPortPresent && (d += 1), u += Number(R.linePortCount) || 0, R.defaultPortNodePresent && (f += 1), m += Number(R.defaultPortLineCount) || 0, l += R.legacyKeysPresent.length;
+        const R = qd(S);
+        R.shouldAddToSourceDirectNodes && (p = _t([...p, y])), R.topLevelPortPresent && (d += 1), u += Number(R.linePortCount) || 0, R.defaultPortNodePresent && (f += 1), m += Number(R.defaultPortLineCount) || 0, l += R.legacyKeysPresent.length;
         const { data: b, changed: T } = e.normalizeNode(y, S, { dropLegacyDirectRouting: !0 });
         i.push({
           name: y,
@@ -23082,22 +23101,22 @@ function Yh(o = {}, e = {}) {
       return ie(Z({
         scope: "kv",
         scannedKeys: [...new Set(Array.isArray(t?.scannedKeys) ? t.scannedKeys : [])].sort(),
-        revisions: $(t?.revisions) ? t.revisions : {},
+        revisions: B(t?.revisions) ? t.revisions : {},
         mutationPlan: r,
         rebuiltNodeSummaries: Array.isArray(t?.rebuiltNodeSummaries) ? t.rebuiltNodeSummaries : []
       }));
     }
   };
 }
-function Jh(o = {}, e = {}) {
+function Qh(o = {}, e = {}) {
   return {
-    ...jh(o, e),
     ...qh(o, e),
     ...Xh(o, e),
-    ...Yh(o, e)
+    ...Yh(o, e),
+    ...Jh(o, e)
   };
 }
-var Qh = class {
+var Zh = class {
   constructor({ configReader: o, httpService: e, nodeRouteReader: t, proxyApi: r }) {
     this.configReader = o, this.httpService = e, this.nodeRouteReader = t, this.proxyApi = r;
   }
@@ -23130,12 +23149,12 @@ var Qh = class {
   }
   #s(o, e) {
     const t = this.#t(o, e, "Not Found", 404);
-    return this.#o(t, ll());
+    return this.#o(t, ul());
   }
   async #n(o, e, t, r) {
     if (!o || o.status === 101) return o;
-    const a = await ng(t, e, r);
-    return a ? this.#o(o, sg(a)) : o;
+    const a = await og(t, e, r);
+    return a ? this.#o(o, ig(a)) : o;
   }
   #r(o) {
     const e = o.segments;
@@ -23149,7 +23168,7 @@ var Qh = class {
     if (!i) return null;
     const c = Je(o.root, i) ? "oversized_bypass" : "";
     if (c && (s = c), Ze(i?.entryMode)) return null;
-    const l = i.secret, d = Et(o.root, l), u = 1 + o.rootRaw.length, f = o.normalizedPathname.substring(u), m = Qs(f, o.requestUrl, d), p = m?.normalizedPath || f, g = `/${o.rootRaw}${p === "/" ? "/" : p}`, h = m ? g.split("/").filter(Boolean) : o.segments;
+    const l = i.secret, d = dt(o.root, l), u = 1 + o.rootRaw.length, f = o.normalizedPathname.substring(u), m = Qs(f, o.requestUrl, d), p = m?.normalizedPath || f, g = `/${o.rootRaw}${p === "/" ? "/" : p}`, h = m ? g.split("/").filter(Boolean) : o.segments;
     let y = u;
     if (l) {
       const T = h[1] || "";
@@ -23212,7 +23231,7 @@ var Qh = class {
     if (!l || !Ze(l?.entryMode)) return null;
     const d = Je(n, l) ? "oversized_bypass" : "";
     d && (c = d);
-    const u = Et(n, "", { entryMode: "kv_route" }), f = 1 + o.rootRaw.length, m = o.normalizedPathname.substring(f), p = Qs(m, o.requestUrl, u), g = p?.normalizedPath || m, h = `/${o.rootRaw}${g === "/" ? "/" : g}`, y = h.substring(f), _ = p ? (() => {
+    const u = dt(n, "", { entryMode: "kv_route" }), f = 1 + o.rootRaw.length, m = o.normalizedPathname.substring(f), p = Qs(m, o.requestUrl, u), g = p?.normalizedPath || m, h = `/${o.rootRaw}${g === "/" ? "/" : g}`, y = h.substring(f), _ = p ? (() => {
       const b = new URL(o.requestUrl.toString());
       return b.pathname = h, b;
     })() : o.requestUrl, S = ca(y);
@@ -23237,7 +23256,7 @@ var Qh = class {
     if (!ei(o?.normalizedPathname)) return null;
     const a = r.headers.get("Cookie") || "", n = String(Ca(a).get("legacy_proxy_ctx") || "").trim();
     if (!n) return null;
-    const s = await og(n, e, { requestHost: o.requestHost });
+    const s = await sg(n, e, { requestHost: o.requestHost });
     if (s?.ok !== !0) return { response: this.#s(r, e) };
     const i = String(s.payload?.node || "").trim().toLowerCase();
     if (!i) return { response: this.#s(r, e) };
@@ -23339,10 +23358,10 @@ var Qh = class {
     return this.#t(o, e, "Not Found", 404);
   }
 };
-function Zh(o) {
+function ey(o) {
   return Object.freeze({
     persistCloudflareDnsRecordsForHost(e) {
-      return Gm({
+      return Vm({
         ...e,
         dnsHistoryRepository: o
       });
@@ -23354,34 +23373,34 @@ function Zh(o) {
       });
     },
     buildDnsIpPoolWorkspacePreviewItems(e, t, r, a, n = {}) {
-      return cp(e, t, r, a, {
+      return lp(e, t, r, a, {
         ...n,
         probeRepository: o
       });
     },
     tryAcquireDnsIpPoolFetchRefreshLock(e, t) {
-      return mp({
-        ...e,
-        leaseRepository: o
-      }, t);
-    },
-    releaseDnsIpPoolFetchRefreshLock(e, t) {
       return pp({
         ...e,
         leaseRepository: o
       }, t);
     },
-    runDnsIpPoolSourcesLiveRefresh(e) {
+    releaseDnsIpPoolFetchRefreshLock(e, t) {
       return gp({
+        ...e,
+        leaseRepository: o
+      }, t);
+    },
+    runDnsIpPoolSourcesLiveRefresh(e) {
+      return hp({
         ...e,
         poolRepository: o
       });
     }
   });
 }
-function ey(o, e) {
+function ty(o, e) {
   const t = e.shellService, r = [
-    bp({
+    Ep({
       kernel: o,
       bindingPort: o,
       CacheManager: e.cacheManager,
@@ -23399,7 +23418,7 @@ function ey(o, e) {
       tryAcquireDnsIpPoolFetchRefreshLock: e.dns.tryAcquireDnsIpPoolFetchRefreshLock,
       withAdminShellRuntimeStatus: t.withAdminShellRuntimeStatus
     }),
-    Ig({
+    Mg({
       D1TidyExecutor: e.d1TidyExecutor,
       D1TidyPlanner: e.d1TidyPlanner,
       Logger: e.logger,
@@ -23407,48 +23426,48 @@ function ey(o, e) {
       normalizeAdminReleaseVendorManifestRecord: t.normalizeAdminReleaseVendorManifestRecord,
       validateAdminShellHtmlSource: t.validateAdminShellHtmlSource
     }, o),
-    jg({
+    qg({
       CacheManager: e.cacheManager,
       persistCloudflareDnsRecordsForHost: e.dns.persistCloudflareDnsRecordsForHost
     }, o),
-    Jg({
+    Qg({
       bindingPort: o,
       schemaReadinessPort: o,
       statusPersistence: o
     }),
-    Uh({
+    kh({
       CacheManager: e.cacheManager,
       withAdminShellRuntimeStatus: t.withAdminShellRuntimeStatus
     }, o),
-    Kh({}, o),
-    Jh({}, o)
+    zh({}, o),
+    Qh({}, o)
   ];
   for (const a of r) for (const [n, s] of Object.entries(a)) o[n] = s;
   return o;
 }
-var ty = "video.emos.best", ry = "emos", Un = "https://medb.lat/media/list/index?page_size=1", ay = 6e4, ny = 5e3;
-function oy(o) {
-  const e = $(o?.items?.[0]?.counts) ? o.items[0].counts : $(o?.counts) ? o.counts : null;
+var ry = "video.emos.best", ay = "emos", Un = "https://medb.lat/media/list/index?page_size=1", ny = 6e4, oy = 5e3;
+function sy(o) {
+  const e = B(o?.items?.[0]?.counts) ? o.items[0].counts : B(o?.counts) ? o.counts : null;
   return e ? {
     MovieCount: e.movie ?? 0,
     SeriesCount: e.series ?? 0,
     EpisodeCount: e.episode ?? 0
   } : null;
 }
-async function sy() {
+async function iy() {
   const o = te.MedbItemsCountsCache.get(Un);
-  if (o && o.expiresAt > B()) return o.counts;
-  const e = new AbortController(), t = setTimeout(() => e.abort("medb_counts_timeout"), ny);
+  if (o && o.expiresAt > $()) return o.counts;
+  const e = new AbortController(), t = setTimeout(() => e.abort("medb_counts_timeout"), oy);
   try {
     const r = await fetch(Un, {
       headers: { accept: "application/json" },
       signal: e.signal
     });
     if (!r.ok) return null;
-    const a = oy(await r.json());
+    const a = sy(await r.json());
     return a ? (te.MedbItemsCountsCache.set(Un, {
       counts: a,
-      expiresAt: B() + ay
+      expiresAt: $() + ny
     }), a) : null;
   } catch {
     return null;
@@ -23456,51 +23475,51 @@ async function sy() {
     clearTimeout(t);
   }
 }
-function iy(o, e) {
-  if (String(e || "").trim().toLowerCase() === ry) return !0;
+function cy(o, e) {
+  if (String(e || "").trim().toLowerCase() === ay) return !0;
   for (const t of Array.isArray(o?.lines) ? o.lines : []) {
     const r = String(t?.target || "").trim();
     if (r)
       try {
-        if (oe(new URL(r).hostname) === ty) return !0;
+        if (oe(new URL(r).hostname) === ry) return !0;
       } catch {
       }
   }
   return !1;
 }
-async function cy(o, e, t, r, a) {
-  if (o.method !== "GET" || String(re(a)).replace(/\/+$/, "").toLowerCase() !== "/emby/items/counts" || !iy(t, r)) return null;
-  const n = await sy();
+async function ly(o, e, t, r, a) {
+  if (o.method !== "GET" || String(re(a)).replace(/\/+$/, "").toLowerCase() !== "/emby/items/counts" || !cy(t, r)) return null;
+  const n = await iy();
   return n ? ee(n, 200, Zr(e, o)) : null;
 }
-function ly({ includeTestingSupport: o = !1 } = {}) {
-  const e = { ...Gh }, t = Object.freeze({ getRuntimeConfig: Le }), r = Vh({ nodeRepository: e }), a = Yg({ logRepository: e }), n = $f({
+function uy({ includeTestingSupport: o = !1 } = {}) {
+  const e = { ...Vh }, t = Object.freeze({ getRuntimeConfig: Le }), r = jh({ nodeRepository: e }), a = Jg({ logRepository: e }), n = Kf({
     indexRepository: e,
     statusPort: e
   });
-  ey(e, {
+  ty(e, {
     cacheManager: r,
-    d1TidyExecutor: zh(),
-    d1TidyPlanner: Wh(),
-    dns: Zh(e),
+    d1TidyExecutor: Wh(),
+    d1TidyPlanner: Gh(),
+    dns: ey(e),
     logger: a,
-    logQueryPlanner: qg(),
+    logQueryPlanner: Xg(),
     shellService: n
   });
-  const s = Ih({
+  const s = Mh({
     cachePort: r,
     configReader: t,
     fetchPort: { fetchRequest: Ge },
     logger: a,
     nodeRepository: e
-  }), i = new sf({
+  }), i = new cf({
     actionHandlers: e.adminActionHandlers,
     bindingService: e,
     configReader: t,
     repository: e,
     requestModel: e,
     shellService: n
-  }), c = new Qh({
+  }), c = new Zh({
     configReader: t,
     httpService: Object.freeze({
       buildCorsResponse: n.buildEdgeCorsResponse,
@@ -23508,7 +23527,7 @@ function ly({ includeTestingSupport: o = !1 } = {}) {
     }),
     nodeRouteReader: e,
     proxyApi: s
-  }), l = new Mg({
+  }), l = new Pg({
     logger: a,
     service: e
   }), d = (m, p) => {
@@ -23567,11 +23586,11 @@ function ly({ includeTestingSupport: o = !1 } = {}) {
       const p = Array.isArray(m?.segments) ? m.segments : [];
       return p.length <= 1 ? !1 : n.isPlaybackCriticalSegments(p, 1) ? !0 : p.length > 2 && n.isPlaybackCriticalSegments(p, 2);
     },
-    isolateState: Ql,
+    isolateState: Zl,
     proxyService: s.testingSupport
   })), Object.freeze(f);
 }
-var { workerHandler: uy } = ly();
+var { workerHandler: dy } = uy();
 export {
-  uy as default
+  dy as default
 };

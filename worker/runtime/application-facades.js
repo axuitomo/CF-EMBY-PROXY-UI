@@ -2349,7 +2349,8 @@ var STREAM_SEGMENT_EXTENSION_REGEX = /\.(?:ts|m4s)$/i;
 var STREAMING_MEDIA_EXTENSION_REGEX =
   /\.(?:mp4|m4v|mp3|m4a|m4b|flac|aac|ogg|oga|opus|wav|wma|ogv|webm|mkv|mov|avi|wmv|flv)$/i;
 // 音频和视频的主字节流走同一个判定：Audio 没有扩展名时只能靠路由段识别，否则会落进 isApiRequest。
-var VIDEO_STREAM_ROUTE_REGEX = /\/videos\/[^/]+\/(?:stream|original|download|file)\b/i;
+var VIDEO_STREAM_ROUTE_REGEX =
+  /\/videos\/[^/]+\/(?:stream|original|download|file)\b|\/api\/stream\/[^/]+/i;
 var AUDIO_STREAM_ROUTE_REGEX = /\/audio\/[^/]+\/(?:stream|original|download|file|universal)\b/i;
 var DROP_REQUEST_HEADER_SET = /* @__PURE__ */ new Set([
   "host",
@@ -16709,11 +16710,47 @@ function translateUpstreamUrlToProxyLocation(
     return null;
   }
 }
+function remapWorkerSelfLoopRedirectUrl(
+  nextUrl,
+  activeTargetBase,
+  finalUrl = null,
+  execution = null,
+) {
+  if (!(nextUrl instanceof URL) || !(activeTargetBase instanceof URL)) return nextUrl;
+  const workerOrigin = String(
+    execution?.requestOrigin || execution?.requestUrl?.origin || "",
+  ).trim();
+  if (!workerOrigin || activeTargetBase.origin === workerOrigin) return nextUrl;
+  const responseOrigin = (finalUrl instanceof URL ? finalUrl : activeTargetBase).origin;
+  if (responseOrigin !== activeTargetBase.origin) return nextUrl;
+  if (nextUrl.origin !== workerOrigin) return nextUrl;
+  const proxyPrefix = buildProxyPrefix(execution?.nodeName, execution?.nodeKey, {
+    linkVariant: execution?.linkVariant,
+    entryMode: execution?.entryMode,
+  });
+  if (proxyPrefix && proxyPrefix !== "/") {
+    const lowerPath = String(nextUrl.pathname || "/").toLowerCase();
+    const lowerPrefix = proxyPrefix.toLowerCase();
+    if (lowerPath === lowerPrefix || lowerPath.startsWith(`${lowerPrefix}/`)) {
+      const remapped = buildUpstreamProxyUrl(
+        activeTargetBase,
+        nextUrl.pathname.slice(proxyPrefix.length) || "/",
+      );
+      remapped.search = nextUrl.search;
+      remapped.hash = nextUrl.hash;
+      return remapped;
+    }
+  }
+  const remapped = new URL(nextUrl.toString());
+  remapped.protocol = activeTargetBase.protocol;
+  remapped.host = activeTargetBase.host;
+  return remapped;
+}
 function extractPlaybackInfoVisiblePrefix(proxyPath = "") {
   const safePath = sanitizeProxyPath(proxyPath);
   const lowerPath = safePath.toLowerCase();
   let cutIndex = -1;
-  for (const marker of ["/items/", "/videos/", "/audio/", "/livetv/"]) {
+  for (const marker of ["/items/", "/videos/", "/audio/", "/livetv/", "/api/stream/"]) {
     const index = lowerPath.indexOf(marker);
     if (index > 0 && (cutIndex === -1 || index < cutIndex)) cutIndex = index;
   }
@@ -23747,7 +23784,12 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         probeLifecycle.dispose();
         return null;
       }
-      const nextUrl = resolveRedirectTarget(probeResponse.headers.get("Location"), probeUrl);
+      const nextUrl = remapWorkerSelfLoopRedirectUrl(
+        resolveRedirectTarget(probeResponse.headers.get("Location"), probeUrl),
+        execution.playbackRelayTargetUrl || activeTargetBase,
+        probeUrl,
+        execution,
+      );
       if (!nextUrl) {
         try {
           probeResponse.body?.cancel?.();
@@ -24168,9 +24210,11 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
       execution.defaultOutboundColo = resolveResponseColoCode(response) || "";
       while (response.status >= 300 && response.status < 400 && redirectHop < maxRedirectHops) {
         const currentRedirectStatus = Number(response.status) || 0;
-        const nextUrl = resolveRedirectTarget(
-          response.headers.get("Location"),
-          finalUrl || activeTargetBase,
+        const nextUrl = remapWorkerSelfLoopRedirectUrl(
+          resolveRedirectTarget(response.headers.get("Location"), finalUrl || activeTargetBase),
+          activeTargetBase,
+          finalUrl,
+          execution,
         );
         if (!nextUrl) {
           kernel.finalizeRedirectTrace(redirectTrace, {
@@ -27956,6 +28000,7 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
             proxyPath,
           ) ||
           /\/items\/[^/]+\/download(?:\/[^/]+)?\/?$/i.test(proxyPath) ||
+          /\/api\/stream\/[^/]+\/?$/i.test(proxyPath) ||
           requestUrl.searchParams.get("Static") === "true" ||
           requestUrl.searchParams.get("Download") === "true");
       const isSegment = hasSegmentExtension && !isWholeMediaStreamRoute;
@@ -29333,8 +29378,6 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
       if (realClientIpHeaderMode === "full" || realClientIpHeaderMode === "real-ip-only")
         newHeaders.set("X-Real-IP", clientIp);
       if (realClientIpHeaderMode === "full") newHeaders.set("X-Forwarded-For", clientIp);
-      newHeaders.set("X-Forwarded-Host", requestUrl.host);
-      newHeaders.set("X-Forwarded-Proto", requestUrl.protocol.replace(":", ""));
       if (requestTraits.isWsUpgrade) {
         newHeaders.set("Upgrade", "websocket");
         newHeaders.set("Connection", "Upgrade");

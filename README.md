@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-V20.4-2563eb">
+  <img alt="version" src="https://img.shields.io/badge/version-V20.5-2563eb">
   <img alt="platform" src="https://img.shields.io/badge/platform-Cloudflare%20Workers-orange">
   <img alt="storage" src="https://img.shields.io/badge/storage-KV%20%2B%20D1-green">
   <img alt="ui" src="https://img.shields.io/badge/panel-SaaS%20UI-purple">
@@ -17,7 +17,7 @@ CF-EMBY-PROXY-UI 用一台 Cloudflare Worker 给多台 Emby / Jellyfin 服务器
 - 配置与节点存在 KV（`ENI_KV`），日志与统计存在 D1（`DB`，可选）
 - 大视频流尽量不经过 Worker 内存，交给 Cloudflare 数据面转发
 
-> 当前 **V20.4** 的重心是不让分片流被误杀、也不让整流被误当分片：受管流式响应不再自动预读，只在下游真正来取时才读上游并起计时，客户端取消、消费者取消与上游空闲超时收敛到同一个中止分支，分别记 499 / 499 / 504，流只终结一次、`reader` 锁与上游 `AbortController` 只释放一次；`/Videos/{id}/stream.ts`、`/Items/{id}/Download` 以及带 `Static=true` / `Download=true` 的整流请求不再套 15 秒分片超时，而 HLS / DASH / `stream/…` / `universal/…` 分片路径优先于这两个参数，`.ts` 后缀的中间目录也不再整块被当成整流。协议回退重试顺带修掉一处解绑问题：旧 fetch 释放时不会再把重试用的 `AbortController` 顺手摘掉。逐条变更见 [CHANGELOG.md](./CHANGELOG.md)。
+> 当前 **V20.5** 修复了 MediaStationGo 等兼容源站反代播放 404 的自回环问题：回源不再无条件注入 Worker 自身的 `X-Forwarded-Host` 与 `X-Forwarded-Proto`，防止源站在 `302` 跳转时拼出脱离节点前缀的 Worker 域名地址并导致自回环 404；同时在重定向跟随与直连探测路径补上自回环重映射兜底，并将 `/api/stream/{id}`（含 `/emby/api/stream/{id}`）纳入媒体主字节流与播放关键路径识别，支持直连分流与 `PlaybackInfo` 重写。逐条变更见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ![CF-EMBY-PROXY-UI 管理后台截图](https://web.axuitomo.qzz.io/api/p/img/github/PixPin_2026-08-03_14-00-35.png?download=true&sign=TltPfTfUurzkQ5FsY4rpQ1Wd%2Bwu1Oji3rC%2FVo2NbV%2BM%3D%3A0)
 

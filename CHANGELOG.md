@@ -4,6 +4,11 @@
 
 当前版本号由 `worker/core/build-info.js` 的 `APP_VERSION` 决定，`npm run check` 会校验本文件包含对应版本小节。
 
+## V20.5（2026-12-12）
+
+- **移除回源 `X-Forwarded-Host` / `X-Forwarded-Proto` 注入并增加重定向自回环防线**：`buildProxyRequestState` 不再向回源请求写入 Worker 自身的 `X-Forwarded-Host` 与 `X-Forwarded-Proto`（入站携带的对应头仍由 `DROP_REQUEST_HEADER_SET` 剔除），避免 MediaStationGo 等兼容后端据此构造脱离节点前缀的 Worker 域名 `302 Location`；同时在 `executeUpstreamFlow` 与 `maybeProbeEntryDirectRangeRedirectResponse` 增加 `remapWorkerSelfLoopRedirectUrl`，当直连上游仍返回指向 Worker 自身 `origin` 的跳转时，按是否携带节点前缀重映射回 `activeTargetBase`，防止 Worker 自回环请求自己触发 `404 Not Found`。
+- **兼容 `/api/stream/{id}` 媒体流路径识别**：`VIDEO_STREAM_ROUTE_REGEX`、`classifyRequest` 与 `extractPlaybackInfoVisiblePrefix` 补充识别 `/api/stream/{id}`（含 `/emby/api/stream/{id}`），将其归类为 `isBigStream = true`、`isPlaybackCriticalRequest = true`、`isApiRequest = false`，使开启视频直连的节点可触发 `entry_direct_media`（`307` 直连分流），同时保持 `/api/stream/{id}/0.ts` 分片与 `/api/cloud/play/openlist` API 的原有分类不变。
+
 ## V20.4（2026-11-10）
 
 - **受管流式响应改为按需拉取**：包装流原来用默认高水位，构造结束后就会先预读一块进内部队列，而 12 秒（播放列表）/ 15 秒（媒体分片）的空闲计时是在 `pull` 顶部起的，"没人消费"的窗口也被算成上游空闲。现在 `highWaterMark: 0`，只有下游真的挂起 `read()` 时才 `pull`、才起计时，读到一块立刻清计时，暂停与慢客户端不再触发超时。中止监听同时搬进 `start(controller)`：旧结构在 `new ReadableStream` 之前注册，若流还没构造就已取消，回调只能拆资源、没有 controller 可终结，`pull` 遇到 `streamClosed` 直接返回 `undefined`，那条 `read()` 永远不 settle；现在流一出生就是 errored，首次读直接以 `CLIENT_ABORTED` 拒绝。`cancel()` 只负责 `requestLifecycle.abort("downstream_cancelled")`，`reader.cancel` 与 `finalize()` 收敛到唯一的中止分支，取消路径不再两次 cancel / 两次 finalize / 两次日志；客户端取消与消费者取消统一记 499，上游空闲超时记 504，其它中止原因记 502，`pull` 在 `reader.read()` 返回后还补了 `streamClosed || getAbortReason()` 短路，避免中止与最后一块同拍时给已取消的请求记 200。`tests/worker-defensive-boundaries.test.mjs` 补了暂停不预读、四个阶段客户端中止、六组 cancel 行为（pending / throw / reject × 客户端 / 消费者）共 11 条，并把测试里的假 lifecycle 换成真实的 `createProxyRequestLifecycle`。

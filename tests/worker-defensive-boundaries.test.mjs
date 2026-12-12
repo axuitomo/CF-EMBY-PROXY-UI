@@ -11706,3 +11706,209 @@ test("backslash-normalized cross-origin redirects still fail closed", async () =
   assert.equal(blocked.status, 409);
   assert.equal(blocked.headers.get("Location"), null);
 });
+
+test("proxy request state does not inject Worker X-Forwarded-Host or X-Forwarded-Proto", async () => {
+  const request = new Request("https://worker.test/paul/emby/api/stream/item-1?api_key=tok", {
+    headers: {
+      "X-Forwarded-Host": "spoofed.example",
+      "X-Forwarded-Proto": "http",
+    },
+  });
+  const transport = await proxyService.buildProxyRequestState(
+    request,
+    { mediaAuthMode: "auto" },
+    "/emby/api/stream/item-1",
+    new URL(request.url),
+    "203.0.113.1",
+    { isBigStream: true },
+    false,
+    [],
+    {},
+  );
+  assert.equal(transport.newHeaders.has("X-Forwarded-Host"), false);
+  assert.equal(transport.newHeaders.has("X-Forwarded-Proto"), false);
+});
+
+test("self-loop redirect to Worker origin is remapped onto upstream origin instead of looping", async () => {
+  const fetchedUrls = [];
+  const sentForwardedHosts = [];
+  const response = await withWorkerGlobals(
+    {
+      fetch: async (url, init = {}) => {
+        const href = String(url);
+        fetchedUrls.push(href);
+        sentForwardedHosts.push(new Headers(init.headers).get("X-Forwarded-Host"));
+        if (href === "https://origin.test/emby/api/stream/item-1?api_key=tok") {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: "https://worker.test/api/cloud/play/openlist?ref=abc&token=xyz",
+            },
+          });
+        }
+        if (href === "https://origin.test/api/cloud/play/openlist?ref=abc&token=xyz") {
+          return new Response("stream-ok", { status: 200 });
+        }
+        if (href.startsWith("https://worker.test/")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        return new Response("unexpected", { status: 500 });
+      },
+    },
+    async () => {
+      const request = new Request("https://worker.test/paul/emby/api/stream/item-1?api_key=tok");
+      return proxyService.handle(
+        request,
+        { target: "https://origin.test", mainVideoStreamMode: "proxy" },
+        "/emby/api/stream/item-1",
+        "paul",
+        "",
+        {},
+        { waitUntil() {} },
+        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+      );
+    },
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "stream-ok");
+  assert.deepEqual(sentForwardedHosts, [null, null]);
+  assert.deepEqual(fetchedUrls, [
+    "https://origin.test/emby/api/stream/item-1?api_key=tok",
+    "https://origin.test/api/cloud/play/openlist?ref=abc&token=xyz",
+  ]);
+});
+
+test("self-loop redirect carrying node prefix remaps onto target base path", async () => {
+  const fetchedUrls = [];
+  const response = await withWorkerGlobals(
+    {
+      fetch: async (url) => {
+        const href = String(url);
+        fetchedUrls.push(href);
+        if (href === "https://origin.test/emby/api/stream/item-2?api_key=tok") {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: "https://worker.test/paul/Videos/2/stream?api_key=tok",
+            },
+          });
+        }
+        if (href === "https://origin.test/emby/Videos/2/stream?api_key=tok") {
+          return new Response("prefixed-ok", { status: 200 });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    },
+    async () => {
+      const request = new Request("https://worker.test/paul/api/stream/item-2?api_key=tok");
+      return proxyService.handle(
+        request,
+        { target: "https://origin.test/emby", mainVideoStreamMode: "proxy" },
+        "/api/stream/item-2",
+        "paul",
+        "",
+        {},
+        { waitUntil() {} },
+        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+      );
+    },
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "prefixed-ok");
+  assert.deepEqual(fetchedUrls, [
+    "https://origin.test/emby/api/stream/item-2?api_key=tok",
+    "https://origin.test/emby/Videos/2/stream?api_key=tok",
+  ]);
+});
+
+test("compatible /api/stream routes classify as media streams and playback critical paths", () => {
+  for (const proxyPath of [
+    "/api/stream/fb671a66-088f-4196-87ad-b4a4a9a5fc28",
+    "/emby/api/stream/fb671a66-088f-4196-87ad-b4a4a9a5fc28",
+  ]) {
+    const url = new URL(`https://worker.test/paul${proxyPath}?api_key=tok`);
+    const traits = proxyService.classifyRequest(
+      new Request(url),
+      proxyPath,
+      url,
+      {},
+      { nodeDirectSource: true },
+    );
+    assert.equal(traits.isBigStream, true, proxyPath);
+    assert.equal(traits.isPlaybackCriticalRequest, true, proxyPath);
+    assert.equal(traits.isApiRequest, false, proxyPath);
+    assert.equal(traits.nodeDirectMedia, true, proxyPath);
+    assert.equal(
+      routeTesting.isPlaybackCriticalRouteContext({
+        segments: ["paul", ...proxyPath.split("/").filter(Boolean)],
+      }),
+      true,
+      proxyPath,
+    );
+  }
+
+  const segmentUrl = new URL("https://worker.test/paul/api/stream/1/0.ts");
+  const segmentTraits = proxyService.classifyRequest(
+    new Request(segmentUrl),
+    "/api/stream/1/0.ts",
+    segmentUrl,
+    {},
+    { nodeDirectSource: true },
+  );
+  assert.equal(segmentTraits.isSegment, true);
+  assert.equal(segmentTraits.isBigStream, false);
+
+  const openlistUrl = new URL("https://worker.test/paul/api/cloud/play/openlist?ref=1");
+  const openlistTraits = proxyService.classifyRequest(
+    new Request(openlistUrl),
+    "/api/cloud/play/openlist",
+    openlistUrl,
+    {},
+    { nodeDirectSource: true },
+  );
+  assert.equal(openlistTraits.isBigStream, false);
+  assert.equal(openlistTraits.isApiRequest, true);
+  assert.equal(
+    routeTesting.isPlaybackCriticalRouteContext({
+      segments: ["paul", "api", "cloud", "play", "openlist"],
+    }),
+    false,
+  );
+
+  const playbackUrl = proxyService.buildPlaybackInfoProxyUrl(
+    {
+      nodeName: "paul",
+      nodeKey: "",
+      proxyPath: "/emby/Items/1/PlaybackInfo",
+      requestUrl: new URL("https://worker.test/paul/emby/Items/1/PlaybackInfo"),
+      playbackInfoRewriteUrlMode: "",
+    },
+    "/api/stream/fb671a66?api_key=tok",
+    new URL("https://origin.test/emby"),
+    new URL("https://origin.test/emby/Items/1/PlaybackInfo"),
+  );
+  assert.equal(playbackUrl, "/api/stream/fb671a66?api_key=tok");
+});
+
+test("compatible /api/stream route supports entry direct offload when enabled", async () => {
+  const request = new Request(
+    "https://worker.test/paul/emby/api/stream/fb671a66-088f-4196-87ad-b4a4a9a5fc28?api_key=tok",
+  );
+  const response = await proxyService.handle(
+    request,
+    { target: "https://origin.test", mainVideoStreamMode: "direct" },
+    "/emby/api/stream/fb671a66-088f-4196-87ad-b4a4a9a5fc28",
+    "paul",
+    "",
+    {},
+    { waitUntil() {} },
+    { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+  );
+  assert.equal(response.status, 307);
+  assert.equal(
+    response.headers.get("Location"),
+    "https://origin.test/emby/api/stream/fb671a66-088f-4196-87ad-b4a4a9a5fc28?api_key=tok&ApiKey=tok",
+  );
+});
