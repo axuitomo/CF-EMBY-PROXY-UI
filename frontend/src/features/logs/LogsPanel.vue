@@ -1,5 +1,4 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from "vue";
 import {
   Copy,
   Database,
@@ -12,6 +11,7 @@ import {
   Waypoints,
   X,
 } from "lucide-vue-next";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";
 import LogsResultsList from "@/features/logs/components/LogsResultsList.vue";

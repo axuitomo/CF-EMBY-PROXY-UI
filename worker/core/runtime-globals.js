@@ -1,6 +1,7 @@
 export function getDefaultCacheHandle(runtimeGlobals = globalThis) {
   try {
-    return runtimeGlobals?.caches?.default ?? null;
+    const cacheStorage = /** @type {{ default?: unknown } | undefined} */ (runtimeGlobals?.caches);
+    return cacheStorage?.default ?? null;
   } catch {
     return null;
   }

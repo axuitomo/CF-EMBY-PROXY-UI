@@ -1,5 +1,6 @@
-import { build } from "vite";
 import { fileURLToPath } from "node:url";
+
+import { build } from "vite";
 
 // 硬守卫 1.5 MB，工作目标 1.1 MB：两者相差的余量用于容纳计划内的增长，目标值不在此处强制。
 export const MAX_WORKER_BUNDLE_BYTES = 1_500_000;
@@ -19,7 +20,7 @@ export async function buildWorkerBundle({ outDir, write = true }) {
     },
   });
   const outputs = Array.isArray(result) ? result : [result];
-  const emitted = outputs.flatMap((output) => output?.output || []);
+  const emitted = outputs.flatMap((output) => (output && "output" in output ? output.output : []));
   const chunks = emitted.filter((item) => item.type === "chunk");
   const assets = emitted.filter(
     (item) => item.type === "asset" && !String(item.fileName).endsWith(".map"),

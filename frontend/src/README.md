@@ -8,12 +8,12 @@
 
 本目录与当前线上 HTML 的关系已经逐项核实：
 
-| 联系 | 证据 |
-| --- | --- |
-| 同一信息架构 | `App.vue` 的 8 个设置分区名（系统 UI、代理与网络、静态资源策略、安全防护、日志设置、监控告警、账号设置、备份与恢复）与 5 个主视图（dashboard、nodes、logs、dns、settings）在模板 bundle 中全部命中 |
-| 同一 API 契约 | 本目录 37 个 admin action 中 36 个在生产中存在；生产比本目录多 11 个，本目录独有 `sendPredictedAlert` |
-| 同一启动协议 | `__ADMIN_UI_BOOTED__` / `__ADMIN_UI_BOOT_ERROR__` / `__ADMIN_UI_RENDER_BOOT_ERROR__` / `__ADMIN_UI_DEPENDENCY_TIMEOUT__` 这套符号由本目录历史上的 `main.js` 定义，今天同时活在模板 bundle 尾部、模板的 `admin-bootstrap-loader` 与 Worker 兜底壳（`worker/runtime/application-facades.js`） |
-| 测试依赖 | `tests/frontend-runtime-enhancements.test.mjs` 有 15 处引用本目录，覆盖 8 个测试；删除会让 `npm.cmd run check` 直接失败 |
+| 联系          | 证据                                                                                                                                                                                                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 同一信息架构  | `App.vue` 的 8 个设置分区名（系统 UI、代理与网络、静态资源策略、安全防护、日志设置、监控告警、账号设置、备份与恢复）与 5 个主视图（dashboard、nodes、logs、dns、settings）在模板 bundle 中全部命中                                                                                          |
+| 同一 API 契约 | 本目录 37 个 admin action 中 36 个在生产中存在；生产比本目录多 11 个，本目录独有 `sendPredictedAlert`                                                                                                                                                                                       |
+| 同一启动协议  | `__ADMIN_UI_BOOTED__` / `__ADMIN_UI_BOOT_ERROR__` / `__ADMIN_UI_RENDER_BOOT_ERROR__` / `__ADMIN_UI_DEPENDENCY_TIMEOUT__` 这套符号由本目录历史上的 `main.js` 定义，今天同时活在模板 bundle 尾部、模板的 `admin-bootstrap-loader` 与 Worker 兜底壳（`worker/runtime/application-facades.js`） |
+| 测试依赖      | `tests/frontend-runtime-enhancements.test.mjs` 有 15 处引用本目录，覆盖 8 个测试；删除会让 `npm.cmd run check` 直接失败                                                                                                                                                                     |
 
 ## 与生产链的真实关系
 

@@ -20,6 +20,23 @@
         "runtime/proxy/http/media.js": "export function mediaType() { return 'application/json'; }",
         "runtime/proxy/playback/contract.js": "import { mediaType } from '../http/media.js';\nexport function inspect() { return { type: mediaType() }; }"
       }
+    },
+    {
+      "name": "routing-may-use-config-nodes-and-constants",
+      "files": {
+        "runtime/config/routing-model.js": "export function normalizeMode(v) { return v || 'legacy'; }",
+        "runtime/nodes/policy-model.js": "export function normalizeTag(v) { return String(v || ''); }",
+        "runtime/proxy/constants.js": "export const PROBE_PATH = '/emby/system/ping';",
+        "runtime/proxy/routing/policy-model.js": "import { normalizeMode } from '../../config/routing-model.js';\nimport { normalizeTag } from '../../nodes/policy-model.js';\nimport { PROBE_PATH } from '../constants.js';\nexport function buildPolicy(v) { return `${normalizeMode(v)}:${normalizeTag(PROBE_PATH)}`; }"
+      }
+    },
+    {
+      "name": "metadata-cache-may-use-transport-and-nodes",
+      "files": {
+        "runtime/nodes/policy-model.js": "export function normalizeTag(v) { return String(v || ''); }",
+        "runtime/proxy/transport/header-model.js": "export function normalizeParam(v) { return String(v || '').toLowerCase(); }",
+        "runtime/proxy/metadata-cache/model.js": "import { normalizeTag } from '../../nodes/policy-model.js';\nimport { normalizeParam } from '../transport/header-model.js';\nexport function cacheKey(v) { return `${normalizeTag(v)}:${normalizeParam(v)}`; }"
+      }
     }
   ],
   "invalidCases": [
@@ -54,6 +71,22 @@
       "files": {
         "platform/clock.js": "export function now() { return Date.now(); }",
         "runtime/proxy/playback/cache.js": "import { now } from '../../../platform/clock.js';\nexport function expiresAt(ttl) { return now() + ttl; }"
+      }
+    },
+    {
+      "name": "routing-to-playback-dependency",
+      "expectedCodes": ["CROSS_SLICE_DEPENDENCY"],
+      "files": {
+        "runtime/proxy/playback/contract.js": "export function inspect(value) { return value; }",
+        "runtime/proxy/routing/url-model.js": "import { inspect } from '../playback/contract.js';\nexport function mapUrl(value) { return inspect(value); }"
+      }
+    },
+    {
+      "name": "metadata-cache-to-playback-dependency",
+      "expectedCodes": ["CROSS_SLICE_DEPENDENCY"],
+      "files": {
+        "runtime/proxy/playback/contract.js": "export function inspect(value) { return value; }",
+        "runtime/proxy/metadata-cache/model.js": "import { inspect } from '../playback/contract.js';\nexport function cacheKey(value) { return inspect(value); }"
       }
     },
     {

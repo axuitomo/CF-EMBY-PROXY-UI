@@ -1,5 +1,4 @@
 <script setup>
-import { computed, reactive, ref, watch } from "vue";
 import {
   Activity,
   BadgeAlert,
@@ -12,6 +11,7 @@ import {
   Trash2,
   Waypoints,
 } from "lucide-vue-next";
+import { computed, reactive, ref, watch } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";
 

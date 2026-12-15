@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+
 import { loginAndWaitForAdminBoot } from "./support.mjs";
 
 // 视图切换的"抖动"要能量化，就必须在真实 Worker 壳（wrangler dev / workerd）里跑：

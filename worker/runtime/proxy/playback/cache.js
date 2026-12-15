@@ -1,9 +1,9 @@
+import { isJsonHttpMediaType } from "../http/media-types.js";
 import {
   createPlaybackInfoRepresentation,
   isPlaybackInfoRepresentation,
   parsePlaybackInfoRootObject,
 } from "./contract.js";
-import { isJsonHttpMediaType } from "../http/media-types.js";
 import { sanitizePlaybackInfoSerializedResponseHeaders } from "./rewrite.js";
 
 const textEncoder = new TextEncoder();
@@ -31,12 +31,6 @@ export function validatePlaybackInfoCacheEntry(entry, maxEntryBytes) {
   const payload = parsePlaybackInfoRootObject(bodyText);
   if (!payload) return null;
   return { headers, bodyText, bodyBytes, payload };
-}
-
-export function createPlaybackInfoCacheKey(parts, options = {}) {
-  const hash = typeof options.hash === "function" ? options.hash : (value) => String(value || "");
-  const serialize = typeof options.serialize === "function" ? options.serialize : JSON.stringify;
-  return `playback-info:${hash(serialize(parts))}`;
 }
 
 export class PlaybackInfoCacheStore {

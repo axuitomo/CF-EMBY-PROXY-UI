@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "types": []
+  },
+  "include": ["worker-configuration.d.ts", "worker/env.d.ts", "worker/**/*.js"],
+  "exclude": ["node_modules", "worker.js", "worker/runtime/application-facades.js"]
+}

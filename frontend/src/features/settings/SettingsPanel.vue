@@ -1,5 +1,4 @@
 <script setup>
-import { computed, onMounted, reactive, watch } from "vue";
 import {
   BellRing,
   Boxes,
@@ -12,6 +11,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
 } from "lucide-vue-next";
+import { computed, onMounted, reactive, watch } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";
 import { useUiPreferences } from "@/composables/useUiPreferences";
@@ -346,6 +346,10 @@ function createEmptyConfigBackupExportState() {
     lastExportedAt: "",
     note: "导出内容会包含完整 config 和 nodes，方便直接回滚或迁移到新环境。",
   };
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function resetConfigBackupPreview(nextState = {}) {

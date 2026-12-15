@@ -3,7 +3,7 @@
   "generatedBy": "frontend/scripts/build-admin-vendor.mjs",
   "shellScanSources": [
     "frontend/admin-runtime.template.html",
-    "frontend/scripts/admin-runtime-enhancements.mjs",
+    "frontend/enhancements/admin-enhancements.js",
     "frontend/index.html"
   ],
   "chartRegistrations": [
@@ -55,8 +55,8 @@
       "treeShaken": true,
       "note": "只保留壳里出现过的图标名（含 lucide 的废弃别名）",
       "upstreamBytes": 397450,
-      "bytes": 13663,
-      "gzipBytes": 4726,
+      "bytes": 13215,
+      "gzipBytes": 4630,
       "upstreamGzipBytes": 91952,
       "iconNames": [
         "activity",
@@ -82,9 +82,7 @@
         "form",
         "forward",
         "globe",
-        "grid",
         "grip-vertical",
-        "group",
         "hard-drive",
         "history",
         "image",
@@ -126,7 +124,7 @@
         "wand-sparkles",
         "x"
       ],
-      "iconCount": 66
+      "iconCount": 64
     }
   ]
 }

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { parseArgs as parseCliArgs } from "node:util";
 
 const FIXED_GITHUB_RELEASE_REPO = "axuitomo/CF-EMBY-PROXY-UI";
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -11,17 +12,23 @@ const frontendSyncPath = path.join(frontendDirectory, "scripts/sync-admin-runtim
 const frontendCheckPath = path.join(frontendDirectory, "scripts/check-cdn-paths.mjs");
 
 function parseArgs(argv = []) {
-  const args = {};
-  for (let index = 0; index < argv.length; index += 1) {
-    const current = String(argv[index] || "").trim();
-    if (!current.startsWith("--")) continue;
-    const key = current.slice(2);
-    const nextValue = argv[index + 1];
-    if (!key) continue;
-    args[key] = typeof nextValue === "string" ? nextValue.trim() : "";
-    index += 1;
-  }
-  return args;
+  const { values } = parseCliArgs({
+    args: argv,
+    options: {
+      ref: { type: "string" },
+      tag: { type: "string" },
+      "index-url": { type: "string" },
+      "worker-url": { type: "string" },
+      repo: { type: "string" },
+    },
+    strict: false,
+  });
+  return Object.fromEntries(
+    Object.entries(values).map(([key, value]) => [
+      key,
+      typeof value === "string" ? value.trim() : "",
+    ]),
+  );
 }
 
 function normalizeGithubRepoSlug(value = "") {

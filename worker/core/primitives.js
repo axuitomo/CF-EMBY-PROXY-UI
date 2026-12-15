@@ -87,3 +87,116 @@ export function isLikelyColoCode(value) {
   if (!text) return false;
   return /^[a-z]{3,4}$/i.test(text);
 }
+
+export function serializeConfigValue(value) {
+  return value === undefined ? "" : JSON.stringify(value);
+}
+
+export const nowMs = () => Date.now();
+
+export const sleepMs = (ms) =>
+  new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+
+export function createCancelableDelay(ms) {
+  let settled = false;
+  /** @type {(settledValue: boolean) => void} */
+  let resolveDelay = () => {};
+  const timerId = setTimeout(
+    () => {
+      if (settled) return;
+      settled = true;
+      resolveDelay(true);
+    },
+    Math.max(0, Number(ms) || 0),
+  );
+  return {
+    promise: new Promise((resolve) => {
+      resolveDelay = resolve;
+    }),
+    cancel() {
+      if (settled) return false;
+      settled = true;
+      clearTimeout(timerId);
+      resolveDelay(false);
+      return true;
+    },
+  };
+}
+
+export async function runWithConcurrency(items, limit, worker) {
+  const queue = Array.isArray(items) ? items : [];
+  if (queue.length === 0) return [];
+  if (typeof worker !== "function") throw new TypeError("worker must be a function");
+  const parsedLimit = Number(limit);
+  const concurrency =
+    Number.isFinite(parsedLimit) && parsedLimit > 0
+      ? Math.min(queue.length, Math.max(1, Math.floor(parsedLimit)))
+      : 1;
+  const results = Array.from({ length: queue.length });
+  let nextIndex = 0;
+  const runners = Array.from({ length: concurrency }, async () => {
+    while (nextIndex < queue.length) {
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+      const task = Promise.resolve().then(() => worker(queue[currentIndex]));
+      results[currentIndex] = task;
+      await task.catch(() => {});
+    }
+  });
+  await Promise.all(runners);
+  return Promise.all(results);
+}
+
+export function mergeStatusPatch(base, patch) {
+  const source = isPlainObject(base) ? base : {};
+  const delta = isPlainObject(patch) ? patch : {};
+  const merged = { ...source };
+  for (const [key, value] of Object.entries(delta)) {
+    if (value === undefined) continue;
+    if (isPlainObject(value) && isPlainObject(source[key]))
+      merged[key] = mergeStatusPatch(source[key], value);
+    else if (isPlainObject(value)) merged[key] = mergeStatusPatch({}, value);
+    else merged[key] = value;
+  }
+  return merged;
+}
+
+export function setBoundedMapEntry(map, key, value, maxSize) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  const limit = Math.floor(Number(maxSize));
+  if (!Number.isFinite(limit) || limit < 1) return;
+  while (map.size > limit) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+export function touchMapEntry(map, key) {
+  if (!map.has(key)) return undefined;
+  const value = map.get(key);
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+
+const utf8ByteLengthEncoder = new TextEncoder();
+
+export function getUtf8ByteLength(value) {
+  return utf8ByteLengthEncoder.encode(String(value ?? "")).byteLength;
+}
+
+export function formatBytes(bytes) {
+  if (!bytes || bytes === 0) return "0 B";
+  const k = 1024;
+  const sizes = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+}
+
+export function formatCount(value) {
+  const numericValue = Number(value);
+  if (!Number.isFinite(numericValue)) return "0";
+  return Math.max(0, Math.round(numericValue)).toLocaleString("en-US");
+}

@@ -1,0 +1,34 @@
+$schema: ./node_modules/lefthook/schema.json
+
+pre-commit:
+  jobs:
+    - name: oxlint
+      glob: "*.{js,mjs,vue}"
+      exclude:
+        - "worker.js"
+        - "worker (*).js"
+        - "frontend/vendor/**"
+        - "frontend/dist/**"
+      run: node ./node_modules/oxlint/bin/oxlint --fix --deny-warnings --no-error-on-unmatched-pattern {staged_files}
+      stage_fixed: true
+
+    - name: oxfmt
+      glob: "*.{js,mjs,json,css,md,yml,yaml,toml,vue}"
+      exclude:
+        - "worker.js"
+        - "worker (*).js"
+        - "worker-configuration.d.ts"
+        - "package-lock.json"
+        - "frontend/index.html"
+        - "frontend/admin-runtime.template.html"
+        - "frontend/vendor/**"
+        - "frontend/dist/**"
+        - ".worker-dist/**"
+        - ".wrangler/**"
+      run: node ./node_modules/oxfmt/bin/oxfmt --no-error-on-unmatched-pattern {staged_files}
+      stage_fixed: true
+
+pre-push:
+  jobs:
+    - name: check-project
+      run: node ./scripts/check-project.mjs

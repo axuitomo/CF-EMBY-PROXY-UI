@@ -1,8 +1,8 @@
 import { reactive } from "vue";
 
+import { resolveAdminUrl, runtimeConfig } from "@/config/runtime";
 import { callAdminAction, resolveAdminLoginHref } from "@/lib/admin-api";
 import { readInlineAdminBootstrap } from "@/lib/admin-bootstrap";
-import { resolveAdminUrl, runtimeConfig } from "@/config/runtime";
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);

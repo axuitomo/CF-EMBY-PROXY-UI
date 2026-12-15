@@ -9,16 +9,76 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
+import { simple as walkSimple } from "acorn-walk";
+import postcss from "postcss";
+import { parse as parseYaml } from "yaml";
+
+import {
+  ADMIN_RUNTIME_ENHANCEMENT_STYLE,
+  ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
+} from "../frontend/scripts/admin-runtime-enhancements.mjs";
 import {
   findAdminModuleScriptTags,
   inspectRuntimeAssets,
   isForbiddenRuntimeAsset,
 } from "../frontend/scripts/check-cdn-paths.mjs";
-import {
-  ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-  ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
-} from "../frontend/scripts/admin-runtime-enhancements.mjs";
+import { iterateHtmlElements, parseScriptAst } from "../frontend/scripts/shell-ast.mjs";
 import { destroyTrendChart, renderTrendChart } from "../frontend/src/lib/chart.js";
+
+function extractTagContent(html = "", tagName = "") {
+  for (const tag of iterateHtmlElements(html)) {
+    if (tag.tagName === tagName) return tag.content;
+  }
+  return "";
+}
+
+const parsedEnhancementStyles = postcss.parse(
+  extractTagContent(ADMIN_RUNTIME_ENHANCEMENT_STYLE, "style"),
+);
+
+function normalizeCssFragment(value = "") {
+  return String(value || "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([>+~:,()])\s*/g, "$1")
+    .replace(/(^|[^0-9])0\.([0-9])/g, "$1.$2")
+    .trim();
+}
+
+function assertEnhancementCssRule(selectorText, expectedDecls, mediaParams = "") {
+  const normalizedSelector = normalizeCssFragment(selectorText);
+  const normalizedMedia = normalizeCssFragment(mediaParams);
+  let matched = false;
+  parsedEnhancementStyles.walkRules((rule) => {
+    const parentMedia =
+      rule.parent?.type === "atrule" && rule.parent.name === "media"
+        ? normalizeCssFragment(rule.parent.params)
+        : "";
+    if (normalizedMedia && parentMedia !== normalizedMedia) return;
+    const ruleSelectors = rule.selectors.map((item) => normalizeCssFragment(item));
+    const fullSelector = normalizeCssFragment(rule.selector);
+    if (fullSelector !== normalizedSelector && !ruleSelectors.includes(normalizedSelector)) return;
+    const declMap = new Map();
+    rule.each((child) => {
+      if (child.type === "decl") {
+        declMap.set(
+          child.prop.toLowerCase(),
+          normalizeCssFragment(`${child.value}${child.important ? " !important" : ""}`),
+        );
+      }
+    });
+    const allMatch = Object.entries(expectedDecls).every(([prop, expected]) => {
+      const actual = declMap.get(prop.toLowerCase()) || "";
+      return expected instanceof RegExp
+        ? expected.test(actual)
+        : actual === normalizeCssFragment(expected);
+    });
+    if (allMatch) matched = true;
+  });
+  assert.ok(
+    matched,
+    `missing CSS rule ${mediaParams ? `@media ${mediaParams} ` : ""}${selectorText} with ${JSON.stringify(expectedDecls)}`,
+  );
+}
 
 // 面板水合后 runtimeConfig 有 70+ 个字段；写操作闸门按字段数判断「是否已拿到服务端配置」，
 // 所以这些假 app 也要给到量级的字段，否则等于在测「未水合」态。
@@ -39,8 +99,8 @@ test("production settings default to eight-second progress and FREE plan", async
   assert.match(template, /return"free"===r\|\|"paid"===r\?r:"free"/);
 });
 function loadEnhancementTestHooks(documentOverrides = {}, windowOverrides = {}) {
-  const inlineScript = ADMIN_RUNTIME_ENHANCEMENT_SCRIPT.replace(/^<script[^>]*>\n?/, "").replace(
-    /<\/script>$/,
+  const inlineScript = extractTagContent(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, "script").replace(
+    /^\r?\n/,
     "",
   );
   const closureEnd = inlineScript.lastIndexOf("})();");
@@ -91,22 +151,44 @@ function loadEnhancementTestHooks(documentOverrides = {}, windowOverrides = {}) 
 }
 
 test("admin runtime enhancement observes lazily mounted logs view", () => {
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /shellHookSelector = '[^']*#view-logs/);
+  assert.match(
+    ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
+    /shellHookSelector\s*=\s*(?:'[^']*#view-logs|"[^"]*#view-logs)/,
+  );
 });
 
 // The enhancement layer patches the minified admin shell by #id and [data-*] selectors.
 // Nothing else fails when upstream renames one, so check every anchor statically.
 function collectEnhancementSelectorAnchors(script = "") {
-  const pattern =
-    /(querySelector(?:All)?|closest|matches|getElementById)(?:\?\.)?\(\s*(['"])([^'"]+)\2/g;
+  const domSelectorCalls = new Set(["querySelector", "querySelectorAll", "closest", "matches"]);
   const ids = new Set();
   const dataAttributes = new Set();
-  for (const match of String(script).matchAll(pattern)) {
-    const [, call, , value] = match;
-    if (call === "getElementById") ids.add(value);
-    for (const item of value.matchAll(/#([A-Za-z][\w-]*)/g)) ids.add(item[1]);
-    for (const item of value.matchAll(/\[(data-[\w-]+)/g)) dataAttributes.add(item[1]);
-  }
+  const source = script.trimStart().startsWith("<")
+    ? extractTagContent(script, "script")
+    : String(script);
+  const ast = parseScriptAst(source);
+  walkSimple(ast, {
+    CallExpression(node) {
+      const callee = node.callee;
+      let methodName = "";
+      if (callee?.type === "Identifier") {
+        methodName = callee.name;
+      } else if (
+        callee?.type === "MemberExpression" &&
+        !callee.computed &&
+        callee.property?.type === "Identifier"
+      ) {
+        methodName = callee.property.name;
+      }
+      if (methodName !== "getElementById" && !domSelectorCalls.has(methodName)) return;
+      const arg = node.arguments?.[0];
+      if (arg?.type !== "Literal" || typeof arg.value !== "string") return;
+      const value = arg.value;
+      if (methodName === "getElementById") ids.add(value);
+      for (const item of value.matchAll(/#([A-Za-z][\w-]*)/g)) ids.add(item[1]);
+      for (const item of value.matchAll(/\[(data-[\w-]+)/g)) dataAttributes.add(item[1]);
+    },
+  });
   return { ids: [...ids], dataAttributes: [...dataAttributes] };
 }
 
@@ -123,10 +205,7 @@ function isEnhancementOwnedAnchor(script, anchor, kind) {
 test("every enhancement selector anchor still exists in the admin shell", async () => {
   const [template, enhancementSource] = await Promise.all([
     readFile(new URL("../frontend/admin-runtime.template.html", import.meta.url), "utf8"),
-    readFile(
-      new URL("../frontend/scripts/admin-runtime-enhancements.mjs", import.meta.url),
-      "utf8",
-    ),
+    readFile(new URL("../frontend/enhancements/admin-enhancements.js", import.meta.url), "utf8"),
   ]);
   const { ids, dataAttributes } = collectEnhancementSelectorAnchors(
     ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
@@ -721,14 +800,12 @@ test("theme mode lands on the root element before the app boots", () => {
 });
 
 test("theme switching kills per-element color transitions and cross-fades once", async () => {
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /html\[data-theme-switching\][\s\S]{0,160}\{transition:none !important\}/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /::view-transition-old\(root\)[\s\S]*?\{animation-duration:\.22s/,
-  );
+  assertEnhancementCssRule("html[data-theme-switching] *::after", {
+    transition: "none !important",
+  });
+  assertEnhancementCssRule("::view-transition-old(root)", {
+    "animation-duration": ".22s",
+  });
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /patchThemeTransitionMethods\(window\.App\)/);
 });
 
@@ -1151,30 +1228,34 @@ test("host-prefix node links follow the effective runtime mode and strict hostna
 });
 
 test("node line editor stacks its heading and actions on mobile", () => {
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /@media \(max-width:767px\)\{#node-modal \[data-admin-node-lines-panel="1"\]>div:first-child\{align-items:stretch;flex-direction:column\}/,
+  assertEnhancementCssRule(
+    '#node-modal [data-admin-node-lines-panel="1"]>div:first-child',
+    { "align-items": "stretch", "flex-direction": "column" },
+    "(max-width:767px)",
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\[data-admin-node-lines-panel="1"\]>div:first-child>div:last-child\{width:100%\}/,
+  assertEnhancementCssRule(
+    '#node-modal [data-admin-node-lines-panel="1"]>div:first-child>div:last-child',
+    { width: "100%" },
+    "(max-width:767px)",
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\[data-admin-node-lines-panel="1"\]>div:first-child>div:last-child button\{flex:1 1 0;min-width:0\}/,
+  assertEnhancementCssRule(
+    '#node-modal [data-admin-node-lines-panel="1"]>div:first-child>div:last-child button',
+    { flex: "1 1 0", "min-width": "0" },
+    "(max-width:767px)",
   );
 });
 
 test("nodes toolbar offers DB initialization right under the create button", () => {
   // 初始化 DB 是动作组的第一个按钮，和上面一行的「新建节点」共用同一起点，
   // 所以动作组网格必须是 4 列：3 列会把新按钮挤到第二行之外。
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-nodes \[data-admin-node-toolbar-actions="1"\]\{display:grid;grid-template-columns:repeat\(4,max-content\)/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /@media \(min-width:768px\) and \(max-width:1535px\)\{#view-nodes \[data-admin-node-toolbar-actions="1"\]\{grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/,
+  assertEnhancementCssRule('#view-nodes [data-admin-node-toolbar-actions="1"]', {
+    display: "grid",
+    "grid-template-columns": "repeat(4,max-content)",
+  });
+  assertEnhancementCssRule(
+    '#view-nodes [data-admin-node-toolbar-actions="1"]',
+    { "grid-template-columns": "repeat(4,minmax(0,1fr))" },
+    "(min-width:768px) and (max-width:1535px)",
   );
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /ensureNodeToolbarDbInitButton\(actionGroup\)/);
   assert.match(
@@ -1182,8 +1263,11 @@ test("nodes toolbar offers DB initialization right under the create button", () 
     /actionGroup\.insertBefore\(button, actionGroup\.firstElementChild\)/,
   );
   // 复用日志页那条两阶段修复流程，不另开 action。
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /typeof app\.initLogsDbFromUi !== 'function'/);
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, />初始化 DB'/);
+  assert.match(
+    ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
+    /typeof app\.initLogsDbFromUi !== ["']function["']/,
+  );
+  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, />初始化 DB["']/);
 });
 
 test("theme B tidy buttons fill solid red bean and center icon with text", async () => {
@@ -1195,17 +1279,31 @@ test("theme B tidy buttons fill solid red bean and center icon with text", async
     template.match(/class:"px-4 py-2 border border-amber-300 text-amber-700/g)?.length,
     2,
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-settings button\.border-amber-300\.text-amber-700\{display:inline-flex;align-items:center;justify-content:center;gap:\.375rem;white-space:nowrap;text-align:center;border-color:var\(--d1-bean\);background:var\(--d1-bean\);color:var\(--d1-on-accent\)\}/,
+  assertEnhancementCssRule(
+    ':where(html[data-theme="claude"]) #view-settings button.border-amber-300.text-amber-700',
+    {
+      display: "inline-flex",
+      "align-items": "center",
+      "justify-content": "center",
+      gap: ".375rem",
+      "white-space": "nowrap",
+      "text-align": "center",
+      "border-color": "var(--d1-bean)",
+      background: "var(--d1-bean)",
+      color: "var(--d1-on-accent)",
+    },
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-settings button\.border-amber-300\.text-amber-700>i\{margin-right:0;color:var\(--d1-on-accent\)\}/,
+  assertEnhancementCssRule(
+    ':where(html[data-theme="claude"]) #view-settings button.border-amber-300.text-amber-700>i',
+    { "margin-right": "0", color: "var(--d1-on-accent)" },
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\.dark #view-settings button\.border-amber-300\.text-amber-700\{border-color:var\(--d1-bean\);background:var\(--d1-bean\);color:var\(--d1-on-accent\)\}/,
+  assertEnhancementCssRule(
+    ':where(html[data-theme="claude"]) .dark #view-settings button.border-amber-300.text-amber-700',
+    {
+      "border-color": "var(--d1-bean)",
+      background: "var(--d1-bean)",
+      color: "var(--d1-on-accent)",
+    },
   );
 });
 
@@ -1222,13 +1320,27 @@ test("theme B migration backup import and export buttons share one solid red bea
     )?.length,
     1,
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-settings \.flex\.gap-4\.flex-wrap>button\[class\*="bg-brand-600"\]\{display:inline-flex;align-items:center;justify-content:center;gap:\.375rem;white-space:nowrap;text-align:center;flex:0 0 auto;border:0 !important;background:var\(--d1-bean\) !important;color:var\(--d1-on-accent\) !important\}/,
+  assertEnhancementCssRule(
+    ':where(html[data-theme="claude"]) #view-settings .flex.gap-4.flex-wrap>button[class*="bg-brand-600"]',
+    {
+      display: "inline-flex",
+      "align-items": "center",
+      "justify-content": "center",
+      gap: ".375rem",
+      "white-space": "nowrap",
+      "text-align": "center",
+      flex: "0 0 auto",
+      border: "0 !important",
+      background: "var(--d1-bean) !important",
+      color: "var(--d1-on-accent) !important",
+    },
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\.settings-secondary-label:hover,\n:where\(html\[data-theme="claude"\]\) #view-settings \.flex\.gap-4\.flex-wrap>button\[class\*="bg-brand-600"\]:hover\{background:var\(--d1-bean-deep\) !important;color:var\(--d1-on-accent\) !important\}/,
+  assertEnhancementCssRule(
+    ':where(html[data-theme="claude"]) #view-settings .flex.gap-4.flex-wrap>button[class*="bg-brand-600"]:hover',
+    {
+      background: "var(--d1-bean-deep) !important",
+      color: "var(--d1-on-accent) !important",
+    },
   );
 });
 
@@ -1238,35 +1350,67 @@ test("theme B purge cache button joins the same solid red bean family", async ()
     "utf8",
   );
   assert.equal(template.match(/border border-red-200 text-red-600 rounded-xl/g)?.length, 1);
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-settings button\.border-red-200\.text-red-600\{display:inline-flex;align-items:center;justify-content:center;gap:\.375rem;white-space:nowrap;text-align:center;border-color:var\(--d1-bean\) !important;background:var\(--d1-bean\) !important;color:var\(--d1-on-accent\) !important\}/,
+  assertEnhancementCssRule(
+    ':where(html[data-theme="claude"]) #view-settings button.border-red-200.text-red-600',
+    {
+      display: "inline-flex",
+      "align-items": "center",
+      "justify-content": "center",
+      gap: ".375rem",
+      "white-space": "nowrap",
+      "text-align": "center",
+      "border-color": "var(--d1-bean) !important",
+      background: "var(--d1-bean) !important",
+      color: "var(--d1-on-accent) !important",
+    },
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-settings button\.border-red-200\.text-red-600:hover\{border-color:var\(--d1-bean-deep\) !important;background:var\(--d1-bean-deep\) !important;color:var\(--d1-on-accent\) !important\}/,
+  assertEnhancementCssRule(
+    ':where(html[data-theme="claude"]) #view-settings button.border-red-200.text-red-600:hover',
+    {
+      "border-color": "var(--d1-bean-deep) !important",
+      background: "var(--d1-bean-deep) !important",
+      color: "var(--d1-on-accent) !important",
+    },
   );
 });
 
 test("settings panel head tags stay right-aligned on the title baseline without a pill shell", () => {
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-settings \.ui-block-head\{flex-direction:row;align-items:flex-end !important;justify-content:space-between;gap:\.75rem\}/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-settings \.ui-block-head>span\{margin:0 !important;border:0 !important;border-radius:0 !important;background:none !important;padding:0 !important;box-shadow:none !important;line-height:1\.4;flex:0 0 auto;text-align:right;white-space:nowrap\}/,
-  );
+  assertEnhancementCssRule("#view-settings .ui-block-head", {
+    "flex-direction": "row",
+    "align-items": "flex-end !important",
+    "justify-content": "space-between",
+    gap: ".75rem",
+  });
+  assertEnhancementCssRule("#view-settings .ui-block-head>span", {
+    margin: "0 !important",
+    border: "0 !important",
+    "border-radius": "0 !important",
+    background: "none !important",
+    padding: "0 !important",
+    "box-shadow": "none !important",
+    "line-height": "1.4",
+    flex: "0 0 auto",
+    "text-align": "right",
+    "white-space": "nowrap",
+  });
 });
 
 test("theme B skin option buttons use warm paper fill instead of blue highlight", () => {
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-settings \.settings-theme-skin-card \[data-admin-skin-option\]\[aria-pressed="true"\]\{border-color:var\(--d1-bean\);background:rgb\(var\(--ui-c-n-50\)\);color:var\(--d1-bean\)\}/,
+  assertEnhancementCssRule(
+    ':where(html[data-theme="claude"]) #view-settings .settings-theme-skin-card [data-admin-skin-option][aria-pressed="true"]',
+    {
+      "border-color": "var(--d1-bean)",
+      background: "rgb(var(--ui-c-n-50))",
+      color: "var(--d1-bean)",
+    },
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\.dark #view-settings \.settings-theme-skin-card \[data-admin-skin-option\]\[aria-pressed="true"\]\{border-color:var\(--d1-bean\);background:var\(--d1-raised-dark\);color:#fa9a80\}/,
+  assertEnhancementCssRule(
+    ':where(html[data-theme="claude"]) .dark #view-settings .settings-theme-skin-card [data-admin-skin-option][aria-pressed="true"]',
+    {
+      "border-color": "var(--d1-bean)",
+      background: "var(--d1-raised-dark)",
+      color: "#fa9a80",
+    },
   );
 });
 
@@ -1280,92 +1424,101 @@ test("ip pool source column hides the empty remark placeholder", async () => {
 });
 
 test("theme B log table cells center their text vertically", () => {
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#view-logs #logs-tbody td,\n:where\(html\[data-theme="claude"\]\) #view-logs thead th\{vertical-align:middle\}/,
-  );
+  assertEnhancementCssRule(':where(html[data-theme="claude"]) #view-logs thead th', {
+    "vertical-align": "middle",
+  });
+  assertEnhancementCssRule(':where(html[data-theme="claude"]) #view-logs #logs-tbody td', {
+    "vertical-align": "middle",
+  });
 });
 test("node advanced settings stay within the mobile modal width", () => {
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal \[data-admin-node-advanced-content="1"\],#node-modal \[data-admin-node-advanced-fields="1"\],#node-modal \[data-admin-node-advanced-headers="1"\]\{min-width:0;max-width:100%\}/,
+  assertEnhancementCssRule('#node-modal [data-admin-node-advanced-content="1"]', {
+    "min-width": "0",
+    "max-width": "100%",
+  });
+  assertEnhancementCssRule(
+    '#node-modal [data-admin-node-advanced-fields="1"]',
+    { "grid-template-columns": "minmax(0,1fr) !important" },
+    "(max-width:767px)",
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /@media \(max-width:767px\).*\[data-admin-node-advanced-fields="1"\]\{grid-template-columns:minmax\(0,1fr\) !important\}/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\[data-admin-node-advanced-headers="1"\] #headers-container>div>input\{flex:1 1 100%;width:100%\}/,
+  assertEnhancementCssRule(
+    '#node-modal [data-admin-node-advanced-headers="1"] #headers-container>div>input',
+    { flex: "1 1 100%", width: "100%" },
+    "(max-width:767px)",
   );
 });
 
 test("node modal keeps one compact spacing scale and a footer bar", () => {
   // 24px 页面内边距、20px 分组间距、16px 字段间距、44px 控件高度。
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal>div\[data-ui-dialog-surface="1"\]\{padding:1\.5rem !important\}/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal form>\*\+\*\{margin-top:1\.25rem !important\}/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal form>\[class\*="grid"\]\{gap:1rem !important;align-items:start\}/,
-  );
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_STYLE, /#node-modal form label\{margin-bottom:\.375rem\}/);
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal form select\{min-height:2\.75rem;padding-top:\.5rem !important;padding-bottom:\.5rem !important\}/,
-  );
+  assertEnhancementCssRule('#node-modal>div[data-ui-dialog-surface="1"]', {
+    padding: "1.5rem !important",
+  });
+  assertEnhancementCssRule("#node-modal form>*+*", {
+    "margin-top": "1.25rem !important",
+  });
+  assertEnhancementCssRule('#node-modal form>[class*="grid"]', {
+    gap: "1rem !important",
+    "align-items": "start",
+  });
+  assertEnhancementCssRule("#node-modal form label", {
+    "margin-bottom": ".375rem",
+  });
+  assertEnhancementCssRule("#node-modal form select", {
+    "min-height": "2.75rem",
+    "padding-top": ".5rem !important",
+    "padding-bottom": ".5rem !important",
+  });
   // 底部操作栏：48px 按钮 + 16px 间距，右对齐且不再被两个 flex-1 拉满。
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal form>div:last-child\{margin-top:1\.25rem !important;gap:1rem !important;padding:\.75rem 0 !important;justify-content:flex-end\}/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal form>div:last-child>button\{flex:0 0 auto !important;min-width:7\.5rem;min-height:3rem/,
-  );
+  assertEnhancementCssRule("#node-modal form>div:last-child", {
+    "margin-top": "1.25rem !important",
+    gap: "1rem !important",
+    padding: ".75rem 0 !important",
+    "justify-content": "flex-end",
+  });
+  assertEnhancementCssRule("#node-modal form>div:last-child>button", {
+    flex: "0 0 auto !important",
+    "min-width": "7.5rem",
+    "min-height": "3rem",
+  });
 });
 
 test("node modal folds long hints and keeps long help one line", () => {
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal \[data-admin-hint="1"\]\{display:-webkit-box;-webkit-line-clamp:1/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal \[data-admin-hint="1"\]~\[data-admin-hint="1"\]\{display:none\}/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\[data-admin-hint-toggle="1"\]\{position:absolute;right:0/,
-  );
+  assertEnhancementCssRule('#node-modal [data-admin-hint="1"]', {
+    display: "-webkit-box",
+    "-webkit-line-clamp": "1",
+  });
+  assertEnhancementCssRule('#node-modal [data-admin-hint="1"]~[data-admin-hint="1"]', {
+    display: "none",
+  });
+  assertEnhancementCssRule('#node-modal [data-admin-hint-toggle="1"]', {
+    position: "absolute",
+    right: "0",
+  });
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /function applyNodeModalHintFold\(\)/);
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /applyNodeModalHintFold\(\);/);
   // 红字错误提示不能折叠，否则校验失败时看不到原因。
   assert.match(
     ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
-    /if \(\/text-red\/\.test\(String\(hint\.className \|\| ''\)\)\) return false;/,
+    /if \(\/text-red\/\.test\(String\(hint\.className \|\| ["']["']\)\)\) return false;/,
   );
   // 入口模式与访问密钥的提示是操作指引，不做折叠（否则关键信息默认被截断）。
   assert.match(
     ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
-    /const inAdvancedEntry = field\.hasAttribute\('data-admin-node-advanced-entry'\);/,
+    /const inAdvancedEntry = field\.hasAttribute\(["']data-admin-node-advanced-entry["']\);/,
   );
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /const needsToggle = !inAdvancedEntry && \(/);
+  assert.match(
+    ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
+    /const needsToggle\s*=\s*!inAdvancedEntry\s*&&\s*\(/,
+  );
 });
 
 test("node lines table shares one column template and shows its count", () => {
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal \[data-admin-node-lines-head="1"\],#node-modal \[data-admin-node-line-grid="1"\]\{grid-template-columns:88px minmax\(0,1fr\) minmax\(0,1\.8fr\) 104px 88px 176px !important\}/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal \[data-admin-node-lines-panel="1"\]>div:first-child>div:first-child>label\{display:inline-block;margin-bottom:0\}/,
+  assertEnhancementCssRule('#node-modal [data-admin-node-line-grid="1"]', {
+    "grid-template-columns": "88px minmax(0,1fr) minmax(0,1.8fr) 104px 88px 176px !important",
+  });
+  assertEnhancementCssRule(
+    '#node-modal [data-admin-node-lines-panel="1"]>div:first-child>div:first-child>label',
+    { display: "inline-block", "margin-bottom": "0" },
   );
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /data-admin-node-lines-head/);
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /data-admin-node-line-grid/);
@@ -1388,7 +1541,7 @@ test("node entry mode and access key move into the advanced settings block", asy
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /data-admin-node-advanced-entry/);
   assert.match(
     ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
-    /const entryFields = \['#form-entry-mode', '#form-secret'\]/,
+    /const entryFields = \[["']#form-entry-mode["'], ["']#form-secret["']\]/,
   );
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /content\.insertBefore\(field, advancedFields\)/);
   assert.match(nodesPanel, /<h4 class="text-sm font-medium text-white">入口与访问密钥<\/h4>/);
@@ -1404,29 +1557,31 @@ test("node entry mode and access key move into the advanced settings block", asy
 });
 
 test("tag color is embedded into the tag input row", () => {
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal \[data-admin-node-tag-field="1"\]>#form-tag\{width:100%;padding-right:6\.25rem\}/,
-  );
+  assertEnhancementCssRule('#node-modal [data-admin-node-tag-field="1"]>#form-tag', {
+    width: "100%",
+    "padding-right": "6.25rem",
+  });
   // 原生 select 隐藏起来只当状态源，可见的是自绘按钮（原生弹出菜单改不动颜色）。
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /#node-modal \[data-admin-node-tag-field="1"\]>#form-tag-color\{position:absolute;width:1px;height:1px/,
-  );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\[data-admin-node-tag-color-trigger="1"\]\{position:absolute;top:\.3125rem;right:\.3125rem/,
-  );
+  assertEnhancementCssRule('#node-modal [data-admin-node-tag-field="1"]>#form-tag-color', {
+    position: "absolute",
+    width: "1px",
+    height: "1px",
+  });
+  assertEnhancementCssRule('#node-modal [data-admin-node-tag-color-trigger="1"]', {
+    position: "absolute",
+    top: ".3125rem",
+    right: ".3125rem",
+  });
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /function mountTagColorTrigger/);
   assert.match(
     ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
-    /select\.dispatchEvent\(new Event\('change', \{ bubbles: true \}\)\)/,
+    /select\.dispatchEvent\(new Event\(["']change["'], \{ bubbles: true \}\)\)/,
   );
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /applyTagColorDropdown\(\);/);
   // 面板是 fixed 独立层，必须有外部点击/Esc 收起。
   assert.match(
     ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
-    /window\.addEventListener\?\.\('scroll', closeTagColorPanel, true\)/,
+    /window\.addEventListener\?\.\(["']scroll["'], closeTagColorPanel, true\)/,
   );
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /data-admin-node-tag-field/);
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /tagColor\.parentElement === tagRow/);
@@ -1440,11 +1595,11 @@ test("inherit options show the current global value", async () => {
   // 三个策略字段的「继承全局」都要带上当前全局值。
   assert.match(
     ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
-    /'\u7ee7\u627f\u5168\u5c40\uff08' \+ label \+ '\uff09'/,
+    /["']\u7ee7\u627f\u5168\u5c40\uff08["'] \+ label \+ ["']\uff09["']/,
   );
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /'form-playback-info-mode'/);
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /'form-media-auth-mode'/);
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /'form-real-client-ip-mode'/);
+  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /["']form-playback-info-mode["']/);
+  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /["']form-media-auth-mode["']/);
+  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /["']form-real-client-ip-mode["']/);
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /syncNodeInheritCopy\(window\.App\)/);
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /syncNodeInheritCopy\(app\);/);
   assert.match(nodesPanel, /function formatInheritGlobalLabel/);
@@ -1453,7 +1608,7 @@ test("inherit options show the current global value", async () => {
   assert.match(nodesPanel, /formatInheritGlobalLabel\("defaultRealClientIpMode"\)/);
   assert.match(styleSheet, /\.tag-color-select \{/);
   // 未知/缺失的全局值回落到不带括号的「继承全局」，不能把内部标识（如 something_unknown）直接渲染给用户。
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /return labelMap\[value\] \|\| '';/);
+  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /return labelMap\[value\] \|\| ["']["'];/);
   assert.match(nodesPanel, /const current = labelMap\[value\] \|\| "";/);
   assert.match(nodesPanel, /: optionLabel;/);
 });
@@ -1466,7 +1621,7 @@ test("main video stream inherit label follows the node's own direct marker", asy
   // 主视频流策略没有全局默认值：inherit 由节点自身的直连标记决定，不能套用前三个字段的全局文案。
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /function formatNodeVideoStreamInheritLabel/);
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /function isNodeMarkedDirectSource/);
-  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /'form-main-video-stream-mode'/);
+  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /["']form-main-video-stream-mode["']/);
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /继承全局（直连）/);
   assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /继承全局（反代）/);
   // 标签/备注改动要立即重算。
@@ -1478,10 +1633,7 @@ test("main video stream inherit label follows the node's own direct marker", asy
 test("admin runtime enhancement script parses as a whole", () => {
   // 脚本整体是模板字符串，外层 mjs 的 node --check 看不到内部语法；
   // 内部少一个大括号也会让整个管理台白屏（曾发生）。这里把 <script> 内容真正解析一遍。
-  const inner = ADMIN_RUNTIME_ENHANCEMENT_SCRIPT.replace(/^<script[^>]*>/, "").replace(
-    /<\/script>\s*$/,
-    "",
-  );
+  const inner = extractTagContent(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, "script");
   assert.doesNotThrow(() => new Function(inner));
 });
 
@@ -1490,26 +1642,34 @@ test("admin runtime enhancement script survives template-literal escaping", () =
   // 否则生成物里只剩字面 s/d，正则会被破坏（曾导致整段脚本 SyntaxError、管理台白屏）。
   // 被吃掉的转义（\s → 字面 s）仍然构成合法正则，编译不会报错，只能按形态识别：
   // 字符类里出现孤立的 s/d/w/b（本意是 \s \d \w \b）就是模板字符串吃掉反斜杠的痕迹。
-  const suspicious = [
-    ...ADMIN_RUNTIME_ENHANCEMENT_SCRIPT.matchAll(
-      /(?:return\s+|\()\/((?:[^/\\\n[]|\\.|\[(?:[^\]\\]|\\.)*\])+)\/([gimsuy]*)\.test\(/g,
-    ),
-  ].filter(([, body]) => /\[[^\]]*(?<![\\A-Za-z])[sdwb](?![A-Za-z])/.test(body));
+  const inner = extractTagContent(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, "script");
+  const ast = parseScriptAst(inner);
+  /** @type {Array<{ pattern: string, flags: string, raw: string }>} */
+  const regexLiterals = [];
+  walkSimple(ast, {
+    Literal(node) {
+      if (node.regex) {
+        regexLiterals.push({
+          pattern: node.regex.pattern,
+          flags: node.regex.flags,
+          raw: node.raw || `/${node.regex.pattern}/${node.regex.flags}`,
+        });
+      }
+    },
+  });
+  const suspicious = regexLiterals.filter(({ pattern }) =>
+    /\[[^\]]*(?<![\\A-Za-z])[sdwb](?![A-Za-z])/.test(pattern),
+  );
   assert.deepEqual(
-    suspicious.map(([literal]) => literal),
+    suspicious.map(({ raw }) => raw),
     [],
     "template literal ate a backslash escape inside a regex character class",
   );
-  const literals = [
-    ...ADMIN_RUNTIME_ENHANCEMENT_SCRIPT.matchAll(
-      /(?:return\s+|\()\/((?:[^/\\\n[]|\\.|\[(?:[^\]\\]|\\.)*\])+)\/([gimsuy]*)\.test\(/g,
-    ),
-  ];
-  assert.ok(literals.length > 0, "no regex literals found in generated script");
-  for (const [, body, flags] of literals) {
+  assert.ok(regexLiterals.length > 0, "no regex literals found in generated script");
+  for (const { pattern, flags } of regexLiterals) {
     assert.doesNotThrow(
-      () => new RegExp(body, flags),
-      "generated regex literal is invalid: /" + body + "/" + flags,
+      () => new RegExp(pattern, flags),
+      "generated regex literal is invalid: /" + pattern + "/" + flags,
     );
   }
 });
@@ -1640,11 +1800,11 @@ test("monthly traffic cache is reusable only for a successful unexpired current-
   assert.equal(isDashboardMonthlyTrafficCacheFresh(app, august), false);
   assert.match(
     ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
-    /String\(payload\?\.cacheStatus \|\| 'live'\)[\s\S]*?!== 'stale'/,
+    /String\(payload\?\.cacheStatus \|\| ["']live["']\)[\s\S]*?!== ["']stale["']/,
   );
   assert.match(
     ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
-    /querySucceeded \? monthlyView : \(retainedMonthly \|\| monthlyView\)/,
+    /querySucceeded \? monthlyView : \(?retainedMonthly \|\| monthlyView\)?/,
   );
 });
 
@@ -1751,13 +1911,21 @@ test("admin runtime keeps scoped migration, node-only, and release contracts", a
   assert.doesNotMatch(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /!== 'index\.html'/);
   // 文件选择框的 ::file-selector-button 样式必须覆盖经典皮肤，否则只有 claude 皮肤有按钮外观，
   // 经典皮肤下 "Choose File" 退化成裸文字（浏览器默认透明背景 + 黑边），用户看不出这是选择框。
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\[data-admin-worker-file-input="1"\]::file-selector-button,[\s\S]*?\[data-admin-index-file-input="1"\]::file-selector-button\{[^}]*background:rgb\(var\(--ui-c-a-600\)\)/,
+  assertEnhancementCssRule(
+    '#view-settings .settings-worker-html-update-card [data-admin-worker-file-input="1"]::file-selector-button',
+    { background: "rgb(var(--ui-c-a-600))" },
   );
-  assert.match(
-    ADMIN_RUNTIME_ENHANCEMENT_STYLE,
-    /\[data-admin-worker-file-input="1"\],\n#view-settings \.settings-worker-html-update-card \[data-admin-index-file-input="1"\]\{display:block;width:100%/,
+  assertEnhancementCssRule(
+    '#view-settings .settings-worker-html-update-card [data-admin-index-file-input="1"]::file-selector-button',
+    { background: "rgb(var(--ui-c-a-600))" },
+  );
+  assertEnhancementCssRule(
+    '#view-settings .settings-worker-html-update-card [data-admin-worker-file-input="1"]',
+    { display: "block", width: "100%" },
+  );
+  assertEnhancementCssRule(
+    '#view-settings .settings-worker-html-update-card [data-admin-index-file-input="1"]',
+    { display: "block", width: "100%" },
   );
   assert.doesNotMatch(vueRuntimeConfig, /VITE_INDEX_URL|VITE_RELEASE_INDEX_URL/);
   assert.doesNotMatch(
@@ -1787,14 +1955,18 @@ test("node GET probes use the fixed public-info path without path selectors", as
     /aria-label":"\\u5168\\u5c40 HEAD \\u63a2\\u6d4b\\u8def\\u5f84/,
   );
   assert.doesNotMatch(runtimeIndex, /aria-label":"HEAD \\u63a2\\u6d4b\\u8def\\u5f84/);
-  assert.match(runtimeIndex, /GET_PROBE_PATH = ["']\/emby\/system\/info\/public["']/);
+  assert.match(
+    ADMIN_RUNTIME_ENHANCEMENT_SCRIPT,
+    /GET_PROBE_PATH = ["']\/emby\/system\/info\/public["']/,
+  );
+  assert.match(runtimeIndex, /["']\/emby\/system\/info\/public["']/);
   assert.match(runtimeIndex, /全局 GET 测试/);
-  assert.match(runtimeIndex, /GET \\u5ef6\\u8fdf/);
-  assert.doesNotMatch(runtimeIndex, /HEAD \\u5ef6\\u8fdf/);
-  assert.match(runtimeIndex, /probePath\s*\}/);
+  assert.match(runtimeIndex, /GET (?:延迟|\\u5ef6\\u8fdf)/);
+  assert.doesNotMatch(runtimeIndex, /HEAD (?:延迟|\\u5ef6\\u8fdf)/);
+  assert.match(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT, /probePath\s*\}/);
   assert.match(runtimeIndex, /pingTimeout:1e4/);
   assert.match(runtimeIndex, /pingTimeout:\{fallback:1e4,min:1e3,max:18e4\}/);
-  assert.match(runtimeIndex, /GET \\u8d85\\u65f6\\u65f6\\u95f4/);
+  assert.match(runtimeIndex, /GET (?:超时时间|\\u8d85\\u65f6\\u65f6\\u95f4)/);
   assert.match(runtimeIndex, /hedgeProbePreferGet:!0/);
   assert.match(runtimeIndex, /"hedgeFailoverEnabled","hedgeProbePreferGet","hedgeProbePath"/);
   assert.match(runtimeIndex, /booleanTrueFields:\[[^\]]*"hedgeProbePreferGet"/);
@@ -1922,7 +2094,12 @@ test("DNS settings save includes changed preferred sources without redundant sou
     "utf8",
   );
   const runtimeScript =
-    template.match(/<script>(const UI_DEFAULTS=[\s\S]*?)<\/script><\/body>/)?.[1] || "";
+    [...iterateHtmlElements(template)].find(
+      (tag) =>
+        tag.tagName === "script" &&
+        !tag.attributes.get("src") &&
+        tag.content.startsWith("const UI_DEFAULTS="),
+    )?.content || "";
   assert.match(template, /hasDnsIpSourceDraftChanges\(\)/);
   assert.match(template, /"dns"===r&&this\.hasDnsIpSourceDraftChanges\(\)/);
   assert.match(
@@ -2010,10 +2187,7 @@ test("daily report kind checkboxes and the master switch stay in sync", async ()
 test("account settings keep TMDB credentials and the node toggle is injected by enhancements", async () => {
   const [template, enhancementSource] = await Promise.all([
     readFile(new URL("../frontend/admin-runtime.template.html", import.meta.url), "utf8"),
-    readFile(
-      new URL("../frontend/scripts/admin-runtime-enhancements.mjs", import.meta.url),
-      "utf8",
-    ),
+    readFile(new URL("../frontend/enhancements/admin-enhancements.js", import.meta.url), "utf8"),
   ]);
   // TMDB 三项仍是配置字段（字段表里有 id），但 V20 把输入框从压缩产物里删了。
   assert.match(template, /"tmdbApiReadToken","tmdbApiV3Key","tmdbLanguage"/);
@@ -2037,31 +2211,35 @@ test("account settings keep TMDB credentials and the node toggle is injected by 
     ["cfg-tmdb-api-key", "tmdbApiV3Key"],
     ["cfg-tmdb-language", "tmdbLanguage"],
   ]) {
-    assert.match(enhancementSource, new RegExp(`'#${id}', '${key}'`), `${id} 未绑定 ${key}`);
+    assert.match(
+      enhancementSource,
+      new RegExp(`["']#${id}["'], ["']${key}["']`),
+      `${id} 未绑定 ${key}`,
+    );
   }
   // 整块插在「后台登录有效期」与「Cloudflare 联动」之间，所以锚点是 JWT 天数那个面板。
   assert.match(
     enhancementSource,
-    /querySelector\('#cfg-jwt-days'\)\?\.closest\('\.ui-settings-panel'\)/,
+    /querySelector\(["']#cfg-jwt-days["']\)\?\.closest\(["']\.ui-settings-panel["']\)/,
   );
-  assert.match(enhancementSource, /loginPanel\.insertAdjacentElement\('afterend', panel\)/);
+  assert.match(enhancementSource, /loginPanel\.insertAdjacentElement\(["']afterend["'], panel\)/);
   // 凭据连通性测试：两个按钮都走 app.apiCall，Worker 侧必须注册同名 action（契约测试会兜）。
   assert.match(enhancementSource, /data-credential-test="tmdb"/);
   assert.match(enhancementSource, /data-credential-test="cloudflare"/);
-  assert.match(enhancementSource, /apiCall\('testTmdbCredential', \{/);
-  assert.match(enhancementSource, /apiCall\('testCloudflareApiToken', \{/);
-  assert.match(enhancementSource, /readInput\('#cfg-cf-token', 'cfApiToken'\)/);
+  assert.match(enhancementSource, /apiCall\(["']testTmdbCredential["'], \{/);
+  assert.match(enhancementSource, /apiCall\(["']testCloudflareApiToken["'], \{/);
+  assert.match(enhancementSource, /readInput\(["']#cfg-cf-token["'], ["']cfApiToken["']\)/);
 });
 
 test("Cloudflare 令牌测试按钮落在 Cloudflare 联动面板，而不是 TMDB 凭据面板", async () => {
   const enhancementSource = await readFile(
-    new URL("../frontend/scripts/admin-runtime-enhancements.mjs", import.meta.url),
+    new URL("../frontend/enhancements/admin-enhancements.js", import.meta.url),
     "utf8",
   );
   // 按钮要贴着它测的输入框：注入锚点是 #cfg-cf-token，插在密码框包裹层之后。
   assert.match(enhancementSource, /syncCloudflareTokenTest\(\);/);
-  assert.match(enhancementSource, /querySelector\('#cfg-cf-token'\)/);
-  assert.match(enhancementSource, /holder\.insertAdjacentElement\('afterend', row\)/);
+  assert.match(enhancementSource, /querySelector\(["']#cfg-cf-token["']\)/);
+  assert.match(enhancementSource, /holder\.insertAdjacentElement\(["']afterend["'], row\)/);
   // 独立常量承载这一行，按钮和结果位都在里面。
   const markupStart = enhancementSource.indexOf("const CLOUDFLARE_TOKEN_TEST_MARKUP");
   assert.notEqual(markupStart, -1, "缺少 CLOUDFLARE_TOKEN_TEST_MARKUP");
@@ -2083,7 +2261,7 @@ test("Cloudflare 令牌测试按钮落在 Cloudflare 联动面板，而不是 TM
 
 test("credential fields link out to the official page that issues them", async () => {
   const enhancementSource = await readFile(
-    new URL("../frontend/scripts/admin-runtime-enhancements.mjs", import.meta.url),
+    new URL("../frontend/enhancements/admin-enhancements.js", import.meta.url),
     "utf8",
   );
   assert.match(enhancementSource, /syncCredentialHelpLinks\(\);/);
@@ -2098,18 +2276,28 @@ test("credential fields link out to the official page that issues them", async (
     ["cfg-cf-kv-namespace", "https://dash.cloudflare.com/?to=/:account/workers/kv/namespaces"],
     ["cfg-cf-d1-database", "https://dash.cloudflare.com/?to=/:account/workers/d1"],
   ]) {
-    assert.ok(enhancementSource.includes(`['#${id}', '${href}']`), `${id} 的跳转图标缺少 ${href}`);
+    assert.match(
+      enhancementSource,
+      new RegExp(
+        `\\[\\s*["']#${id}["'],\\s*["']${href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["'],?\\s*\\]`,
+      ),
+      `${id} 的跳转图标缺少 ${href}`,
+    );
   }
   // TMDB 聚合凭据整块由增强脚本注入，图标直接写在标题里。
-  assert.ok(
-    enhancementSource.includes("credentialHelpLink('https://www.themoviedb.org/settings/api')"),
+  assert.match(
+    enhancementSource,
+    /credentialHelpLink\(["']https:\/\/www\.themoviedb\.org\/settings\/api["']\)/,
   );
   // 外部跳转带 noopener；图标是内联 SVG，不等 lucide 替换 <i data-lucide>。
   assert.match(
     enhancementSource,
     /rel="noopener noreferrer" data-admin-credential-link="1" title="/,
   );
-  assert.match(enhancementSource, /\[data-admin-credential-link\] svg\{width:\.875rem/);
+  assertEnhancementCssRule("#app-shell [data-admin-credential-link] svg", {
+    width: ".875rem",
+    height: ".875rem",
+  });
 });
 
 test("deleting pool IPs reloads the workspace right after the delete", async () => {
@@ -2593,28 +2781,74 @@ test("formal admin runtime sources contain no unsupported scheduled settings or 
   }
 });
 
-test("deploy workflow builds and publishes the frontend as Worker static assets", async () => {
-  const [wranglerConfig, deployWorkflow] = await Promise.all([
+test("deploy and CI workflows stay aligned on .nvmrc, npm scripts, and Worker static assets", async () => {
+  const workflowDirUrl = new URL("../.github/workflows/", import.meta.url);
+  const [wranglerConfig, rootPackageJsonText, workflowEntries] = await Promise.all([
     readFile(new URL("../wrangler.toml", import.meta.url), "utf8"),
-    readFile(new URL("../.github/workflows/deploy-worker.yml", import.meta.url), "utf8"),
+    readFile(new URL("../package.json", import.meta.url), "utf8"),
+    readdir(workflowDirUrl),
   ]);
+
+  const rootScripts = JSON.parse(rootPackageJsonText).scripts || {};
+  const workflowFiles = workflowEntries.filter((name) => /\.ya?ml$/i.test(name)).sort();
+  assert.ok(workflowFiles.includes("ci.yml"));
+  assert.ok(workflowFiles.includes("deploy-worker.yml"));
+
+  const parsedWorkflows = new Map();
+  for (const fileName of workflowFiles) {
+    const raw = await readFile(new URL(fileName, workflowDirUrl), "utf8");
+    const doc = parseYaml(raw);
+    assert.ok(doc && typeof doc === "object", `${fileName} must parse as a YAML mapping`);
+    parsedWorkflows.set(fileName, doc);
+
+    for (const [jobId, job] of Object.entries(doc.jobs || {})) {
+      const steps = Array.isArray(job?.steps) ? job.steps : [];
+      for (const step of steps) {
+        if (typeof step?.uses === "string" && step.uses.startsWith("actions/setup-node@")) {
+          assert.equal(
+            step.with?.["node-version-file"],
+            ".nvmrc",
+            `${fileName} job ${jobId} must pin Node version via .nvmrc`,
+          );
+        }
+        if (typeof step?.run === "string") {
+          for (const match of step.run.matchAll(/(?:^|\s)npm run ([a-zA-Z0-9:_-]+)/gm)) {
+            assert.ok(
+              Object.hasOwn(rootScripts, match[1]),
+              `${fileName} job ${jobId} invokes missing root npm script "${match[1]}"`,
+            );
+          }
+        }
+      }
+    }
+  }
 
   assert.match(wranglerConfig, /\[assets\][\s\S]*directory\s*=\s*"\.\/frontend\/dist"/);
   assert.match(wranglerConfig, /\[assets\][\s\S]*binding\s*=\s*"ASSETS"/);
   assert.match(wranglerConfig, /\[assets\][\s\S]*run_worker_first\s*=\s*true/);
   assert.match(wranglerConfig, /\[assets\][\s\S]*html_handling\s*=\s*"none"/);
-  // Node 版本只认 .nvmrc 一处：写死 `node-version: 24` 会和 ci.yml 的 pin 分成两个真相源。
-  assert.match(deployWorkflow, /node-version-file:\s*\.nvmrc/);
-  assert.match(deployWorkflow, /run:\s*npm ci/);
-  assert.match(deployWorkflow, /run:\s*npm run check/);
-  assert.match(deployWorkflow, /run:\s*npm run build:cdn/);
-  assert.match(deployWorkflow, /- "frontend\/\*\*"/);
-  assert.ok(deployWorkflow.indexOf("npm ci") < deployWorkflow.indexOf("npm run check"));
-  assert.ok(deployWorkflow.indexOf("npm run check") < deployWorkflow.indexOf("npm run build:cdn"));
+
+  const deployWorkflow = parsedWorkflows.get("deploy-worker.yml");
   assert.ok(
-    deployWorkflow.indexOf("npm run build:cdn") <
-      deployWorkflow.indexOf("cloudflare/wrangler-action@v3"),
+    Array.isArray(deployWorkflow?.on?.push?.paths) &&
+      deployWorkflow.on.push.paths.includes("frontend/**"),
+    'deploy-worker.yml must trigger on "frontend/**" changes',
   );
+  const deploySteps = deployWorkflow?.jobs?.deploy?.steps || [];
+  const findStepIndex = (predicate) => deploySteps.findIndex(predicate);
+  const hasRunLine = (step, command) =>
+    typeof step?.run === "string" &&
+    step.run.split(/\r?\n/).some((line) => line.trim() === command);
+
+  const ciIndex = findStepIndex((step) => hasRunLine(step, "npm ci"));
+  const checkIndex = findStepIndex((step) => hasRunLine(step, "npm run check"));
+  const buildCdnIndex = findStepIndex((step) => hasRunLine(step, "npm run build:cdn"));
+  const deployActionIndex = findStepIndex(
+    (step) =>
+      typeof step?.uses === "string" && step.uses.startsWith("cloudflare/wrangler-action@v3"),
+  );
+  assert.ok(ciIndex >= 0 && checkIndex > ciIndex && buildCdnIndex > checkIndex);
+  assert.ok(deployActionIndex > buildCdnIndex);
 });
 
 test("retired server statistics and aggregation UI cannot be reached or rendered", async () => {
@@ -2622,10 +2856,7 @@ test("retired server statistics and aggregation UI cannot be reached or rendered
     readFile(new URL("../frontend/admin-runtime.template.html", import.meta.url), "utf8"),
     readFile(new URL("../frontend/index.html", import.meta.url), "utf8"),
     readFile(new URL("../frontend/dist/index.html", import.meta.url), "utf8"),
-    readFile(
-      new URL("../frontend/scripts/admin-runtime-enhancements.mjs", import.meta.url),
-      "utf8",
-    ),
+    readFile(new URL("../frontend/enhancements/admin-enhancements.js", import.meta.url), "utf8"),
     readFile(new URL("../frontend/src/composables/useAdminConsole.js", import.meta.url), "utf8"),
     readFile(
       new URL("../frontend/src/features/settings/SettingsPanel.vue", import.meta.url),
@@ -2895,9 +3126,11 @@ test("Tailwind 预编译的候选集不会被源码里的正则碎片污染", as
 
 test("管理台样式是预编译产物，且响应式变体确实落在壳里", async () => {
   const html = await readFile(new URL("../frontend/dist/index.html", import.meta.url), "utf8");
-  const block = html.match(/<style data-admin-tailwind="compiled">([\s\S]*?)<\/style>/);
-  assert.ok(block, "frontend/dist/index.html 缺少预编译样式块");
-  const css = block[1];
+  const css =
+    [...iterateHtmlElements(html)].find(
+      (tag) => tag.tagName === "style" && tag.attributes.get("data-admin-tailwind") === "compiled",
+    )?.content || "";
+  assert.ok(css, "frontend/dist/index.html 缺少预编译样式块");
   assert.equal(html.includes('type="text/tailwindcss"'), false, "模板里的主题块没有被替换");
   assert.equal(/@tailwindcss\/browser/.test(html), false, "壳里不应再有浏览器内编译器");
   // `md:`/`dark:` 这类变体是嵌套规则，整张表被截断时最先消失的就是它们。
@@ -3400,4 +3633,20 @@ test("an oversized full backup is rejected before it is read or uploaded", async
   assert.equal(input.value, "", "清空 input 才能重选同一个文件");
   assert.equal(messages[0]?.options?.tone, "error");
   assert.match(messages[0]?.message || "", /超过导入上限（12 MiB）/);
+});
+
+test("node realClientIpMode defaults missing or empty values to inherit across template and Vue source", async () => {
+  const [templateHtml, nodesPanel] = await Promise.all([
+    readFile(new URL("../frontend/admin-runtime.template.html", import.meta.url), "utf8"),
+    readFile(new URL("../frontend/src/features/nodes/NodesPanel.vue", import.meta.url), "utf8"),
+  ]);
+  assert.match(
+    templateHtml,
+    /function normalizeNodeRealClientIpMode\(r=""\)\{[^}]*return"inherit"===o\?"inherit":"forward"===o\?"forward":"strip"===o\?"strip":"disable"===o\|\|"none"===o\?"disable":"inherit"\}/,
+  );
+  assert.match(nodesPanel, /realClientIpMode:\s*"inherit"/);
+  assert.match(
+    nodesPanel,
+    /function normalizeRealClientIpMode\(value = ""\)[\s\S]*?return "inherit";\s*\}/,
+  );
 });

@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import { builtinModules } from "node:module";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "acorn";
@@ -252,10 +252,22 @@ function validateDependency(sourceName, targetName, node, errors) {
   const allowedProxyTargets = {
     http: new Set(["http"]),
     playback: new Set(["http", "playback"]),
+    "constants.js": new Set(),
+    routing: new Set(["constants.js", "routing"]),
+    transport: new Set(["constants.js", "routing", "transport"]),
+    "metadata-cache": new Set(["constants.js", "routing", "transport", "metadata-cache"]),
+  };
+  const allowedRuntimeDomainsByProxySlice = {
+    "constants.js": new Set(["config"]),
+    routing: new Set(["config", "nodes"]),
+    transport: new Set(["config", "nodes"]),
+    "metadata-cache": new Set(["nodes"]),
   };
   const allowedTarget =
     target.layer === "core" ||
-    (target.layer === "runtime" && allowedProxyTargets[sourceSlice]?.has(targetSlice));
+    (target.layer === "runtime" &&
+      (allowedProxyTargets[sourceSlice]?.has(targetSlice) ||
+        (!targetSlice && allowedRuntimeDomainsByProxySlice[sourceSlice]?.has(target.slice))));
   if (!allowedTarget) {
     errors.push(
       makeError(
@@ -330,6 +342,11 @@ function analyzeFiles(fileSources, { strictRepository = false } = {}) {
           name,
           `new production modules may not exceed ${defaultModuleMaxLines} lines; found ${lineCount}`,
         ),
+      );
+    }
+    if (production && name !== facadeModuleName && /\/\/\s*@ts-nocheck\b/.test(source)) {
+      errors.push(
+        makeError("TS_NOCHECK", name, "@ts-nocheck is only allowed in application-facades.js"),
       );
     }
     if (
@@ -486,6 +503,7 @@ function analyzeFiles(fileSources, { strictRepository = false } = {}) {
     );
     for (const node of imports) {
       importEdges += 1;
+      if (!("source" in node) || !node.source) continue;
       const specifier = String(node.source.value || "");
       if (
         nodeBuiltins.has(specifier) ||
@@ -524,7 +542,12 @@ function analyzeFiles(fileSources, { strictRepository = false } = {}) {
             ? node.specifiers.map((item) => ({
                 kind: item.type,
                 local: item.local?.name || "",
-                imported: item.type === "ImportSpecifier" ? item.imported.name : "",
+                imported:
+                  item.type === "ImportSpecifier"
+                    ? item.imported.type === "Identifier"
+                      ? item.imported.name
+                      : String(item.imported.value ?? "")
+                    : "",
               }))
             : [],
       });
@@ -637,8 +660,20 @@ function analyzeFiles(fileSources, { strictRepository = false } = {}) {
       if (!facadeNodes.has(facadeName))
         errors.push(makeError("MISSING_FACADE", facadeModuleName, `${facadeName} is missing`));
     }
-    const testingSource = fileSources.get(testingHooksName) || "";
-    const applicationCalls = (testingSource.match(/\bcreateWorkerApplication\s*\(/g) || []).length;
+    const testingAst = parsed.get(testingHooksName);
+    let applicationCalls = 0;
+    if (testingAst) {
+      walkSimple(testingAst, {
+        CallExpression(node) {
+          if (
+            node.callee?.type === "Identifier" &&
+            node.callee.name === "createWorkerApplication"
+          ) {
+            applicationCalls += 1;
+          }
+        },
+      });
+    }
     if (applicationCalls !== 1) {
       errors.push(
         makeError(
@@ -648,18 +683,6 @@ function analyzeFiles(fileSources, { strictRepository = false } = {}) {
         ),
       );
     }
-    for (const partition of ["kv", "d1", "cache", "fetch", "clock"]) {
-      if (!new RegExp(`\\b${partition}\\s*:`).test(testingSource)) {
-        errors.push(
-          makeError(
-            "TEST_PLATFORM",
-            testingHooksName,
-            `testPlatform is missing ${partition} partition`,
-          ),
-        );
-      }
-    }
-    const testingAst = parsed.get(testingHooksName);
     const createTestApplicationNode = testingAst?.body
       .map((statement) =>
         statement.type === "ExportNamedDeclaration" ? statement.declaration : statement,
@@ -669,6 +692,33 @@ function analyzeFiles(fileSources, { strictRepository = false } = {}) {
           statement?.type === "FunctionDeclaration" &&
           statement.id?.name === "createTestApplication",
       );
+    const platformPartitions = new Set();
+    if (createTestApplicationNode) {
+      walkSimple(createTestApplicationNode.body, {
+        VariableDeclarator(node) {
+          if (node.id?.type !== "Identifier" || node.id.name !== "testPlatform") return;
+          const platformObject = unwrapFrozenObject(node.init);
+          if (!platformObject) return;
+          for (const property of platformObject.properties) {
+            if (property.type === "Property" && !property.computed) {
+              platformPartitions.add(propertyName(property));
+            }
+          }
+        },
+      });
+    }
+    for (const partition of ["kv", "d1", "cache", "fetch", "clock"]) {
+      if (!platformPartitions.has(partition)) {
+        errors.push(
+          makeError(
+            "TEST_PLATFORM",
+            testingHooksName,
+            `testPlatform is missing ${partition} partition`,
+          ),
+        );
+      }
+    }
+    /** @type {string[] | null} */
     let returnedSurface = null;
     if (createTestApplicationNode) {
       walkSimple(createTestApplicationNode.body, {

@@ -3,9 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": {
-    "node": ">=24.15.0"
-  },
   "scripts": {
     "sync:admin-runtime": "node ./scripts/sync-admin-runtime.mjs",
     "check:admin-runtime": "node ./scripts/sync-admin-runtime.mjs --check",
@@ -26,5 +23,8 @@
     "@vitejs/plugin-vue": "^6.0.10",
     "tailwindcss": "4.2.2",
     "vite": "^8.1.5"
+  },
+  "engines": {
+    "node": ">=24.15.0"
   }
 }

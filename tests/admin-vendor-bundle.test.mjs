@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   ADMIN_VENDOR_PINS,
   buildAdminVendorAssetKey,
+  collectShellIconCandidates,
 } from "../frontend/scripts/build-admin-vendor.mjs";
 import { createTestApplication } from "../worker/testing/hooks.js";
 
@@ -15,7 +16,7 @@ const vendorDirectory = path.join(repositoryRoot, "frontend", "vendor");
 const distVendorDirectory = path.join(repositoryRoot, "frontend", "dist", "vendor");
 const shellSources = [
   "frontend/admin-runtime.template.html",
-  "frontend/scripts/admin-runtime-enhancements.mjs",
+  "frontend/enhancements/admin-enhancements.js",
   "frontend/index.html",
   "frontend/dist/index.html",
 ];
@@ -100,15 +101,8 @@ test("lucide 子集覆盖壳里出现的每一个图标名（含废弃别名）"
     assert.ok(bundled.has(alias), `lucide 子集缺少壳里用到的别名图标：${alias}`);
 
   const literalPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-  const seen = new Set();
-  for (const relativePath of shellSources) {
-    const source = await readRepositoryFile(relativePath).catch(() => "");
-    if (!source) continue;
-    for (const match of source.matchAll(/data-lucide\\?"\s*:\s*\\?"([a-z0-9-]+)/g))
-      seen.add(match[1]);
-    for (const match of source.matchAll(/\bicon:\s*\\?["']([a-z0-9-]+)/g)) seen.add(match[1]);
-  }
-  for (const name of [...seen].sort()) {
+  const { explicitIconNames } = await collectShellIconCandidates(shellSources);
+  for (const name of [...explicitIconNames].sort()) {
     if (!literalPattern.test(name)) continue;
     if (!bundled.has(name)) assert.fail(`壳里用到的图标没有进 lucide 子集：${name}`);
   }

@@ -23,7 +23,7 @@ npm.cmd run build:worker
 
 ### 管理端
 
-编辑模板或增强脚本后执行：
+编辑模板（`frontend/admin-runtime.template.html`）或运行期增强源码（`frontend/enhancements/admin-enhancements.css` / `admin-enhancements.js`，由 `frontend/scripts/admin-runtime-enhancements.mjs` 注入）后执行：
 
 ```powershell
 npm.cmd run --workspace frontend sync:admin-runtime
@@ -45,17 +45,32 @@ npm.cmd run --workspace frontend build
 从仓库根目录运行：
 
 ```powershell
-# 完整门禁：Worker 语法、oxlint、oxfmt、架构、bundle 新鲜度、版本一致性、Node 测试、
-# 管理端同步、Vue 语法、vendor 摇树产物、CDN 策略和 diff 空白检查
+# 完整门禁（并行执行 oxlint、oxfmt、typecheck、架构、版本一致性、安全与敏感文件、
+# git diff 空白，接着校验证书/bundle/管理端/vendor/CDN 产物与全部 Node/Miniflare 单测）
 npm.cmd run check
+
+# 一键自动修复与重建生成物（oxlint --fix + oxfmt + worker/frontend 构建）
+npm.cmd run fix
+
+# 单独运行类型检查（wrangler types --check + worker/scripts tsc + vue-tsc）与安全检查
+npm.cmd run typecheck
+npm.cmd run check:security
+npm.cmd run check:publish
+
+# 单独运行单元/Miniflare 测试与覆盖率
+npm.cmd run test
+npm.cmd run test:coverage
+
+# 本地 Git 钩子（pre-commit 自动 lint/format 暂存文件；pre-push 跑 npm run check）
+npx lefthook install
 
 # 单项构建
 npm.cmd run build:worker
 npm.cmd run build:frontend
+npm.cmd run build:cdn
 npm.cmd run build:release
 
 # 单项检查
-npm.cmd run check:worker-syntax
 npm.cmd run check:worker-architecture
 npm.cmd run check:worker-bundle
 npm.cmd run --workspace frontend check:admin-runtime
@@ -66,8 +81,11 @@ npm.cmd run --workspace frontend check:vendor
 npm.cmd run --workspace frontend dev
 npm.cmd run --workspace frontend preview
 
-# 管理端真实浏览器冒烟（Playwright + 本地 wrangler dev，见第 7 节）
+# 管理端真实浏览器冒烟与动效检查（Playwright + 本地 wrangler dev，见第 7 节）
 npm.cmd run test:e2e
+npm.cmd run test:e2e:smoke
+npm.cmd run test:e2e:reset-guard
+npm.cmd run test:e2e:motion
 
 # Worker 流式路径基准，--baseline <rev> 做 A/B（见第 8 节）
 npm.cmd run bench:stream
@@ -133,8 +151,9 @@ npm.cmd run test:e2e
 
 注意：
 
-- e2e **不进入** `npm.cmd run check`：它要下 Chromium、要起进程、要加载管理端的 3 个 vendor 脚本，放进快速门禁会把每次检查拖成分钟级。CI 需要时单独加一个 job，先跑 `npx playwright install chromium`。
+- e2e **不进入**本地 `npm.cmd run check`：它要下 Chromium、起 `wrangler dev` 进程并加载管理端脚本；但在 GitHub Actions（`.github/workflows/ci.yml`）中会作为独立 `e2e` job 与 `check`、`wrangler-dry-run`、`security` 并行执行。
 - 首次使用本机需要装浏览器：`npx playwright install chromium`。
+- `npm.cmd run test:e2e` 已包含冒烟（`admin-smoke.spec.mjs`）、重置保护（`admin-config-reset-guard.spec.mjs`）和视图切换动效（`admin-view-motion.spec.mjs`）三条用例。
 - e2e 用的是根目录已提交的 `worker.js`，怀疑过期先跑 `npm.cmd run check:worker-bundle`。
 - 空库时日志页会提示“请先初始化日志表”、DNS 页会提示“完善 Zone ID 和 API 令牌”，这些都是预期行为，冒烟只验证视图能渲染，不验证空库业务结果。
 - `test-results/`、`playwright-report/` 已加入 `.gitignore`；失败时 trace 在 `test-results/` 下，用 `npx playwright show-trace <trace.zip>` 看。
@@ -179,11 +198,11 @@ $env:MOTION_BASELINE="1"; npm.cmd run test:e2e:motion             # 把修复前
 
 改动视图切换动画时的取舍（2026-05 实测，同机同进程 A/B）：
 
-| 指标 | 修复前 | 修复后 |
-| --- | --- | --- |
-| 切换时内容区宽度变化 | +15 / -15 px | 0 |
-| 动画期间静止内容漂移 | 5.00 px | 0 |
-| 动画期间出现的亚像素位置数 | 17–18 | 1 |
+| 指标                       | 修复前       | 修复后 |
+| -------------------------- | ------------ | ------ |
+| 切换时内容区宽度变化       | +15 / -15 px | 0      |
+| 动画期间静止内容漂移       | 5.00 px      | 0      |
+| 动画期间出现的亚像素位置数 | 17–18        | 1      |
 
 `#content-area` 上的 `scrollbar-gutter: stable` 会让内容区在"没有滚动条"的视图上永久少 15px 宽（Windows 经典滚动条），视觉基线因此重录过一次。这是为消除横向重排付的固定成本，不要再改回 `auto`。
 
@@ -197,13 +216,13 @@ npm.cmd run bench:stream -- --baseline bd55db1            # 与某个 rev 对比
 npm.cmd run bench:stream -- --json --rounds 1             # 机器可读，测试用的就是这个
 ```
 
-| 指标 | 守着什么 |
-| --- | --- |
-| 受管流每块成本 (ns) / 泵送上限 (MiB/s) | `buildManagedProxyResponseBody` 的 `pull` 里每块要做的事；idle 计时器就在这条路径上 |
-| 请求分类 API / 视频 / 音频 (ns) | `classifyRequest` 的正则链，含音频判定和路由正则合并 |
-| 响应头 CPU (ns) | `buildProxyResponseHeaders` 的剔除集合 |
-| 响应头线上字节 (B) | 客户端实际收到的头大小，剔除生效时可省 140 B |
-| tee 保留量 | `response.clone()` 未读分支不取消会留住整包（实测 16 MiB body → 16.00 MiB 保留，取消后 0） |
+| 指标                                   | 守着什么                                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 受管流每块成本 (ns) / 泵送上限 (MiB/s) | `buildManagedProxyResponseBody` 的 `pull` 里每块要做的事；idle 计时器就在这条路径上        |
+| 请求分类 API / 视频 / 音频 (ns)        | `classifyRequest` 的正则链，含音频判定和路由正则合并                                       |
+| 响应头 CPU (ns)                        | `buildProxyResponseHeaders` 的剔除集合                                                     |
+| 响应头线上字节 (B)                     | 客户端实际收到的头大小，剔除生效时可省 140 B                                               |
+| tee 保留量                             | `response.clone()` 未读分支不取消会留住整包（实测 16 MiB body → 16.00 MiB 保留，取消后 0） |
 
 `--baseline` 用 `git show` 把该 rev 的 `worker/` 抽到临时目录再导入，不建 worktree、不动 `node_modules`（`worker/` 内部只有相对 import）。
 

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // 管理端 Tailwind 预编译：把模板里的 `<style type="text/tailwindcss">` 主题块编译成静态 CSS。
 //
 // 背景：`@tailwindcss/browser` 那 271 KB 是**浏览器内编译器**。它在首屏编译整页样式，并且
@@ -9,9 +10,11 @@
 // 并且依赖一条硬约束：**class 必须字面出现在壳源文本里**。运行时用字符串拼出来的 class
 // （例如 `"bg-" + tone + "-500"`）在浏览器构建下能工作，在预编译下会静默丢样式。
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
 
+import { transform as esbuildTransform } from "esbuild";
 import { compile } from "tailwindcss";
+
+import { findHtmlElementBlocks } from "./shell-ast.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -22,8 +25,6 @@ const MAX_CANDIDATE_LENGTH = 200;
 // 方括号外只允许这些字符（`!` 是 v4 的 important 后缀，`:`/`/`/`.` 是变体与小数）。
 // 任意值里的 `()#%,` 等只出现在 `[...]` 内部，例如 pt-[env(safe-area-inset-top)]。
 const PLAIN_CANDIDATE_CHAR = /[A-Za-z0-9_\-:/.!]/;
-
-export const ADMIN_TAILWIND_STYLE_BLOCK = /<style type="text\/tailwindcss">([\s\S]*?)<\/style>/;
 
 // 宽松切词会切出正则源码这类“长得像 class”的碎片（如 `[a-z0-9](?:[a-z0-9-`）。
 // Tailwind 会把它当成任意值工具类，生成一段语法非法的声明，**后续规则整段被浏览器丢弃**
@@ -61,7 +62,7 @@ export function scanAdminTailwindCandidates(sources = []) {
 
 // 与 @tailwindcss/browser 的内置样式表加载器等价：把 `@import "tailwindcss"` 解析到包内的
 // index/preflight/theme/utilities。模板只 import 一次根入口，其余由 index.css 内部闭环。
-function loadTailwindStylesheet(id = "") {
+async function loadTailwindStylesheet(id = "") {
   const name = String(id)
     .replace(/^tailwindcss\/?/, "")
     .replace(/^\.\//, "")
@@ -89,19 +90,26 @@ export async function compileAdminTailwindCss({ themeCss = "", candidates = [] }
 // 所以 preflight/utilities 与模板里手写样式的层叠顺序保持原样。
 export async function applyAdminTailwindPrecompile(html = "") {
   const source = String(html ?? "");
-  const match = source.match(ADMIN_TAILWIND_STYLE_BLOCK);
-  if (!match) {
+  const themeBlock = findHtmlElementBlocks(source, ["style"]).find(
+    (block) =>
+      String(block.attributes.get("type") || "")
+        .trim()
+        .toLowerCase() === "text/tailwindcss",
+  );
+  if (!themeBlock) {
     throw new Error(
       'admin runtime template 缺少 <style type="text/tailwindcss"> 主题块：预编译没有输入',
     );
   }
-  const candidates = scanAdminTailwindCandidates([source]);
-  const css = await compileAdminTailwindCss({ themeCss: match[1], candidates });
-  if (!css.trim()) throw new Error("admin tailwind 预编译产物为空");
+  const themeCss = source.slice(themeBlock.contentStart, themeBlock.contentEnd);
+  const candidates = scanAdminTailwindCandidates([source.replace(/<!--[\s\S]*?-->/g, " ")]);
+  const compiledCss = await compileAdminTailwindCss({ themeCss, candidates });
+  const css = (await esbuildTransform(compiledCss, { loader: "css", minify: true })).code.trim();
+  if (!css) throw new Error("admin tailwind 预编译产物为空");
   // CSS 直接内联进 HTML：一条 `</style` 就能提前截断样式表，这类产物只能来自被改坏的候选集。
   if (/<\/style/i.test(css)) throw new Error("admin tailwind 预编译产物含有 </style 片段");
   return {
-    html: source.replace(match[0], `<style data-admin-tailwind="compiled">${css}</style>`),
+    html: `${source.slice(0, themeBlock.startOffset)}<style data-admin-tailwind="compiled">${css}</style>${source.slice(themeBlock.endOffset)}`,
     css,
     candidateCount: candidates.length,
   };

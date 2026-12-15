@@ -4,6 +4,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { iterateHtmlElements } from "../frontend/scripts/shell-ast.mjs";
+
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // 管理端是单文件交付：这 3 个 CDN URL 就是线上前端真正的生产依赖。
@@ -26,8 +28,13 @@ async function readRepositoryFile(relativePath) {
 }
 
 function collectExternalScriptSources(html) {
-  const pattern = /<script\b[^>]*\bsrc="(https?:[^"]+)"/g;
-  return [...html.matchAll(pattern)].map((match) => match[1]).sort();
+  const sources = [];
+  for (const tag of iterateHtmlElements(html)) {
+    if (tag.tagName !== "script") continue;
+    const src = String(tag.attributes.get("src") || "").trim();
+    if (/^https?:/i.test(src)) sources.push(src);
+  }
+  return sources.sort();
 }
 
 for (const relativePath of PINNED_HTML_FILES) {
@@ -102,4 +109,41 @@ test("参考源依赖的 minor 与 docs/tech-stack.md 记录的保持一致", as
     ]),
   );
   assert.deepEqual(actual, REFERENCE_DEP_MINORS);
+});
+
+function readWranglerCompatibility(tomlText) {
+  const date = tomlText.match(/^\s*compatibility_date\s*=\s*"([^"]+)"/m)?.[1] ?? "";
+  const flagsBlock = tomlText.match(/^\s*compatibility_flags\s*=\s*\[([^\]]*)\]/m)?.[1] ?? "";
+  const flags = [...flagsBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  return { date, flags };
+}
+
+test("wrangler.e2e.toml 与 wrangler.toml 的兼容性设置和 worker-configuration.d.ts 对齐", async () => {
+  const [prodToml, e2eToml, workerConfigDts, pkgText, oxfmtrcText, oxlintrcText] =
+    await Promise.all([
+      readRepositoryFile("wrangler.toml"),
+      readRepositoryFile("wrangler.e2e.toml"),
+      readRepositoryFile("worker-configuration.d.ts"),
+      readRepositoryFile("package.json"),
+      readRepositoryFile(".oxfmtrc.json"),
+      readRepositoryFile(".oxlintrc.json"),
+    ]);
+
+  const prodCompat = readWranglerCompatibility(prodToml);
+  const e2eCompat = readWranglerCompatibility(e2eToml);
+  assert.ok(prodCompat.date.length > 0);
+  assert.deepEqual(e2eCompat, prodCompat);
+
+  const manifest = JSON.parse(pkgText);
+  const oxfmtrc = JSON.parse(oxfmtrcText);
+  const oxlintrc = JSON.parse(oxlintrcText);
+  const runtimeHeader = workerConfigDts.split(/\r?\n/, 3).join("\n");
+  assert.match(
+    runtimeHeader,
+    new RegExp(
+      `Runtime types generated with workerd@${String(manifest.overrides?.workerd || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} ${prodCompat.date}(?: ${prodCompat.flags.join(" ")})?`,
+    ),
+  );
+  assert.ok((oxfmtrc.ignorePatterns || []).includes("worker-configuration.d.ts"));
+  assert.ok((oxlintrc.ignorePatterns || []).includes("worker-configuration.d.ts"));
 });

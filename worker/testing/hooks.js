@@ -27,7 +27,9 @@ function createMutableTestPartition(kernel) {
 }
 
 export function createTestApplication() {
-  const facades = createWorkerApplication({ includeTestingSupport: true });
+  const facades = /** @type {Record<string, any>} */ (
+    createWorkerApplication({ includeTestingSupport: true })
+  );
   const { adminConsole, nodeProxy, scheduledMaintenance, workerHandler } = facades;
   const { cacheManager, kernel, logger, shellService } = facades.testingSupport;
   const proxyService = facades.testingSupport.proxyService;

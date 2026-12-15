@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { createTestApplication } from "../worker/testing/hooks.js";
 import { hashStableText } from "../worker/core/hashing.js";
 import {
   defineKvTidyMethods,
   defineSnapshotMethods,
   invalidateRuntimeConfigCache,
-  sanitizeRuntimeConfig,
 } from "../worker/runtime/application-facades.js";
+import { sanitizeRuntimeConfig } from "../worker/runtime/config/model.js";
+import { createTestApplication } from "../worker/testing/hooks.js";
 
 const hooks = createTestApplication();
 assert.ok(hooks, "worker.js must expose Node test hooks");

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+
 import { adminPassword } from "./support.mjs";
 
 // 2026-11-04 事故回归：清完浏览器数据重新登录后，getAdminBootstrap 卡了 89 秒，

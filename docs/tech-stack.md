@@ -8,11 +8,11 @@
 
 管理端是单文件交付：`frontend/admin-runtime.template.html` + 增强脚本 → `frontend/index.html` → `frontend/dist/index.html`，没有任何 `type="module"`，不经过打包器。页面运行时按固定版本从 CDN 拉 3 个脚本：
 
-| 资源 | 钉死版本 | 完整 URL | 作用 |
-| --- | --- | --- | --- |
-| Vue | 3.5.32 | `https://cdn.jsdelivr.net/npm/vue@3.5.32/dist/vue.runtime.global.prod.js` | 管理台 UI 框架（global build） |
-| Chart.js | 4.4.7 | `https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js` | 仪表盘趋势图（global `Chart`） |
-| Lucide | 1.8.0 | `https://cdn.jsdelivr.net/npm/lucide@1.8.0/dist/umd/lucide.min.js` | 图标（`lucide` 指令批量替换 `<i data-lucide>`） |
+| 资源     | 钉死版本 | 完整 URL                                                                  | 作用                                            |
+| -------- | -------- | ------------------------------------------------------------------------- | ----------------------------------------------- |
+| Vue      | 3.5.32   | `https://cdn.jsdelivr.net/npm/vue@3.5.32/dist/vue.runtime.global.prod.js` | 管理台 UI 框架（global build）                  |
+| Chart.js | 4.4.7    | `https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js`       | 仪表盘趋势图（global `Chart`）                  |
+| Lucide   | 1.8.0    | `https://cdn.jsdelivr.net/npm/lucide@1.8.0/dist/umd/lucide.min.js`        | 图标（`lucide` 指令批量替换 `<i data-lucide>`） |
 
 这 3 行是**生产依赖**。改其中任何一行，等于改用户浏览器里跑的代码；`npm run check` 里的 `tests/tech-stack-pins.test.mjs` 会把它们钉住，升级必须显式改测试。
 
@@ -26,22 +26,22 @@
 2. `<assetKey>` 就是 Worker 的 `buildAdminReleaseVendorAssetKey()`：`hashStableText(上游 URL) + ".js"`，与 `tests/admin-vendor-bundle.test.mjs` 用 Worker 真实代码交叉校验。
 3. 壳投递时把 3 个 URL 改写成 `/ADMIN_PATH/__release/<rev>/vendor/<assetKey>`。`<rev>` 与资产来源一一对应：
 
-   | 壳来源 | `<rev>` | `renderAdminReleaseVendorAsset` 的行为 |
-   | --- | --- | --- |
-   | 内置 ASSETS 壳 | 固定 `bundled` | 直接 `ASSETS.fetch("/vendor/<assetKey>")` 同源返回，无 KV 查询、无 edge 缓存往返 |
-   | 本地上传壳 | `local-<index.html sha256>` | 读 KV 上传记录里的 manifest，命中缓存即返回，否则回源上游并写 edge 缓存 |
-   | 远程 release 壳 | release tag | 回源上游并写 edge 缓存（可变 ref 走 `no-store`） |
+   | 壳来源          | `<rev>`                     | `renderAdminReleaseVendorAsset` 的行为                                           |
+   | --------------- | --------------------------- | -------------------------------------------------------------------------------- |
+   | 内置 ASSETS 壳  | 固定 `bundled`              | 直接 `ASSETS.fetch("/vendor/<assetKey>")` 同源返回，无 KV 查询、无 edge 缓存往返 |
+   | 本地上传壳      | `local-<index.html sha256>` | 读 KV 上传记录里的 manifest，命中缓存即返回，否则回源上游并写 edge 缓存          |
+   | 远程 release 壳 | release tag                 | 回源上游并写 edge 缓存（可变 ref 走 `no-store`）                                 |
 
    内置壳这条分支曾经缺失：`renderBundledAdminPage` 不传 `assetRevision`，改写被整体跳过，壳里留着 3 个 `cdn.jsdelivr.net` 绝对 URL，断网即白屏。回归由 `tests/worker-defensive-boundaries.test.mjs` 的「bundled frontend assets render…」与 `tests/e2e/admin-smoke.spec.mjs` 的第二条用例覆盖。
 
 收益（实测，`npm.cmd run --workspace frontend build:vendor` 会打印同样一张表）：
 
-| 资源 | 上游 | 摇树后 | 说明 |
-| --- | --- | --- | --- |
-| Lucide | 397 KB | 13.5 KB | 只保留壳里真实出现过的图标名（含 `upload-cloud`/`file-plus-2`/`file-bar-chart` 这类废弃别名），`createIcons` 语义与上游逐字节对齐 |
-| Chart.js | 206 KB | 169 KB | 只 `Chart.register()` 折线图需要的 `LineController`/`LineElement`/`PointElement`/`LinearScale`/`CategoryScale`/`Filler`/`Tooltip`/`Legend` |
-| Vue | 105 KB | 105 KB | runtime-only global build，**摇不动**：模板 render 函数通过全局对象取 helper，剪掉任何一项都会运行时报错 |
-| 合计 | 708 KB | 288 KB | gzip 201 KB → 104 KB（Tailwind 已移出运行时，见 §1.2；含它的话原本是 979 KB → 559 KB） |
+| 资源     | 上游   | 摇树后  | 说明                                                                                                                                       |
+| -------- | ------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Lucide   | 397 KB | 13.5 KB | 只保留壳里真实出现过的图标名（含 `upload-cloud`/`file-plus-2`/`file-bar-chart` 这类废弃别名），`createIcons` 语义与上游逐字节对齐          |
+| Chart.js | 206 KB | 169 KB  | 只 `Chart.register()` 折线图需要的 `LineController`/`LineElement`/`PointElement`/`LinearScale`/`CategoryScale`/`Filler`/`Tooltip`/`Legend` |
+| Vue      | 105 KB | 105 KB  | runtime-only global build，**摇不动**：模板 render 函数通过全局对象取 helper，剪掉任何一项都会运行时报错                                   |
+| 合计     | 708 KB | 288 KB  | gzip 201 KB → 104 KB（Tailwind 已移出运行时，见 §1.2；含它的话原本是 979 KB → 559 KB）                                                     |
 
 两个坑写在这里，改这块之前先看：
 
@@ -52,15 +52,15 @@
 
 `@tailwindcss/browser` 是个**运行时编译器**：它 `MutationObserver` 盯着整份 DOM，每次类名变化就重新收集 `[class]`、重新生成整张表。代价实测（同一台机器，本地 wrangler + Chromium，两边交替各跑 3 次）：
 
-| 指标 | 浏览器内 JIT | 构建期预编译 |
-| --- | --- | --- |
-| 首屏 DCL | 337–349 ms | 249–257 ms |
-| 首个长任务 | ~126 ms | ~126 ms（体量落在 Vue 挂载上） |
-| 首屏 Tailwind 编译 / 收集 | 31 ms / 6 ms（11.5 次重编译） | 0 / 0 |
-| 切 5 个视图累计 | 77–85 ms 编译（约 75 次重编译） | 0 |
-| 切 5 个视图耗时 | 1756–1811 ms | 1601–1609 ms |
-| JS 传输 | 265 + 103 + 165 KB | 103 + 165 KB |
-| 首屏总传输（gzip） | 260 KB | 200 KB |
+| 指标                      | 浏览器内 JIT                    | 构建期预编译                   |
+| ------------------------- | ------------------------------- | ------------------------------ |
+| 首屏 DCL                  | 337–349 ms                      | 249–257 ms                     |
+| 首个长任务                | ~126 ms                         | ~126 ms（体量落在 Vue 挂载上） |
+| 首屏 Tailwind 编译 / 收集 | 31 ms / 6 ms（11.5 次重编译）   | 0 / 0                          |
+| 切 5 个视图累计           | 77–85 ms 编译（约 75 次重编译） | 0                              |
+| 切 5 个视图耗时           | 1756–1811 ms                    | 1601–1609 ms                   |
+| JS 传输                   | 265 + 103 + 165 KB              | 103 + 165 KB                   |
+| 首屏总传输（gzip）        | 260 KB                          | 200 KB                         |
 
 编译链路在 `frontend/scripts/build-admin-tailwind.mjs`，由 `sync-admin-runtime.mjs` 在**注入增强层之后**调用（扫描对象必须是组合后的壳，否则增强脚本注入的类漏扫）：
 
@@ -77,16 +77,17 @@
 - `tests/e2e/admin-smoke.spec.mjs` 有一条用例主动 `route.abort()` 掉 `cdn.jsdelivr.net/**`，要求管理台照样启动、lucide 图标真的变成 `svg`、chart 画布真的有像素。它挡的是"某次改动悄悄把壳改回直连 CDN"。
 - 启动失败卡片必须**能看见**。`#app` 带 `v-cloak`，而错误卡片是注入 `#app` 内部的；Vue 没起来就没人摘 `v-cloak`，用户只会看到白屏。所以 `__ADMIN_UI_RENDER_BOOT_ERROR__` 里先 `removeAttribute("v-cloak")` 再写卡片。
 - `frontend/vendor/`、`frontend/vendor.lock.json` 要跟着提交（部署直接吃 `frontend/dist/vendor/`）；`frontend/vendor/**` 已加入 oxlint/oxfmt 的 `ignorePatterns`，别让压缩后的第三方代码淹没 lint 输出。`.cache/admin-vendor/`（下载解包缓存）不进仓库。
+- 运行期注入层源码拆分为独立的 `frontend/enhancements/admin-enhancements.css` 与 `frontend/enhancements/admin-enhancements.js`，直接受 `oxlint`、`oxfmt`、`postcss` 与 `lightningcss` 检查，`frontend/scripts/admin-runtime-enhancements.mjs` 仅负责读取并导出它们。
 
 ## 2. 仓库依赖的真实分层
 
 `package.json`（根）+ `frontend/package.json`（workspace，依赖提升到根 `node_modules/`）加起来 230 个包，但它们分属三种完全不同的角色：
 
-| 组 | 包含 | 谁在使用 | 改动影响 |
-| --- | --- | --- | --- |
-| **工具链** | `vite` 8、`wrangler` 4、`miniflare`、`oxlint`、`oxfmt`、`acorn` + `acorn-walk`、`@playwright/test` 1.64、`tailwindcss` 4.2.2 | Worker 打包、lint/format、架构与 CDN 检查器、D1 测试、e2e、管理端样式预编译 | 影响本地与 CI，不影响线上字节；`tailwindcss` 例外——它生成进 HTML 的 CSS 就是线上样式，所以版本跟着生产 pin 走 |
-| **参考源** | `vue` 3.5、`chart.js`、`lucide-vue-next`、`@vitejs/plugin-vue` | 只服务 `frontend/src/`（分叉前的可读源码，不参与构建）与少数单元测试（如 `frontend/src/lib/chart.js`） | 对线上零影响；只要还能通过 `check-frontend-sources` 即可 |
-| **生产 pins** | 管理端模板里的 3 行 CDN URL | 用户浏览器 | **直接改线上** |
+| 组            | 包含                                                                                                                         | 谁在使用                                                                                               | 改动影响                                                                                                      |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| **工具链**    | `vite` 8、`wrangler` 4、`miniflare`、`oxlint`、`oxfmt`、`acorn` + `acorn-walk`、`@playwright/test` 1.64、`tailwindcss` 4.2.2 | Worker 打包、lint/format、架构与 CDN 检查器、D1 测试、e2e、管理端样式预编译                            | 影响本地与 CI，不影响线上字节；`tailwindcss` 例外——它生成进 HTML 的 CSS 就是线上样式，所以版本跟着生产 pin 走 |
+| **参考源**    | `vue` 3.5、`chart.js`、`lucide-vue-next`、`@vitejs/plugin-vue`                                                               | 只服务 `frontend/src/`（分叉前的可读源码，不参与构建）与少数单元测试（如 `frontend/src/lib/chart.js`） | 对线上零影响；只要还能通过 `check-frontend-sources` 即可                                                      |
+| **生产 pins** | 管理端模板里的 3 行 CDN URL                                                                                                  | 用户浏览器                                                                                             | **直接改线上**                                                                                                |
 
 准确版本以 `package-lock.json` 为准，不要让文档复制版本号（除上面 3 个 pin，它们由测试守着）。
 
@@ -96,13 +97,14 @@
 2. **它是模板里那 3 行 URL 之一，或者会改变预编译出的 CSS 吗？** 是 → 属生产变更，必须按 §6 的顺序走真实浏览器验证。
 3. **我是不是想“让两边版本一致”？** 停一下。跨层对齐不是目标，见 §4。
 
-| 动作 | 性质 | 门槛 |
-| --- | --- | --- |
-| 升 `vite` / `wrangler` / `miniflare` / `oxlint` / `oxfmt` / `@playwright/test` | 工具链 | `npm run check`（必要时 `npm run test:e2e`） |
-| 升 `frontend/package.json` 的 `dependencies` / `devDependencies` | 参考源（`tailwindcss` 除外） | `npm run check` 里的 Vue 源语法检查 |
-| 升模板里 3 个 CDN pin 的版本号 | **生产** | 改 `tests/tech-stack-pins.test.mjs` + `npm run build:frontend` + `npm run check` + `npm run test:e2e` |
-| 升 `tailwindcss`（预编译器） | **生产**（产出物就是线上 CSS） | 版本必须与旧 pin 一致或显式升级，改完重跑预编译 + `npm run test:visual` 全量比对 |
-| 新增第 4 个 CDN 脚本 | **生产 + 资产策略** | 还要过 `check:cdn`（禁止 `esm.sh`、禁止可变 GitHub ref、壳 ≤ 2 MiB） |
+| 动作                                                                                  | 性质                           | 门槛                                                                                                  |
+| ------------------------------------------------------------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| 升 `vite` / `wrangler` / `miniflare` / `oxlint` / `oxfmt` / `@playwright/test`        | 工具链                         | `npm run check`（必要时 `npm run test:e2e`）                                                          |
+| 升 `typescript` / `vue-tsc` / `parse5` / `tar` / `yaml` / `lightningcss` / `lefthook` | 工具链                         | `npm run check`（含 `typecheck`、AST 解析器与工作流 YAML 校验）                                       |
+| 升 `frontend/package.json` 的 `dependencies` / `devDependencies`                      | 参考源（`tailwindcss` 除外）   | `npm run check` 里的 Vue 源语法检查                                                                   |
+| 升模板里 3 个 CDN pin 的版本号                                                        | **生产**                       | 改 `tests/tech-stack-pins.test.mjs` + `npm run build:frontend` + `npm run check` + `npm run test:e2e` |
+| 升 `tailwindcss`（预编译器）                                                          | **生产**（产出物就是线上 CSS） | 版本必须与旧 pin 一致或显式升级，改完重跑预编译 + `npm run test:visual` 全量比对                      |
+| 新增第 4 个 CDN 脚本                                                                  | **生产 + 资产策略**            | 还要过 `check:cdn`（禁止 `esm.sh`、禁止可变 GitHub ref、壳 ≤ 2 MiB）                                  |
 
 `package.json` 里还有三条 `overrides`：`workerd` 让我们的 `miniflare` 和 `wrangler` 自带的 `miniflare` 共用同一份运行时（否则树里同时有两份 workerd，单测和 e2e 跑在不同版本上）；`undici` / `sharp` 把 `miniflare@4` 锁定的 7.28.0 / 0.35.2 顶到已修 GHSA 的版本。三者都只影响本地测试运行时，不进线上字节。上游 `miniflare` 自己修好这两条依赖后，对应的 override 就应该删掉。
 
@@ -110,10 +112,10 @@
 
 不要为了“整齐”去对齐它们，否则会把参考源的版本升级误当成线上升级。
 
-| 项 | 线上 pin | npm 侧 | 为什么保留 |
-| --- | --- | --- | --- |
-| Chart.js | 4.4.7 (UMD) | 4.6.1 | npm 那份只被 `frontend/src/lib/chart.js` 与单测引用；线上是 global `Chart`，升级要单独验证图表渲染 |
-| Lucide | `lucide@1.8.0` (UMD) | `lucide-vue-next@1.0.0` | **不是同一个包**：线上用 UMD `lucide` 全局 + 自定义指令批量替换，参考源用 Vue 组件版 |
+| 项       | 线上 pin             | npm 侧                  | 为什么保留                                                                                         |
+| -------- | -------------------- | ----------------------- | -------------------------------------------------------------------------------------------------- |
+| Chart.js | 4.4.7 (UMD)          | 4.6.1                   | npm 那份只被 `frontend/src/lib/chart.js` 与单测引用；线上是 global `Chart`，升级要单独验证图表渲染 |
+| Lucide   | `lucide@1.8.0` (UMD) | `lucide-vue-next@1.0.0` | **不是同一个包**：线上用 UMD `lucide` 全局 + 自定义指令批量替换，参考源用 Vue 组件版               |
 
 Tailwind 原本是第三处不一致（线上浏览器构建 vs 参考源 CLI/插件），现在两边已经并到 `tailwindcss@4.2.2`：CSS 改成构建期预编译后，编译器版本直接决定线上字节，所以它归生产侧（见 §1.2）。`frontend/src/style.css` 也随之删掉了 `@import "tailwindcss"`——参考源没有构建入口，留着这个 import 只会让人以为它还会被编译；文件里的 `@theme` 块现在只是设计令牌的记录。
 
@@ -123,14 +125,14 @@ Tailwind 原本是第三处不一致（线上浏览器构建 vs 参考源 CLI/�
 
 ### 5.1 迁过去的映射
 
-| v3 (`tailwind.config`) | v4 (`@theme`) | 说明 |
-| --- | --- | --- |
-| `darkMode: "class"` | `@custom-variant dark (&:where(.dark, .dark *))` | `.dark` 挂在 `html` 上，语义不变 |
-| `theme.extend.colors` 的 `--ui-c-*` 变量 | `--color-brand-500: rgb(var(--ui-c-a-500))` 等 | 颜色仍然全部走 CSS 变量，皮肤切换照旧 |
-| `borderRadius.field/control/panel/pill` | `--radius-field/control/panel/pill` | 命名空间从 `borderRadius` 变 `--radius-*` |
-| `boxShadow.ui-*` | `--shadow-ui-*` | 同上 |
-| `transitionTimingFunction` / `duration` | `--ease-*` / `--transition-duration-*` | **注意不是 `--duration-*`** |
-| 内置 `text-*` 的默认行高 | `--text-xs--line-height` … `--text-4xl--line-height` | v4 改了内置字号的行高，逐个钉回 v3 |
+| v3 (`tailwind.config`)                   | v4 (`@theme`)                                        | 说明                                      |
+| ---------------------------------------- | ---------------------------------------------------- | ----------------------------------------- |
+| `darkMode: "class"`                      | `@custom-variant dark (&:where(.dark, .dark *))`     | `.dark` 挂在 `html` 上，语义不变          |
+| `theme.extend.colors` 的 `--ui-c-*` 变量 | `--color-brand-500: rgb(var(--ui-c-a-500))` 等       | 颜色仍然全部走 CSS 变量，皮肤切换照旧     |
+| `borderRadius.field/control/panel/pill`  | `--radius-field/control/panel/pill`                  | 命名空间从 `borderRadius` 变 `--radius-*` |
+| `boxShadow.ui-*`                         | `--shadow-ui-*`                                      | 同上                                      |
+| `transitionTimingFunction` / `duration`  | `--ease-*` / `--transition-duration-*`               | **注意不是 `--duration-*`**               |
+| 内置 `text-*` 的默认行高                 | `--text-xs--line-height` … `--text-4xl--line-height` | v4 改了内置字号的行高，逐个钉回 v3        |
 
 ### 5.2 四个会静默改样式的坑
 
@@ -167,11 +169,11 @@ $env:VISUAL_MAX_DIFF="0"; npm.cmd run test:visual           # 打印全部差异
 
 手写样式（模板里的 3 个 `<style>` 与增强脚本注入的约 90 KB 样式）原来散着 483 处 hex/rgba 字面量，同一个色值在经典皮肤和 claude 皮肤各写一遍，改一处就漏一处。现在分两层：
 
-| 层 | 变量 | 定义位置 | 形态 |
-| --- | --- | --- | --- |
-| 调色板 | `--ui-c-{white,n-*,a-*}` | `:root`，claude 皮肤块覆盖 | `r g b` 三元组，用 `rgb(var(--ui-c-n-50))` |
-| 皮肤语义色 | `--d1-{paper,ink,ink-2,bean,sunk,rule-2,…}` | 只在 `html[data-theme="claude"]` | 完整颜色，用 `var(--d1-ink)` |
-| 运行时注入 | `--ui-heat-alpha`、`--ui-heatmap-columns`、`--ui-radius-px` | Vue 行内 style / 设置写入 `:root` | 带兜底值 |
+| 层         | 变量                                                        | 定义位置                          | 形态                                       |
+| ---------- | ----------------------------------------------------------- | --------------------------------- | ------------------------------------------ |
+| 调色板     | `--ui-c-{white,n-*,a-*}`                                    | `:root`，claude 皮肤块覆盖        | `r g b` 三元组，用 `rgb(var(--ui-c-n-50))` |
+| 皮肤语义色 | `--d1-{paper,ink,ink-2,bean,sunk,rule-2,…}`                 | 只在 `html[data-theme="claude"]`  | 完整颜色，用 `var(--d1-ink)`               |
+| 运行时注入 | `--ui-heat-alpha`、`--ui-heatmap-columns`、`--ui-radius-px` | Vue 行内 style / 设置写入 `:root` | 带兜底值                                   |
 
 两条规则，写错都不会报错、只会静默丢样式，所以由 `tests/frontend-color-tokens.test.mjs` 在 `npm run check` 里守：
 
@@ -183,14 +185,24 @@ $env:VISUAL_MAX_DIFF="0"; npm.cmd run test:visual           # 打印全部差异
 
 ```css
 /* 兜底：不支持的浏览器吃这几条，值是原来的手挑 hex */
-html[data-theme="claude"]{--d1-action:#8e3a22;--d1-action-hover:#7a301b;--d1-action-strong:#b3502f;
-  --d1-action-strong-hover:#9b4326;--d1-action-active:#83381f;--d1-action-dark:#a3452a}
+html[data-theme="claude"] {
+  --d1-action: #8e3a22;
+  --d1-action-hover: #7a301b;
+  --d1-action-strong: #b3502f;
+  --d1-action-strong-hover: #9b4326;
+  --d1-action-active: #83381f;
+  --d1-action-dark: #a3452a;
+}
 
 /* 支持相对颜色语法时，5 个变体都由 --d1-action 派生 */
-@supports (color:oklch(from red calc(l - 0.05) c h)){
-  html[data-theme="claude"]{
-    --d1-action-hover:oklch(from var(--d1-action) calc(l - 0.049) calc(c - 0.0115) calc(h - 0.103));
-    --d1-action-strong:oklch(from var(--d1-action) calc(l + 0.0926) calc(c + 0.0172) calc(h + 1.9883));
+@supports (color: oklch(from red calc(l - 0.05) c h)) {
+  html[data-theme="claude"] {
+    --d1-action-hover: oklch(
+      from var(--d1-action) calc(l - 0.049) calc(c - 0.0115) calc(h - 0.103)
+    );
+    --d1-action-strong: oklch(
+      from var(--d1-action) calc(l + 0.0926) calc(c + 0.0172) calc(h + 1.9883)
+    );
     /* …其余三个同理，ΔL/ΔC/ΔH 见源码 */
   }
 }
@@ -199,7 +211,6 @@ html[data-theme="claude"]{--d1-action:#8e3a22;--d1-action-hover:#7a301b;--d1-act
 只写 `oklch()` 一条是不行的：自定义属性赋值阶段不校验值，不支持的浏览器会一路把非法值带到 `background-color`，整条声明失效、按钮变透明且不报错。所以兜底和 `@supports` 两条必须同时存在。
 
 Δ 值不是估的，是把原来手挑的 hex 反解出来的一组偏移，六个令牌用 canvas 逐个回读，派生值和原 hex **8bit 完全一致**（如 `#7a301b` 与派生值都是 `rgb(122, 48, 27)`）。收益是以后改 `--d1-action` 一处，整族的底/悬停/按下/深色四个变体跟着走。同样的手法可以用在 `#purge-cache-btn` 的砖红族（`#b23a2c`/`#9c3125`/`#8a2b20`/`#8f2b21`/`#a3342a`/`#b5453a`/`#c9554a`），那是另一套色相，留待需要时再做。
-
 
 仍然保留字面量的地方，都是有理由的：`@theme` 里钉死的 99 个 v3 调色板 token（见 5.2 第 1 条）、`<canvas>` 相关与 Chart.js 的 `rgba()` 数据点、极少数只在 claude 出现一次的高饱和强调色。迁移的验收方式是"计算样式逐条比对"（见 5.4），不是看代码里还剩几个 `#`。
 

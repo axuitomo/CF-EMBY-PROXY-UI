@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+
 import { loginAndWaitForAdminBoot } from "./support.mjs";
 
 // Tailwind 迁移/主题改动的视觉验证工具，不是回归门禁：

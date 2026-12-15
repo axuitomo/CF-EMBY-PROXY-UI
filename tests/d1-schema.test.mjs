@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+
 import { Miniflare } from "miniflare";
 
 import { createTestApplication } from "../worker/testing/hooks.js";

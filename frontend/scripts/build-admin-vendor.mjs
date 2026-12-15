@@ -24,11 +24,22 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { parseArgs as parseCliArgs } from "node:util";
+import { gzipSync } from "node:zlib";
 
+import { parse as parseJs } from "acorn";
+import { simple as walkSimple } from "acorn-walk";
 import { build as esbuild } from "esbuild";
+import { parseFragment } from "parse5";
+import { extract as extractTarArchive } from "tar";
 
 import { hashStableText } from "../../worker/core/hashing.js";
+import {
+  isExecutableInlineScriptType,
+  iterateHtmlElements,
+  iterateHtmlNodes,
+  parseScriptAst,
+} from "./shell-ast.mjs";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const frontendDirectory = path.resolve(scriptDirectory, "..");
@@ -88,17 +99,27 @@ const CHART_REGISTRATIONS = Object.freeze([
 
 const SHELL_SCAN_SOURCES = Object.freeze([
   "frontend/admin-runtime.template.html",
-  "frontend/scripts/admin-runtime-enhancements.mjs",
+  "frontend/enhancements/admin-enhancements.js",
   "frontend/index.html",
 ]);
 
 const ICON_LITERAL_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function parseFlags(argv = []) {
+  const { values } = parseCliArgs({
+    args: argv,
+    options: {
+      check: { type: "boolean", default: false },
+      offline: { type: "boolean", default: false },
+      force: { type: "boolean", default: false },
+    },
+    strict: true,
+    allowPositionals: false,
+  });
   return {
-    check: argv.includes("--check"),
-    offline: argv.includes("--offline"),
-    force: argv.includes("--force"),
+    check: Boolean(values.check),
+    offline: Boolean(values.offline),
+    force: Boolean(values.force),
   };
 }
 
@@ -135,45 +156,100 @@ async function writeJsonFile(filePath, value) {
 }
 
 // lucide 的 dist/esm/iconsAndAliases.js 把"别名 → 图标文件"写成一串具名再导出，
-// 直接解析比 import 1695 个模块快得多，也不会在 Windows 上被路径大小写坑到。
+// 直接用 AST 解析比 import 1695 个模块快得多，也不会在 Windows 上被路径大小写坑到。
 function parseLucideIconIndex(aliasSource = "") {
   const nameToFile = new Map();
-  const pattern = /export \{([^}]+)\} from '\.\/icons\/([^']+)\.js'/g;
-  for (const match of String(aliasSource || "").matchAll(pattern)) {
-    const file = String(match[2] || "").trim();
+  const source = String(aliasSource || "");
+  if (!source.trim()) return nameToFile;
+  const ast = parseJs(source, { ecmaVersion: "latest", sourceType: "module" });
+  for (const statement of ast.body) {
+    if (statement.type !== "ExportNamedDeclaration" || !statement.source) continue;
+    const modulePath = String(statement.source.value || "");
+    if (!modulePath.startsWith("./icons/") || !modulePath.endsWith(".js")) continue;
+    const file = modulePath.slice("./icons/".length, -".js".length).trim();
     if (!file) continue;
-    for (const nameMatch of match[1].matchAll(/default as ([A-Za-z0-9_$]+)/g)) {
-      const name = String(nameMatch[1] || "").trim();
-      if (name) nameToFile.set(name, file);
+    for (const specifier of statement.specifiers || []) {
+      if (specifier.type !== "ExportSpecifier") continue;
+      const exportedName =
+        specifier.exported.type === "Identifier"
+          ? specifier.exported.name
+          : String(specifier.exported.value ?? "");
+      if (exportedName) nameToFile.set(exportedName.trim(), file);
     }
   }
   return nameToFile;
 }
 
-async function collectShellIconCandidates() {
+function getPropertyKeyName(property) {
+  if (!property || property.computed) return "";
+  if (property.key?.type === "Identifier") return property.key.name;
+  if (property.key?.type === "Literal") return String(property.key.value ?? "");
+  return "";
+}
+
+function collectHtmlFragmentIconAttributes(fragmentHtml, literals, explicitIconNames) {
+  if (!fragmentHtml.includes("data-lucide")) return;
+  for (const tag of iterateHtmlNodes(parseFragment(fragmentHtml))) {
+    const iconName = String(tag.attributes.get("data-lucide") || "").trim();
+    if (!iconName) continue;
+    literals.add(iconName);
+    explicitIconNames.add(iconName);
+  }
+}
+
+function collectJsIconCandidates(scriptBody, literals, explicitIconNames) {
+  const source = String(scriptBody || "");
+  if (!source.trim()) return;
+  const ast = parseScriptAst(source);
+  walkSimple(ast, {
+    Literal(node) {
+      if (typeof node.value !== "string") return;
+      if (ICON_LITERAL_PATTERN.test(node.value)) literals.add(node.value);
+      collectHtmlFragmentIconAttributes(node.value, literals, explicitIconNames);
+    },
+    TemplateElement(node) {
+      const text = String(node.value?.cooked ?? node.value?.raw ?? "");
+      collectHtmlFragmentIconAttributes(text, literals, explicitIconNames);
+    },
+    Property(node) {
+      const key = getPropertyKeyName(node);
+      if (key !== "data-lucide" && key !== "icon") return;
+      if (node.value?.type !== "Literal" || typeof node.value.value !== "string") return;
+      const iconName = node.value.value.trim();
+      if (!iconName) return;
+      literals.add(iconName);
+      explicitIconNames.add(iconName);
+    },
+  });
+}
+
+export async function collectShellIconCandidates(scanSources = SHELL_SCAN_SOURCES) {
   const literals = new Set();
   // 显式写出来的图标名（data-lucide="x" / icon: "x"）：这些必须 100% 命中，
   // 而且不依赖 .cache 里的 lucide 包就能校验，所以 --check 在干净克隆上也有意义。
   const explicitIconNames = new Set();
   const scannedSources = [];
-  for (const relativePath of SHELL_SCAN_SOURCES) {
+  for (const relativePath of scanSources) {
     const source = await readOptionalFile(path.join(repositoryRoot, relativePath));
     if (!source) continue;
     scannedSources.push(relativePath);
-    for (const match of source.matchAll(/"([a-z0-9][a-z0-9-]{0,40})"/g)) literals.add(match[1]);
-    for (const match of source.matchAll(/'([a-z0-9][a-z0-9-]{0,40})'/g)) literals.add(match[1]);
-    // data-lucide 的三种写法：属性字面量、render 函数里的 "data-lucide":"x"、模板字符串拼接
-    for (const match of source.matchAll(/data-lucide\\?"\s*:\s*\\?"([a-z0-9-]+)/g)) {
-      literals.add(match[1]);
-      explicitIconNames.add(match[1]);
-    }
-    for (const match of source.matchAll(/data-lucide(?:=\\?")+\s*([a-z0-9-]+)/g)) {
-      literals.add(match[1]);
-      explicitIconNames.add(match[1]);
-    }
-    for (const match of source.matchAll(/\bicon:\s*\\?["']([a-z0-9-]+)/g)) {
-      literals.add(match[1]);
-      explicitIconNames.add(match[1]);
+    if (relativePath.endsWith(".html")) {
+      for (const tag of iterateHtmlElements(source)) {
+        const iconName = String(tag.attributes.get("data-lucide") || "").trim();
+        if (iconName) {
+          literals.add(iconName);
+          explicitIconNames.add(iconName);
+        }
+        if (
+          tag.tagName === "script" &&
+          !tag.attributes.get("src") &&
+          isExecutableInlineScriptType(tag.attributes.get("type") || "")
+        ) {
+          collectJsIconCandidates(tag.content, literals, explicitIconNames);
+        }
+      }
+    } else {
+      collectJsIconCandidates(source, literals, explicitIconNames);
     }
   }
   return { literals, explicitIconNames, scannedSources };
@@ -324,67 +400,6 @@ async function ensurePinnedTarball(pin, { lock, offline, force }) {
   return { tarballPath, integrity };
 }
 
-// 自带的 tar 解包：Windows 上 bsdtar 会把 `C:\...` 当成远端主机（"Cannot connect to C:"），
-// 而这里只需要 ustar + pax 长路径两种记录，自己解 50 行比依赖平台 tar 行为更稳。
-function readTarString(block, offset, length) {
-  const slice = block.subarray(offset, offset + length);
-  const end = slice.indexOf(0);
-  return slice
-    .subarray(0, end < 0 ? slice.length : end)
-    .toString("utf8")
-    .trim();
-}
-
-function parsePaxRecords(buffer) {
-  const records = {};
-  let cursor = 0;
-  while (cursor < buffer.length) {
-    const spaceIndex = buffer.indexOf(0x20, cursor);
-    if (spaceIndex < 0) break;
-    const length = Number.parseInt(buffer.subarray(cursor, spaceIndex).toString("utf8"), 10);
-    if (!Number.isFinite(length) || length <= 0) break;
-    const record = buffer.subarray(spaceIndex + 1, cursor + length - 1).toString("utf8");
-    const separator = record.indexOf("=");
-    if (separator > 0) records[record.slice(0, separator)] = record.slice(separator + 1);
-    cursor += length;
-  }
-  return records;
-}
-
-async function extractTarGz(tarballPath, destinationDirectory) {
-  const archive = await fs.readFile(tarballPath);
-  const buffer = gunzipSync(archive);
-  let cursor = 0;
-  let pendingPax = {};
-  while (cursor + 512 <= buffer.length) {
-    const header = buffer.subarray(cursor, cursor + 512);
-    cursor += 512;
-    if (header.every((byte) => byte === 0)) break;
-    const size = Number.parseInt(readTarString(header, 124, 12), 8) || 0;
-    const typeFlag = String.fromCharCode(header[156] || 0);
-    const dataStart = cursor;
-    cursor += Math.ceil(size / 512) * 512;
-    const data = buffer.subarray(dataStart, dataStart + size);
-    if (typeFlag === "x" || typeFlag === "g") {
-      pendingPax = { ...pendingPax, ...parsePaxRecords(data) };
-      continue;
-    }
-    const prefix = readTarString(header, 345, 155);
-    const rawName = pendingPax.path || readTarString(header, 0, 100);
-    const entryName = prefix && !pendingPax.path ? `${prefix}/${rawName}` : rawName;
-    pendingPax = {};
-    if (!entryName || entryName.includes("..")) continue;
-    const targetPath = path.join(destinationDirectory, entryName);
-    if (typeFlag === "5" || entryName.endsWith("/")) {
-      await fs.mkdir(targetPath, { recursive: true });
-      continue;
-    }
-    if (typeFlag !== "0" && typeFlag !== "\0" && typeFlag !== "7") continue;
-    await fs.mkdir(path.dirname(targetPath), { recursive: true });
-    await fs.writeFile(targetPath, data);
-  }
-}
-
 async function extractTarball(pin, tarballPath, { force }) {
   const extractDirectory = path.join(
     cacheDirectory,
@@ -396,7 +411,7 @@ async function extractTarball(pin, tarballPath, { force }) {
   if (marker.trim() === pin.version && !force) return packageDirectory;
   await fs.rm(extractDirectory, { recursive: true, force: true });
   await fs.mkdir(extractDirectory, { recursive: true });
-  await extractTarGz(tarballPath, extractDirectory);
+  await extractTarArchive({ file: tarballPath, cwd: extractDirectory });
   await fs.writeFile(markerPath, `${pin.version}\n`, "utf8");
   return packageDirectory;
 }

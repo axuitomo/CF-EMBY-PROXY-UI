@@ -88,3 +88,30 @@ export async function readResponseTextWithLimit(response, maxBytes) {
     exceeded: result.exceeded,
   };
 }
+
+export function normalizeCaseInsensitiveObject(input = {}) {
+  const normalized = {};
+  if (!input || typeof input !== "object" || Array.isArray(input)) return normalized;
+  for (const [key, value] of Object.entries(input)) {
+    const normalizedKey = String(key || "")
+      .trim()
+      .toLowerCase();
+    if (!normalizedKey || normalized[normalizedKey] !== undefined) continue;
+    normalized[normalizedKey] = value;
+  }
+  return normalized;
+}
+
+export function getCaseInsensitivePayloadValue(payload = {}, names = []) {
+  const normalizedPayload = normalizeCaseInsensitiveObject(payload);
+  for (const name of Array.isArray(names) ? names : [names]) {
+    const key = String(name || "")
+      .trim()
+      .toLowerCase();
+    if (!key) continue;
+    const value = normalizedPayload[key];
+    if (value === undefined || value === null || value === "") continue;
+    return value;
+  }
+  return "";
+}

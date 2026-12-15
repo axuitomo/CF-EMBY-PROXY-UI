@@ -84,18 +84,18 @@ CF-EMBY-PROXY-UI 用一台 Cloudflare Worker 给多台 Emby / Jellyfin 服务器
 
 ## 功能矩阵
 
-| 模块 | 说明 |
-|---|---|
-| 后台认证 | JWT 登录态；绑定 D1 时启用按 IP 的密码错误累计锁定 |
-| 节点管理 | 增删改查、导入导出、标签备注、4 并发 GET 健康探测、资源上限校验 |
-| 路由模式 | 透明反代、同源 30x 继续代理、源站直连节点 |
-| 主视频流 | 节点级 `mainVideoStreamMode`：直连 / 代理 / 跟随全局 |
-| 缓存 | 静态资源与字幕边缘缓存、视频透传、元数据轻量预热 |
-| 安全 | Geo 白名单/黑名单、IP 黑名单、单 IP 限速、真实客户端 IP 透传模式 |
+| 模块     | 说明                                                                      |
+| -------- | ------------------------------------------------------------------------- |
+| 后台认证 | JWT 登录态；绑定 D1 时启用按 IP 的密码错误累计锁定                        |
+| 节点管理 | 增删改查、导入导出、标签备注、4 并发 GET 健康探测、资源上限校验           |
+| 路由模式 | 透明反代、同源 30x 继续代理、源站直连节点                                 |
+| 主视频流 | 节点级 `mainVideoStreamMode`：直连 / 代理 / 跟随全局                      |
+| 缓存     | 静态资源与字幕边缘缓存、视频透传、元数据轻量预热                          |
+| 安全     | Geo 白名单/黑名单、IP 黑名单、单 IP 限速、真实客户端 IP 透传模式          |
 | 兼容补丁 | `Authorization` / `X-Emby-Authorization` / `X-MediaBrowser-Authorization` |
-| 协议优化 | `compat` / `balanced` / `aggressive` 档位、403 重试与协议回退 |
-| 日志监控 | D1 请求日志、签名预览与预算整理、Telegram 日报 |
-| 仪表盘 | Cloudflare GraphQL 聚合 + D1 本地兜底 |
+| 协议优化 | `compat` / `balanced` / `aggressive` 档位、403 重试与协议回退             |
+| 日志监控 | D1 请求日志、签名预览与预算整理、Telegram 日报                            |
+| 仪表盘   | Cloudflare GraphQL 聚合 + D1 本地兜底                                     |
 
 ## 快速开始
 
@@ -149,16 +149,16 @@ CF-EMBY-PROXY-UI 用一台 Cloudflare Worker 给多台 Emby / Jellyfin 服务器
 
 仓库分两层文档：本文件面向使用者，`docs/` 面向需要逐项配置或读实现的人。
 
-| 文档 | 内容 |
-|---|---|
-| [`docs/deploy.md`](./docs/deploy.md) | 环境变量与绑定、三种部署方式、Cron、自定义域、Cache Rules |
-| [`docs/panel.md`](./docs/panel.md) | 后台页面、DNS 双模式、设置项清单与上限、节点资源上限 |
+| 文档                                                   | 内容                                                      |
+| ------------------------------------------------------ | --------------------------------------------------------- |
+| [`docs/deploy.md`](./docs/deploy.md)                   | 环境变量与绑定、三种部署方式、Cron、自定义域、Cache Rules |
+| [`docs/panel.md`](./docs/panel.md)                     | 后台页面、DNS 双模式、设置项清单与上限、节点资源上限      |
 | [`docs/proxy-internals.md`](./docs/proxy-internals.md) | 请求转发、IP 隐藏边界、缓存与预热、认证头兼容、请求流程图 |
-| [`docs/storage.md`](./docs/storage.md) | KV 键位、管理 API 的 action、D1 表结构 |
-| [`docs/architecture.md`](./docs/architecture.md) | 源码分层、请求生命周期、管理端投递链、KV / D1 边界 |
-| [`docs/development.md`](./docs/development.md) | 源码与生成物关系、常用命令、测试门禁、发布顺序 |
-| [`docs/tech-stack.md`](./docs/tech-stack.md) | CDN pin、npm 依赖角色、更新决策表 |
-| [`CHANGELOG.md`](./CHANGELOG.md) | 逐版本变更记录 |
+| [`docs/storage.md`](./docs/storage.md)                 | KV 键位、管理 API 的 action、D1 表结构                    |
+| [`docs/architecture.md`](./docs/architecture.md)       | 源码分层、请求生命周期、管理端投递链、KV / D1 边界        |
+| [`docs/development.md`](./docs/development.md)         | 源码与生成物关系、常用命令、测试门禁、发布顺序            |
+| [`docs/tech-stack.md`](./docs/tech-stack.md)           | CDN pin、npm 依赖角色、更新决策表                         |
+| [`CHANGELOG.md`](./CHANGELOG.md)                       | 逐版本变更记录                                            |
 
 ## 常见问题
 

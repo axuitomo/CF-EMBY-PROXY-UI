@@ -2,11 +2,22 @@
 // 这些断言只读源码与只读 introspection，不发请求、不写状态；运行时行为仍由各自的功能测试覆盖。
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import test from "node:test";
+
+import { simple as walkSimple } from "acorn-walk";
 
 import { ADMIN_RUNTIME_ENHANCEMENT_SCRIPT } from "../frontend/scripts/admin-runtime-enhancements.mjs";
 import { MAX_ADMIN_SHELL_BYTES } from "../frontend/scripts/check-cdn-paths.mjs";
+import {
+  isExecutableInlineScriptType,
+  iterateHtmlElements,
+  parseScriptAst,
+} from "../frontend/scripts/shell-ast.mjs";
 import { createTestApplication } from "../worker/testing/hooks.js";
+
+const frontendRequire = createRequire(new URL("../frontend/package.json", import.meta.url));
+const { parse: parseVueSfc } = frontendRequire("@vue/compiler-sfc");
 
 const BACKSLASH = String.fromCharCode(92);
 const UNICODE_ESCAPE = new RegExp(`${BACKSLASH}${BACKSLASH}u([0-9a-fA-F]{4})`, "g");
@@ -26,34 +37,98 @@ async function readShippedAdminShell() {
   return decodeUnicodeEscapes(await readSource("frontend/admin-runtime.template.html"));
 }
 
+function collectHtmlInlineScripts(html = "") {
+  const scripts = [];
+  for (const tag of iterateHtmlElements(html)) {
+    if (
+      tag.tagName === "script" &&
+      !tag.attributes.get("src") &&
+      isExecutableInlineScriptType(tag.attributes.get("type") || "") &&
+      tag.content.trim()
+    ) {
+      scripts.push(tag.content);
+    }
+  }
+  return scripts;
+}
+
+function getCalleeMethodName(callee) {
+  if (!callee) return "";
+  if (callee.type === "Identifier") return callee.name;
+  if (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.property?.type === "Identifier"
+  ) {
+    return callee.property.name;
+  }
+  return "";
+}
+
 // 前端调用点：apiCall("action", ...)。动态拼名（如 "d1"===x?"tidyD1Data":"tidyKvData"）抓不到，
 // 只影响"注册但无调用方"清单的完整度，不影响下面的包含关系断言。
-function collectFrontendActions(source = "") {
-  return new Set(
-    [...String(source || "").matchAll(/apiCall\(\s*["']([A-Za-z][A-Za-z0-9_]*)/g)].map((m) => m[1]),
-  );
+function collectCalledActionsInScripts(scripts = [], calleeName = "apiCall") {
+  const actions = new Set();
+  for (const script of scripts) {
+    const ast = parseScriptAst(script);
+    walkSimple(ast, {
+      CallExpression(node) {
+        if (getCalleeMethodName(node.callee) !== calleeName) return;
+        const firstArg = node.arguments?.[0];
+        if (firstArg?.type === "Literal" && typeof firstArg.value === "string" && firstArg.value) {
+          actions.add(firstArg.value);
+        }
+      },
+    });
+  }
+  return actions;
 }
 
-function collectSrcActions(source = "") {
-  return new Set(
-    [...String(source || "").matchAll(/callAdminAction\(\s*["']([A-Za-z][A-Za-z0-9_]*)/g)].map(
-      (m) => m[1],
-    ),
-  );
+function collectIdentifierStringMentions(scripts = []) {
+  const mentions = new Set();
+  for (const script of scripts) {
+    const ast = parseScriptAst(script);
+    walkSimple(ast, {
+      Literal(node) {
+        if (typeof node.value === "string" && /^[A-Za-z][A-Za-z0-9_]{3,}$/.test(node.value)) {
+          mentions.add(node.value);
+        }
+      },
+    });
+  }
+  return mentions;
 }
 
-async function readSrcSources() {
-  const root = new URL("../frontend/src/", import.meta.url);
-  const files = [];
+async function walkDirectoryFiles(relativeDir, onFile) {
+  const normalized = relativeDir.endsWith("/") ? relativeDir : `${relativeDir}/`;
+  const root = new URL(`../${normalized}`, import.meta.url);
   async function walk(directory) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const target = new URL(`${entry.name}${entry.isDirectory() ? "/" : ""}`, directory);
-      if (entry.isDirectory()) await walk(target);
-      else if (/\.(vue|js)$/.test(entry.name)) files.push(await readFile(target, "utf8"));
+      if (entry.isDirectory()) {
+        await walk(target);
+        continue;
+      }
+      await onFile(entry.name, target);
     }
   }
   await walk(root);
-  return files.join("\n");
+}
+
+async function readSrcScripts() {
+  const scripts = [];
+  await walkDirectoryFiles("frontend/src/", async (name, target) => {
+    if (name.endsWith(".js")) {
+      scripts.push(await readFile(target, "utf8"));
+    } else if (name.endsWith(".vue")) {
+      const sfc = await readFile(target, "utf8");
+      const parsed = parseVueSfc(sfc, { filename: name });
+      if (parsed.descriptor.script?.content) scripts.push(parsed.descriptor.script.content);
+      if (parsed.descriptor.scriptSetup?.content)
+        scripts.push(parsed.descriptor.scriptSetup.content);
+    }
+  });
+  return scripts;
 }
 
 function createRegistryProbe() {
@@ -68,8 +143,12 @@ function createRegistryProbe() {
 
 test("every action the shipped admin shell calls exists in the Worker registry", async (t) => {
   const registry = createRegistryProbe();
-  const shell = await readShippedAdminShell();
-  const called = collectFrontendActions(`${shell}\n${ADMIN_RUNTIME_ENHANCEMENT_SCRIPT}`);
+  const shellRaw = await readSource("frontend/admin-runtime.template.html");
+  const shippedScripts = [
+    ...collectHtmlInlineScripts(shellRaw),
+    ...collectHtmlInlineScripts(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT),
+  ];
+  const called = collectCalledActionsInScripts(shippedScripts, "apiCall");
 
   const unresolved = [...called].filter((action) => !registry.isCallable(action)).sort();
   assert.deepEqual(
@@ -109,8 +188,11 @@ test("admin boot protocol globals stay identical across shell, loader and fallba
   }
 
   // Worker 兜底壳只负责错误上报，但它出现的符号必须是这套协议的子集，不能自造第五个全局名。
-  const workerSource = await readSource("worker/runtime/application-facades.js");
-  const workerSymbols = new Set(workerSource.match(/__ADMIN_UI_[A-Z0-9_]+__/g) || []);
+  const workerSources = [];
+  await walkDirectoryFiles("worker/runtime/", async (name, target) => {
+    if (name.endsWith(".js")) workerSources.push(await readFile(target, "utf8"));
+  });
+  const workerSymbols = new Set(workerSources.join("\n").match(/__ADMIN_UI_[A-Z0-9_]+__/g) || []);
   const invented = [...workerSymbols].filter((symbol) => !BOOT_PROTOCOL.includes(symbol));
   assert.deepEqual(invented, [], `Worker 自造了启动协议符号：${invented.join(", ")}`);
   assert.ok(
@@ -121,7 +203,7 @@ test("admin boot protocol globals stay identical across shell, loader and fallba
 
 test("frontend/src reference keeps calling only actions the Worker can resolve", async (t) => {
   const registry = createRegistryProbe();
-  const srcActions = collectSrcActions(await readSrcSources());
+  const srcActions = collectCalledActionsInScripts(await readSrcScripts(), "callAdminAction");
   const unresolved = [...srcActions].filter((action) => !registry.isCallable(action)).sort();
   assert.deepEqual(
     unresolved,
@@ -133,10 +215,11 @@ test("frontend/src reference keeps calling only actions the Worker can resolve",
   // 这里用"任意字符串字面量"而不是 apiCall 调用点，因为壳层存在动态拼名
   // （"d1"===x?"tidyD1Data":"tidyKvData"），只有被彻底删掉的 action 才算漂移。
   // sendPredictedAlert 是已知的"Worker 有实现、线上 UI 不再调用"项。
-  const shippedSource = `${await readShippedAdminShell()}\n${ADMIN_RUNTIME_ENHANCEMENT_SCRIPT}`;
-  const shippedMentions = new Set(
-    [...shippedSource.matchAll(/["']([A-Za-z][A-Za-z0-9_]{3,})["']/g)].map((m) => m[1]),
-  );
+  const shellRaw = await readSource("frontend/admin-runtime.template.html");
+  const shippedMentions = collectIdentifierStringMentions([
+    ...collectHtmlInlineScripts(shellRaw),
+    ...collectHtmlInlineScripts(ADMIN_RUNTIME_ENHANCEMENT_SCRIPT),
+  ]);
   const srcOnly = [...srcActions].filter((action) => !shippedMentions.has(action)).sort();
   t.diagnostic(`src 引用但线上壳层完全不出现：${srcOnly.join(", ") || "none"}`);
   assert.deepEqual(
@@ -175,7 +258,7 @@ test("frontend/src keeps the shipped admin information architecture", async () =
 // 壳层体积与资产策略是 Worker 的运行时门槛：构建期必须用真实产物验证一次，
 // 否则超限、缺 enhancement 层或引入禁用资源的壳只会在线上请求时才被拒绝。
 test("frontend shell byte budget mirrors the Worker shell limit", async () => {
-  const workerShell = await readSource("worker/runtime/application-facades.js");
+  const workerShell = await readSource("worker/runtime/admin/shell-template.js");
   assert.match(workerShell, /ADMIN_REMOTE_SHELL_MAX_BYTES = 2 \* 1024 \* 1024/);
   assert.equal(MAX_ADMIN_SHELL_BYTES, 2 * 1024 * 1024);
 });

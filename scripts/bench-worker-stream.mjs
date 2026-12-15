@@ -17,6 +17,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs as parseCliArgs } from "node:util";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "..");
@@ -42,15 +43,22 @@ const NUMBER_COLUMNS = [
 ];
 
 function parseArgs(argv) {
-  const options = { ...DEFAULTS, baseline: "", json: false };
-  for (let index = 0; index < argv.length; index += 1) {
-    const flag = argv[index];
-    if (flag === "--json") options.json = true;
-    else if (flag === "--baseline") options.baseline = String(argv[(index += 1)] || "");
-    else if (flag === "--rounds") options.rounds = Math.max(1, Number(argv[(index += 1)]) || 1);
-    else throw new Error(`unknown argument: ${flag}`);
-  }
-  return options;
+  const { values } = parseCliArgs({
+    args: argv,
+    options: {
+      json: { type: "boolean", default: false },
+      baseline: { type: "string", default: "" },
+      rounds: { type: "string" },
+    },
+    strict: true,
+    allowPositionals: false,
+  });
+  return {
+    ...DEFAULTS,
+    json: Boolean(values.json),
+    baseline: String(values.baseline || ""),
+    rounds: values.rounds !== undefined ? Math.max(1, Number(values.rounds) || 1) : DEFAULTS.rounds,
+  };
 }
 
 function hr() {

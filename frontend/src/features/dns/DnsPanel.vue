@@ -1,5 +1,4 @@
 <script setup>
-import { computed, onMounted, reactive, watch } from "vue";
 import {
   ArrowDown,
   ArrowUp,
@@ -15,6 +14,7 @@ import {
   Trash2,
   Waypoints,
 } from "lucide-vue-next";
+import { computed, onMounted, reactive, watch } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";
 import { buildDnsWorkspaceSeed } from "@/features/dns/dnsWorkspaceSeed.js";

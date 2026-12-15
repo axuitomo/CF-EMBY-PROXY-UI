@@ -2,50 +2,70 @@
   "name": "cf-emby-proxy-ui",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "workspaces": [
     "frontend"
   ],
-  "engines": {
-    "node": ">=24.15.0"
-  },
+  "type": "module",
   "scripts": {
     "build:worker": "node ./scripts/build-worker.mjs",
-    "check:worker-syntax": "node ./scripts/check-worker-syntax.mjs",
     "check:worker-architecture": "node ./scripts/check-worker-architecture.mjs",
     "check:worker-bundle": "node ./scripts/check-worker-bundle.mjs",
     "build:frontend": "npm run build --workspace frontend",
+    "build:cdn": "npm run build:cdn --workspace frontend",
     "build:release": "npm run build:worker && npm run build:cdn --workspace frontend",
-    "lint": "oxlint --deny-warnings .",
+    "types": "node ./node_modules/wrangler/bin/wrangler.js types -c wrangler.e2e.toml --include-runtime=true --include-env=false",
+    "types:check": "node ./node_modules/wrangler/bin/wrangler.js types -c wrangler.e2e.toml --include-runtime=true --include-env=false --check worker-configuration.d.ts",
+    "typecheck": "node ./scripts/check-typecheck.mjs",
+    "lint": "oxlint --deny-warnings --report-unused-disable-directives .",
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
+    "fix": "node ./scripts/fix-project.mjs",
+    "check:security": "node ./scripts/check-security.mjs",
+    "check:publish": "node ./scripts/check-publish-cdn.mjs",
     "check": "node ./scripts/check-project.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage tests/*.test.mjs",
     "bench:stream": "node ./scripts/bench-worker-stream.mjs",
     "tail": "node --env-file-if-exists=.env ./node_modules/wrangler/bin/wrangler.js tail",
     "dev:worker": "node --env-file-if-exists=.env ./node_modules/wrangler/bin/wrangler.js dev",
-    "test:e2e": "playwright test tests/e2e/admin-smoke.spec.mjs",
+    "test:e2e": "playwright test tests/e2e/admin-smoke.spec.mjs tests/e2e/admin-config-reset-guard.spec.mjs tests/e2e/admin-view-motion.spec.mjs",
+    "test:e2e:smoke": "playwright test tests/e2e/admin-smoke.spec.mjs",
+    "test:e2e:reset-guard": "playwright test tests/e2e/admin-config-reset-guard.spec.mjs",
     "test:e2e:motion": "playwright test tests/e2e/admin-view-motion.spec.mjs",
     "test:visual": "playwright test tests/e2e/visual.spec.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
+    "@types/node": "^26.6.12",
     "acorn": "^8.19.0",
     "acorn-walk": "^8.3.5",
+    "lefthook": "^2.3.3",
+    "lightningcss": "^1.33.0",
     "miniflare": "^4.20260730.0",
     "oxfmt": "^0.75.0",
     "oxlint": "^1.90.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "parse5": "^8.1.1",
+    "tar": "^8.1.8",
+    "typescript": "^6.0.3",
     "vite": "^8.1.5",
-    "wrangler": "^4.0.0"
+    "vue-tsc": "^3.4.1",
+    "wrangler": "^4.0.0",
+    "yaml": "^2.9.1"
   },
   "overrides": {
-    "workerd": "1.20261023.1",
+    "sharp": "0.35.5",
     "undici": "7.30.1",
-    "sharp": "0.35.5"
+    "workerd": "1.20261023.1"
+  },
+  "engines": {
+    "node": ">=24.15.0"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
     "fsevents@2.3.3": true,
+    "lefthook@2.3.3": true,
     "workerd@1.20261023.1": true
   }
 }

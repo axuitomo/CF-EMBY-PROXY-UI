@@ -1,5 +1,4 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from "vue";
 import {
   Activity,
   ArrowDown,
@@ -18,6 +17,7 @@ import {
   Upload,
   X,
 } from "lucide-vue-next";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";
 
@@ -61,8 +61,8 @@ const MEDIA_AUTH_MODE_OPTIONS = [
 ];
 
 const REAL_CLIENT_IP_MODE_OPTIONS = [
-  { value: "forward", label: "forward" },
   { value: "inherit", label: "inherit" },
+  { value: "forward", label: "forward" },
   { value: "strip", label: "strip" },
   { value: "disable", label: "disable" },
 ];
@@ -997,7 +997,7 @@ function createEmptyNodeForm() {
     remark: "",
     playbackInfoMode: "inherit",
     mediaAuthMode: "auto",
-    realClientIpMode: "forward",
+    realClientIpMode: "inherit",
     routingDecisionMode: "inherit",
     mainVideoStreamMode: "inherit",
     hedgeProbePath: "",
@@ -1448,9 +1448,10 @@ function normalizeRealClientIpMode(value = "") {
     .trim()
     .toLowerCase();
   if (normalized === "inherit") return "inherit";
+  if (normalized === "forward") return "forward";
   if (normalized === "strip") return "strip";
   if (normalized === "disable" || normalized === "none") return "disable";
-  return "forward";
+  return "inherit";
 }
 
 function normalizeRoutingDecisionMode(value = "") {

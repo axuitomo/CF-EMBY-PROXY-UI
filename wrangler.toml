@@ -10,7 +10,12 @@ preview_urls = false
 
 [build]
 command = "npm run build:worker"
-watch_dir = ["worker", "vite.worker.config.js", "scripts/build-worker.mjs", "scripts/worker-build-lib.mjs"]
+watch_dir = [
+  "worker",
+  "vite.worker.config.js",
+  "scripts/build-worker.mjs",
+  "scripts/worker-build-lib.mjs",
+]
 
 [assets]
 directory = "./frontend/dist"

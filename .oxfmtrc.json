@@ -1,11 +1,13 @@
 {
-  "sortImports": false,
-  "sortPackageJson": false,
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "sortImports": true,
+  "sortPackageJson": true,
   "sortTailwindcss": false,
   "ignorePatterns": [
     "worker.js",
     "worker (*).js",
-    "**/*.html",
+    "frontend/admin-runtime.template.html",
+    "frontend/index.html",
     ".tmp-*",
     "frontend/vendor/**",
     "frontend/dist/**",
@@ -13,12 +15,12 @@
     "bundled/**",
     "docs/references/**",
     "node_modules/**",
-    "**/*.md",
-    ".github/**",
-    "**/*.yml",
-    "**/*.yaml",
-    "**/*.toml",
+    ".wrangler/**",
+    ".cache/**",
+    "test-results/**",
+    "playwright-report/**",
     "logs-*.json",
-    "trace-*.json"
+    "trace-*.json",
+    "worker-configuration.d.ts"
   ]
 }

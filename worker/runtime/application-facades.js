@@ -1,12 +1,20 @@
-import {
-  decodeBufferedBodyText,
-  parseContentLengthHeader,
-  readResponseBytesWithLimit,
-  readResponseTextWithLimit,
-} from "../core/http-body.js";
+// @ts-nocheck -- Temporary opt-out until application-facades.js slice decomposition completes.
 import { createBindingStateManager } from "../core/binding-state.js";
 import { serializeBoundedJson } from "../core/bounded-json.js";
-import { APP_VERSION } from "../core/build-info.js";
+import {
+  createStructuredConfigError,
+  createStructuredKvReadError,
+  getErrorMessage,
+  isAbortLikeError,
+  isStructuredAppError,
+  isStructuredKvReadError,
+  logAdminEvent,
+  logRuntimeFailure,
+  normalizeAppErrorForResponse,
+  normalizeErrorStatus,
+  remapAdminReadKvError,
+  withNonCriticalFallback,
+} from "../core/errors.js";
 import {
   hashPlaybackSessionFingerprint,
   hashStableStringParts,
@@ -14,17 +22,41 @@ import {
   sha256HexText,
 } from "../core/hashing.js";
 import {
+  decodeBufferedBodyText,
+  getCaseInsensitivePayloadValue,
+  normalizeCaseInsensitiveObject,
+  parseContentLengthHeader,
+  readResponseBytesWithLimit,
+  readResponseTextWithLimit,
+} from "../core/http-body.js";
+import {
+  applySecurityHeaders,
+  jsonError,
+  jsonHeaders,
+  jsonResponse,
+  mergeVaryHeader,
+  normalizeJsonApiResponse,
+  REMOTE_ERROR_RESPONSE_MAX_BYTES,
+  REMOTE_JSON_RESPONSE_MAX_BYTES,
+} from "../core/http.js";
+import {
   clampIntegerConfig,
-  clampNumberConfig,
-  escapeSqlLike,
-  hasOwnConfigKey,
-  isLikelyColoCode,
-  isLikelyIpAddress,
+  createCancelableDelay,
+  formatBytes,
+  formatCount,
+  getUtf8ByteLength,
   isPlainObject,
+  mergeStatusPatch,
   normalizeDistinctConfigKeyList,
   normalizeHostnameText,
   normalizeNodeNameList,
+  nowMs,
   parseHostnameCandidate,
+  runWithConcurrency,
+  serializeConfigValue,
+  setBoundedMapEntry,
+  sleepMs,
+  touchMapEntry,
 } from "../core/primitives.js";
 import {
   createCleanupState,
@@ -33,17 +65,362 @@ import {
 } from "../core/runtime-binding-state.js";
 import { getCryptoSubtle, getDefaultCacheHandle } from "../core/runtime-globals.js";
 import { defineActionRegistry } from "./admin/action-registry.js";
+import {
+  ADMIN_ACTIVE_INDEX_KV_KEY,
+  ADMIN_BUNDLED_INDEX_ASSET_REVISION,
+  ADMIN_LOCAL_INDEX_KV_PREFIX,
+  assertAdminIndexSourceConfigValid,
+  assertHostPrefixDnsSyncReady,
+  assertHostPrefixProxyConfigReady,
+  assertPreparedHostPrefixDnsSyncReady,
+  buildAdminLocalIndexAssetRevision,
+  buildAdminLocalIndexSourceUrl,
+  buildResolvedAdminIndexState,
+  normalizeAdminLocalIndexRevision,
+  normalizeGithubReleaseRefValue,
+  normalizeHttpUrl,
+  parseAdminLocalIndexAssetRevision,
+  parseAdminLocalIndexSourceUrl,
+} from "./admin/index-source.js";
+import {
+  buildAdminLoginPath,
+  buildInitHealth,
+  buildInitHealthBannerHtml,
+  findHostPrefixNodeValidationError,
+  findReservedNodeNameConflict,
+  getAdminCookiePath,
+  getAdminLoginPath,
+  getAdminPath,
+  pathnameMatchesExactOrTrailingSlash,
+  pathnameMatchesPrefix,
+  resolveRequestColoCode,
+  resolveRequestCountryMeta,
+  resolveResponseColoCode,
+  serializeInlineJson,
+} from "./admin/route-model.js";
+import { defineAdminShellAssets } from "./admin/shell-assets.js";
+import { isPlaybackCriticalSegments } from "./admin/shell-routing.js";
+import {
+  ADMIN_RELEASE_PROXY_PATH_SEGMENT,
+  ADMIN_RELEASE_VENDOR_CACHE_CONTROL,
+  ADMIN_RELEASE_VENDOR_CACHE_KEY_ORIGIN,
+  ADMIN_RELEASE_VENDOR_CACHED_AT_HEADER,
+  ADMIN_RELEASE_VENDOR_MANIFEST_CACHE_KEY_ORIGIN,
+  ADMIN_RELEASE_VENDOR_MAX_BYTES,
+  ADMIN_RELEASE_VENDOR_MUTABLE_CACHE_CONTROL,
+  ADMIN_RELEASE_VENDOR_PATH_SEGMENT,
+  ADMIN_RELEASE_VENDOR_SOURCE_HASH_HEADER,
+  ADMIN_REMOTE_SHELL_BROWSER_CACHE_CONTROL,
+  ADMIN_REMOTE_SHELL_CACHED_AT_HEADER,
+  ADMIN_REMOTE_SHELL_EDGE_CACHE_CONTROL,
+  ADMIN_REMOTE_SHELL_MAX_BYTES,
+  ADMIN_REMOTE_SHELL_REVALIDATE_MS,
+  ADMIN_REMOTE_SHELL_SOURCE_ETAG_HEADER,
+  ADMIN_REMOTE_SHELL_SOURCE_HASH_HEADER,
+  ADMIN_REMOTE_SHELL_SOURCE_LAST_MODIFIED_HEADER,
+  ADMIN_WARM_PATH_SEGMENT,
+  ADMIN_WARM_VENDOR_CONCURRENCY,
+  buildAdminBootstrapPayload,
+  buildAdminHtmlResponseHeaders,
+  buildAdminHtmlVariantEtag,
+  buildAdminIndexSetupContent,
+  buildAdminRemoteShellCacheKeyRequest,
+  buildAdminRemoteShellErrorContent,
+  buildAdminRemoteShellLegacyCacheKeyRequest,
+  buildAdminShellState,
+  buildAdminUiContract,
+  buildConditionalNotModifiedResponseFromStoredResponse,
+  formatAdminHtmlEtag,
+  normalizeAdminHttpDateHeader,
+  normalizeAdminShellRuntimeStatus,
+  normalizeEtagToken,
+  renderAdminHtmlShell,
+  renderFaviconResponse,
+  requestMatchesAdminHtmlResponse,
+  resolveAdminShellIndexUrl,
+  withAdminShellRuntimeStatus,
+} from "./admin/shell-template.js";
+import {
+  buildAdminWarmSubrequest,
+  buildEdgeCorsResponse,
+  buildRequestPathRedirectResponse,
+  isAdminWarmResponseSuccessful,
+  renderAdminLoginPage,
+  renderLandingPage,
+} from "./admin/shell-views.js";
+import {
+  cloneJsonCompatibleValue,
+  createCloudflareWorkerPlacementPermissionError,
+  normalizeCloudflareWorkerPlacementRegionOptions,
+  normalizeCloudflareWorkerPlacementRegionValue,
+  normalizeCloudflareWorkerPlacementState,
+  normalizeCloudflareWorkerScriptName,
+} from "./admin/worker-placement-model.js";
+import {
+  buildCloudflareWorkerScriptUploadContentType,
+  buildCloudflareWorkerScriptUploadMetadata,
+  createCloudflareWorkerScriptUpdatePermissionError,
+  detectCloudflareWorkerScriptUploadSyntax,
+  normalizeCloudflareWorkerScriptUpdateErrorMessage,
+  normalizeCloudflareWorkerScriptUploadFileName,
+  validateUploadedWorkerScriptSource,
+} from "./admin/worker-upload.js";
+import { normalizeCloudflareQuotaPlanOverride } from "./config/cloudflare-model.js";
+import { Config } from "./config/defaults.js";
+import { getDnsContentValidationError, isEditableDnsRecordType } from "./config/dns-model.js";
+import {
+  assertExpectedRuntimeConfigRevision,
+  assertNoUnconfirmedConfigMassReset,
+  buildHashedMetaPayload,
+  buildRevisionValue,
+  getConfigDiffEntries,
+  mergeAdminSettingsRuntimeConfig,
+  mergeMissingConfigFields,
+  migrateLegacyRuntimeConfig,
+  redactRuntimeConfigSecrets,
+  sanitizeRuntimeConfig,
+} from "./config/model.js";
+import {
+  normalizeNodeRoutingDecisionMode,
+  normalizeRoutingDecisionMode,
+  resolveEffectiveRoutingDecisionMode,
+} from "./config/routing-model.js";
+import {
+  assertHostPrefixCnameTargetValid,
+  extractRouteHostnameInfo,
+  isHostnameInsideZone,
+  isValidDnsLabelForHostPrefix,
+  normalizeHostPrefixCnameTarget,
+  resolveConfiguredHost,
+  resolveConfiguredLegacyHost,
+  resolveHostPrefixCnameTarget,
+  resolveHostPrefixMatch,
+  scoreHostnameCandidate,
+} from "./dns/hostname-model.js";
+import {
+  buildDnsIpPoolFetchSignature,
+  buildDnsIpPoolSourceResponseMeta,
+  buildDnsIpRefreshDisplayItems,
+  buildDnsIpRefreshSourceResults,
+  buildDnsIpWorkspaceSummary,
+  dedupeNormalizedDnsIpPoolItems,
+  detectIpType,
+  extractColoCodeFromCfRay,
+  extractIpListFromDnsAnswers,
+  extractIpListFromText,
+  extractStructuredDnsIpCandidatesFromCarrierHtml,
+  hasDnsIpPoolSourceTarget,
+  normalizeCfColoMeta,
+  normalizeDnsIpPoolBuiltInSourceId,
+  normalizeDnsIpPoolDeleteIpEntries,
+  normalizeDnsIpPoolDeleteTarget,
+  normalizeDnsIpPoolItemRecord,
+  normalizeDnsIpPoolLineLabel,
+  normalizeDnsIpPoolSourceRecord,
+  normalizeDnsIpProbeStatus,
+  normalizeDnsIpSourceFetchResultForCache,
+  normalizeDnsIpSourceType,
+  normalizeIpType,
+  removeDnsIpPoolSharedSnapshotItemsFromCacheEntry,
+  shouldPersistDnsIpPoolFetchAggregateCache,
+  toIsoFromTimestamp,
+} from "./dns/pool-model.js";
+import {
+  buildCloudflareDnsRecordBody,
+  buildComparableDnsRecordKey,
+  createDnsRecordSyncFamilySummary,
+  dedupeEditableDnsRecordSpecs,
+  finalizeDnsRecordSyncSummary,
+  normalizeDnsEditModeValue,
+  normalizeEditableDnsRecord,
+} from "./dns/record-model.js";
 import { makeKvMutationQueueRunner } from "./maintenance/mutation-queues.js";
+import {
+  normalizeDailyTelegramReportKind,
+  resolveDailyTelegramReportKinds,
+} from "./maintenance/report-model.js";
+import {
+  buildKvTidyFieldGroups,
+  collectTidyPreviewNames,
+  createTidyPreviewGroup,
+  D1_TIDY_PLAN_TOKEN_TTL_MS,
+  isFullTidyMaintenanceMode,
+  KV_TIDY_PLAN_TOKEN_TTL_MS,
+  normalizeTidyMaintenanceMode,
+  pushTidyPreviewGroup,
+} from "./maintenance/tidy-model.js";
+import {
+  buildOffsetDayWindow,
+  buildScheduledClockContext,
+  buildScheduleLocalContext,
+  buildScheduleLocalIso,
+  formatUtcOffsetMinutesLabel,
+  getDueScheduledClockSlots,
+  normalizeScheduleClockTimeList,
+  normalizeScheduleUtcOffsetMinutes,
+} from "./maintenance/time-model.js";
+import {
+  collectLegacyNodeState,
+  consumeProxyLinkVariantPrefix,
+  getRealClientIpHeaderMode,
+  NODE_LEGACY_DIRECT_BOOLEAN_KEYS,
+  NODE_LEGACY_DIRECT_MODE_KEYS,
+  normalizeProxyLinkVariant,
+  PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM,
+  PLAYBACK_RELAY_QUERY_PARAM,
+  resolveEffectiveNodeHedgeProbePath,
+  resolveEffectiveNodeMediaAuthMode,
+  resolveEffectiveNodePlaybackInfoMode,
+  resolveEffectiveNodeRealClientIpMode,
+  resolveNodeVideoStreamPolicy,
+} from "./nodes/legacy-model.js";
+import {
+  isHostPrefixEntryMode,
+  normalizeDefaultPlaybackInfoMode,
+  normalizeDnsIpSourceIpLimit,
+  normalizeNodeEntryMode,
+  normalizeNodeMainVideoStreamMode,
+  normalizeNodeMediaAuthMode,
+  normalizeNodePlaybackInfoMode,
+  normalizeNodeRealClientIpMode,
+  normalizeNodeTags,
+  readNodeMainVideoStreamMode,
+} from "./nodes/policy-model.js";
+import {
+  assertD1SerializedValueFits,
+  buildNodeResourceWarning,
+  createD1SerializedValueTooLargeError,
+  getNodeResourceLimitViolation,
+} from "./nodes/resource-budget.js";
+import {
+  buildOrderedTargetSignatureFromRecords,
+  buildTargetRecordKey,
+  countDistinctTargetRecordKeys,
+  createTargetRecord,
+  isTargetRecord,
+  normalizeHedgeProbePath,
+  normalizeNodeHedgeProbePath,
+  shouldUseSegmentFastUpstreamBuilder,
+} from "./nodes/target-model.js";
+import {
+  buildDashboardD1WriteHotspotCell,
+  buildDashboardD1WriteHotspotHourLabels,
+  buildDashboardD1WriteHotspotPlaceholder,
+  buildDashboardSnapshotCacheMeta,
+  buildOffsetMonthWindow,
+  CF_DAILY_TRAFFIC_ARCHIVE_TTL_SECONDS,
+  CF_ZONE_ANALYTICS_RETENTION_DAYS,
+  DASHBOARD_MONTHLY_TRAFFIC_CACHE_TTL_MS,
+  DASHBOARD_MONTHLY_TRAFFIC_STALE_TTL_MS,
+  formatDashboardD1WriteHotspotDayLabel,
+  LEGACY_CF_DASH_CACHE_KV_KEY_PREFIX,
+  makeCfDailyTrafficKvKey,
+  makeCfDashCacheDbKey,
+  makeDashboardMonthlyTrafficCacheKey,
+  makeDashboardMonthlyTrafficCacheRequest,
+  makeLegacyCfDashCacheKvKey,
+  normalizeDashboardMonthlyTrafficPayload,
+  sanitizeDashboardSnapshotPayload,
+  sanitizeDashboardStatsPayload,
+  trimCloudflareRuntimeErrorMessage,
+  trimDashboardSnapshotErrorMessage,
+  withDashboardSnapshotCacheStatus,
+} from "./observability/dashboard-model.js";
 import { makeLogBindingStateManager } from "./observability/log-binding-state.js";
+import {
+  isPlaybackInfoLogRequest,
+  isVideoStreamLogRequest,
+  normalizeLogWriteMode,
+  normalizePrewarmDepth,
+  normalizeSqlIdentifierSearchText,
+  quoteSqlIdentifier,
+  resolveHttpStatusReasonMeta,
+  shouldWriteAccessLog,
+} from "./observability/log-model.js";
+import { buildLogQueryPlanner } from "./observability/log-query-planner.js";
+import {
+  ADMIN_FULL_BACKUP_MAX_REQUEST_BYTES,
+  ADMIN_JSON_REQUEST_MAX_BYTES,
+  buildProbeRequestHeaders,
+  D1_SAFE_SERIALIZED_VALUE_MAX_BYTES,
+  D1_SCHEMA_CONTRACT_VERSION,
+  D1_SCHEMA_REPAIR_LEASE_MS,
+  D1_SCHEMA_REPAIR_PLAN_VERSION,
+  D1_SCHEMA_REPAIR_ROW_LIMIT,
+  D1_SCHEMA_REPAIR_TOKEN_TTL_MS,
+  D1_TIDY_BATCH_SIZE,
+  D1_TIDY_FTS_REBUILD_LOG_LIMIT,
+  D1_TIDY_PREVIEW_COUNT_LIMIT,
+  D1_TIDY_ROW_LIMIT,
+  D1_TIDY_TIME_LIMIT_MS,
+  DEFAULT_BUFFERED_RETRY_BODY_MAX_BYTES,
+  DEFAULT_HEDGE_FAILURE_COOLDOWN_SEC,
+  DEFAULT_HEDGE_LOCK_TTL_MS,
+  DEFAULT_HEDGE_PREFERRED_TTL_SEC,
+  DEFAULT_HEDGE_PROBE_PARALLELISM,
+  DEFAULT_HEDGE_PROBE_PATH,
+  DEFAULT_HEDGE_PROBE_TIMEOUT_MS,
+  DEFAULT_HEDGE_WAIT_TIMEOUT_MS,
+  DEFAULT_HEDGE_WAKE_JITTER_MS,
+  DEFAULT_IMAGE_CACHE_TTL_DAYS,
+  DEFAULT_METADATA_PREWARM_TIMEOUT_MS,
+  DEFAULT_NODE_LINE_HEAD_PROBE_PATH,
+  DEFAULT_PING_TIMEOUT_MS,
+  DEFAULT_PLAYBACK_INFO_CACHE_ENTRY_MAX_BYTES,
+  DEFAULT_PLAYBACK_INFO_CACHE_TOTAL_MAX_BYTES,
+  DEFAULT_PLAYBACK_INFO_CACHE_TTL_SEC,
+  DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_MAX,
+  DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_TTL_MS,
+  DEFAULT_PREWARM_CACHE_TTL_SEC,
+  DEFAULT_UPSTREAM_RETRY_ATTEMPTS,
+  DEFAULT_UPSTREAM_TIMEOUT_MS,
+  DEFAULT_VIDEO_PROGRESS_FORWARD_INTERVAL_SEC,
+  DEFAULT_VIDEO_PROGRESS_SNAPSHOT_MAX_BYTES,
+  DROP_REAL_CLIENT_IP_DISABLE_HEADER_SET,
+  DROP_REQUEST_HEADER_SET,
+  DROP_RESPONSE_HEADER_SET,
+  EMBY_IMAGE_PATH_REGEX,
+  ENTRY_DIRECT_RANGE_PROBE_CACHE_MAX,
+  ENTRY_DIRECT_RANGE_PROBE_CACHE_TTL_MS,
+  FALLBACK_NODE_LINE_HEAD_PROBE_PATH,
+  IMAGE_FILE_EXTENSION_REGEX,
+  INTERNAL_PROXY_COOKIE_NAMES,
+  METADATA_PREWARM_MAX_IN_FLIGHT,
+  METADATA_PREWARM_MAX_PREFETCH_BYTES,
+  METADATA_PREWARM_RESPONSE_MAX_BYTES,
+  NODE_LINE_MAX,
+  normalizeSqliteTypeAffinity,
+  PROBE_USER_AGENT,
+  SOURCE_FETCH_USER_AGENT,
+  STATIC_ASSET_EXTENSION_REGEX,
+  STREAM_MANIFEST_EXTENSION_REGEX,
+  STREAM_SEGMENT_EXTENSION_REGEX,
+  STREAMING_MEDIA_EXTENSION_REGEX,
+  SUBTITLE_EXTENSION_REGEX,
+} from "./proxy/constants.js";
 import { guardApiResponseMime as guardApiResponseMimeRepresentation } from "./proxy/http/api-mime-guard.js";
 import { isJsonHttpMediaType, normalizeHttpMediaType } from "./proxy/http/media-types.js";
 import { buildProxyErrorState } from "./proxy/http/proxy-error-response.js";
+import {
+  buildCanonicalWorkerMetadataCacheKey,
+  buildNodeDerivedCacheRevision,
+  buildWorkerMetadataCacheIdentityPartition,
+  buildWorkerMetadataCacheLookupRequest,
+  buildWorkerMetadataCachePolicyRevision,
+  buildWorkerMetadataPrewarmIdentityPartition,
+  collectMetadataUrlStrings,
+  extractProxyItemId,
+  hasWorkerMetadataPrivateIdentity,
+  isHeavyVideoBytePath,
+  rankMetadataWarmPath,
+  shouldWorkerCacheMetadataUrl,
+} from "./proxy/metadata-cache/model.js";
+import { PlaybackInfoCacheStore, validatePlaybackInfoCacheEntry } from "./proxy/playback/cache.js";
 import {
   inspectPlaybackInfoResponse,
   isPlaybackInfoRepresentation,
   parsePlaybackInfoRootObject,
 } from "./proxy/playback/contract.js";
-import { PlaybackInfoCacheStore, validatePlaybackInfoCacheEntry } from "./proxy/playback/cache.js";
 import {
   decodePlaybackInfoJsonValue,
   normalizePlaybackInfoObjectArray,
@@ -53,10 +430,80 @@ import {
   sanitizePlaybackInfoMediaSourcesPayload,
   sanitizePlaybackInfoSerializedResponseHeaders,
 } from "./proxy/playback/rewrite.js";
+import {
+  isPlaybackCriticalProxyPath,
+  isPlaybackInfoMediaProxyPath,
+  isPlaybackInfoPath,
+  isPlaybackSessionProgressPath,
+  isPlaybackSessionStartedPath,
+  isPlaybackSessionStoppedPath,
+  isSmartStrmMediaProxyPath,
+} from "./proxy/routing/path-classification.js";
+import {
+  decodeBase64UrlUtf8,
+  encodeBase64UrlUtf8,
+  getCorsHeadersForResponse,
+  isEmbyWebProxyPath,
+  safeDecodeSegment,
+  sanitizeProxyPath,
+} from "./proxy/routing/path-model.js";
+import {
+  isClientFollowableRedirectStatus,
+  isExternalClientRedirectLocation,
+  isNodeVideoStreamDirectEnabled,
+  normalizeRedirectMethod,
+  reconcileNamedNodeSelection,
+  resolveProtocolRuntimeProfile,
+  resolveRedirectTarget,
+  stripClientRedirectCredentials,
+} from "./proxy/routing/policy-model.js";
+import {
+  buildAbsoluteProxyUrl,
+  buildFastSegmentUpstreamUrlText,
+  buildPlaybackAbsoluteFallbackRelativeLocation,
+  buildPlaybackRelayProxyUrl,
+  buildProbeUrlCandidates,
+  buildProxyPrefix,
+  buildUpstreamProxyUrl,
+  normalizePlaybackInfoProxyPath,
+  prependPlaybackInfoCompatVisiblePrefix,
+  remapWorkerSelfLoopRedirectUrl,
+  resolvePlaybackInfoCompatVisiblePrefix,
+  resolvePlaybackInfoRelativeMediaProxyTarget,
+  resolvePlaybackInfoRewriteUrlMode,
+  resolvePlaybackRelayRequest,
+  resolveProxyRelativePathFromUpstreamUrl,
+  sanitizeSyntheticRedirectHeaders,
+  stripPlaybackInfoClientVisibleProxyRoot,
+  translateUpstreamUrlToProxyLocation,
+  tryNormalizeEmbeddedSameOriginPlaybackProxyPath,
+} from "./proxy/routing/url-model.js";
+import {
+  buildEmbyWebProxyDisabledResponse,
+  buildLegacyProxyContextClearCookie,
+  buildLegacyProxyContextSetCookie,
+  isLegacyProxyContextFallbackPath,
+  mergeAndSanitizeCookieHeaders,
+  parseCookieHeader,
+  stripCookieHeaderNames,
+} from "./proxy/transport/cookies.js";
+import { normalizeWorkerCacheParamName } from "./proxy/transport/header-model.js";
+import {
+  appendMediaRedirectAuthToUrl,
+  buildMutableHeadersFromLoose,
+  evaluateMediaClientRedirectAuthPolicy,
+  extractMediaRedirectAuth,
+  extractQueryMediaAuthToken,
+  getLooseHeaderValue,
+  MEDIA_REDIRECT_AUTH_QUERY_KEYS,
+  MEDIA_REDIRECT_DEVICE_QUERY_KEYS,
+  MEDIA_ROUTING_CAPABILITY_MATRIX,
+  normalizeMediaAuthHeaders,
+  resolveExternalRedirectAuth,
+  stripSensitiveProxyAuthHeaders,
+} from "./proxy/transport/media-auth.js";
+import { normalizeTargetUrlWithPort, toGraphQLString } from "./proxy/transport/url-model.js";
 
-//#region worker/features/admin/api.js
-
-//#endregion
 //#region worker/kernel/isolate-state.js
 function createNodeBindingCacheState() {
   return {
@@ -196,2478 +643,6 @@ function createIsolateStateFacade(partitions) {
   return Object.defineProperties(facade, descriptors);
 }
 var isolateState = createIsolateStateFacade([cacheState, runtimeState, databaseReadinessState]);
-//#endregion
-//#region worker/core/errors.js
-function getErrorMessage(error, fallback = "unknown_error") {
-  const message = String(error?.message || "").trim();
-  if (message) return message;
-  return String(error || "").trim() || fallback;
-}
-function normalizeErrorStatus(status, fallback = 500) {
-  const value = Number(status);
-  if (Number.isFinite(value) && value >= 400 && value <= 599) return Math.floor(value);
-  const fallbackValue = Number(fallback);
-  return Number.isFinite(fallbackValue) && fallbackValue >= 400 && fallbackValue <= 599
-    ? Math.floor(fallbackValue)
-    : 500;
-}
-function isStructuredAppError(error) {
-  if (!error || typeof error !== "object") return false;
-  const code = String(error?.code || "").trim();
-  const status = Number(error?.status);
-  return !!code || (Number.isFinite(status) && status >= 400 && status <= 599);
-}
-function normalizeAppErrorForResponse(error, fallback = {}) {
-  const fallbackStatus = normalizeErrorStatus(fallback?.status, 500);
-  const fallbackCode =
-    String(fallback?.code || "INTERNAL_ERROR")
-      .trim()
-      .toUpperCase() || "INTERNAL_ERROR";
-  const fallbackMessage = String(fallback?.message || "Server Error").trim() || "Server Error";
-  const structured = isStructuredAppError(error);
-  return {
-    status: structured ? normalizeErrorStatus(error?.status, fallbackStatus) : fallbackStatus,
-    code: structured
-      ? String(error?.code || fallbackCode)
-          .trim()
-          .toUpperCase() || fallbackCode
-      : fallbackCode,
-    message: structured
-      ? String(error?.message || fallbackMessage).trim() || fallbackMessage
-      : fallbackMessage,
-    details:
-      structured && error?.details !== void 0
-        ? error.details
-        : fallback?.details !== void 0
-          ? fallback.details
-          : null,
-  };
-}
-function createStructuredKvReadError(operation = "get", target = {}, reason = "unknown_error") {
-  const normalizedTarget = isPlainObject(target) ? target : {};
-  const details = {
-    dependency: "KV",
-    operation:
-      String(operation || "")
-        .trim()
-        .toLowerCase() === "list"
-        ? "list"
-        : "get",
-    reason: String(reason || "unknown_error").trim() || "unknown_error",
-  };
-  const key = String(normalizedTarget.key || "").trim();
-  const prefix = String(normalizedTarget.prefix || "").trim();
-  if (key) details.key = key;
-  if (prefix) details.prefix = prefix;
-  return createStructuredConfigError("KV_READ_FAILED", "KV 读取异常", 503, details);
-}
-function isStructuredKvReadError(error) {
-  return (
-    isStructuredAppError(error) &&
-    String(error?.code || "")
-      .trim()
-      .toUpperCase() === "KV_READ_FAILED" &&
-    String(error?.details?.dependency || "")
-      .trim()
-      .toUpperCase() === "KV"
-  );
-}
-function remapStructuredKvReadError(
-  error,
-  code = "INTERNAL_ERROR",
-  message = "Server Error",
-  scope = "admin.read.kv_read_failed",
-) {
-  if (!isStructuredKvReadError(error)) return error;
-  const mappedError = createStructuredConfigError(code, message, 503, {
-    ...(isPlainObject(error?.details) ? error.details : {}),
-  });
-  logRuntimeFailure(scope, mappedError, mappedError.details);
-  return mappedError;
-}
-function remapAdminReadKvError(error, code, message, scopeBase = "admin.read") {
-  if (!isStructuredKvReadError(error)) return error;
-  const operation =
-    String(error?.details?.operation || "")
-      .trim()
-      .toLowerCase() === "list"
-      ? "list"
-      : "get";
-  return remapStructuredKvReadError(
-    error,
-    code,
-    message,
-    `${String(scopeBase || "admin.read").trim() || "admin.read"}.kv_${operation}_failed`,
-  );
-}
-function logRuntimeFailure(scope, error, context = null, level = "warn") {
-  const logLevel = level === "error" ? "error" : "warn";
-  const normalizedScope = String(scope || "runtime_failure").trim() || "runtime_failure";
-  const meta = isPlainObject(context) ? { ...context } : {};
-  const errorCode = String(error?.code || "").trim();
-  const errorStatus = Number(error?.status);
-  if (errorCode) meta.errorCode = errorCode;
-  if (Number.isFinite(errorStatus)) meta.errorStatus = Math.floor(errorStatus);
-  if (Object.keys(meta).length > 0)
-    console[logLevel](`[${normalizedScope}] ${getErrorMessage(error)}`, meta);
-  else console[logLevel](`[${normalizedScope}] ${getErrorMessage(error)}`);
-}
-// 非错误的结构化事件：写进 console 的同一套 [scope] 前缀，便于和 logRuntimeFailure 一起捞。
-function logAdminEvent(scope, context = null, level = "info") {
-  const normalizedScope = String(scope || "admin.event").trim() || "admin.event";
-  const meta = isPlainObject(context) ? { ...context } : {};
-  const logLevel = ["info", "warn", "error"].includes(level) ? level : "info";
-  if (Object.keys(meta).length > 0) console[logLevel](`[${normalizedScope}]`, meta);
-  else console[logLevel](`[${normalizedScope}]`);
-}
-async function withNonCriticalFallback(promise, scope, context = null, fallbackValue = null) {
-  try {
-    return await promise;
-  } catch (error) {
-    logRuntimeFailure(scope, error, context);
-    return fallbackValue;
-  }
-}
-function createStructuredConfigError(
-  code = "CONFIG_INVALID",
-  message = "配置无效",
-  status = 400,
-  details = null,
-) {
-  /** @type {AppError} */
-  const error = new Error(String(message || "配置无效"));
-  error.code = String(code || "CONFIG_INVALID");
-  error.status = normalizeErrorStatus(status, 400);
-  if (details !== null && details !== void 0) error.details = details;
-  return error;
-}
-function isAbortLikeError(error) {
-  if (!error) return false;
-  if (error.name === "AbortError") return true;
-  return String(error.message || "")
-    .toLowerCase()
-    .includes("abort");
-}
-//#endregion
-//#region worker/core/http-constants.js
-var REMOTE_JSON_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
-var REMOTE_ERROR_RESPONSE_MAX_BYTES = 64 * 1024;
-var SECURITY_RESPONSE_HEADERS = Object.freeze({
-  "Referrer-Policy": "origin-when-cross-origin",
-  "Strict-Transport-Security": "max-age=15552000; preload",
-  "X-Frame-Options": "SAMEORIGIN",
-  "X-Content-Type-Options": "nosniff",
-  "X-XSS-Protection": "1; mode=block",
-});
-var corsHeaders = Object.freeze({
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS, HEAD",
-  "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, X-Emby-Authorization, X-Emby-Token, X-Emby-Client, X-Emby-Device-Id, X-Emby-Device-Name, X-Emby-Client-Version, X-MediaBrowser-Authorization, X-MediaBrowser-Token",
-});
-//#endregion
-//#region worker/core/http-headers.js
-function mergeVaryHeader(headers, value) {
-  const current = headers.get("Vary");
-  if (!current) {
-    headers.set("Vary", value);
-    return;
-  }
-  const parts = current
-    .split(",")
-    .map((v) => v.trim())
-    .filter(Boolean);
-  if (!parts.includes(value)) parts.push(value);
-  headers.set("Vary", parts.join(", "));
-}
-function applySecurityHeaders(headers) {
-  Object.entries(SECURITY_RESPONSE_HEADERS).forEach(([k, v]) => headers.set(k, v));
-  return headers;
-}
-//#endregion
-//#region worker/core/serialization.js
-function serializeConfigValue(value) {
-  if (Array.isArray(value)) return JSON.stringify(value);
-  if (isPlainObject(value)) return JSON.stringify(value);
-  if (value === void 0) return "";
-  return JSON.stringify(value);
-}
-//#endregion
-//#region worker/core/time.js
-var nowMs = () => Date.now();
-var sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
-function createCancelableDelay(ms) {
-  let settled = false;
-  let resolveDelay = () => {};
-  const timerId = setTimeout(
-    () => {
-      if (settled) return;
-      settled = true;
-      resolveDelay(true);
-    },
-    Math.max(0, Number(ms) || 0),
-  );
-  return {
-    promise: new Promise((resolve) => {
-      resolveDelay = resolve;
-    }),
-    cancel() {
-      if (settled) return false;
-      settled = true;
-      clearTimeout(timerId);
-      resolveDelay(false);
-      return true;
-    },
-  };
-}
-//#endregion
-//#region worker/features/config/api.js
-var AUTH_DEFAULTS = Object.freeze({
-  JwtExpiry: 3600 * 24 * 30,
-  LoginLockDuration: 900,
-  MaxLoginAttempts: 5,
-});
-var CACHE_DEFAULTS = Object.freeze({
-  CacheTTL: 6e4,
-  NodeMissCacheTtlMs: 1e3,
-  CryptoKeyCacheTTL: 86400,
-  CryptoKeyCacheMax: 100,
-  NodeCacheMax: 512,
-  PlaybackRouteHotCacheTtlMs: 86400 * 1e3,
-  PlaybackRouteHotCacheMax: 256,
-  // 只决定跨 colo 的节点变更可见延迟；同 isolate 写入走 generation 立即失效。
-  // 1s 时每个有流量的 isolate 恒定 1 次 KV 读/秒（86,400 次/天，免费版额度 100,000/天）。
-  NodesRevisionCacheTtlMs: 10 * 1e3,
-  NodesReadConcurrency: 12,
-  CacheTtlImagesDays: 30,
-  PingCacheMinutes: 10,
-  PlaybackInfoCacheTtlSec: 60,
-  PlaybackInfoCacheMax: 64,
-  PlaybackInfoCacheEntryMaxBytes: 256 * 1024,
-  PlaybackInfoCacheTotalMaxBytes: 4 * 1024 * 1024,
-  VideoProgressForwardIntervalSec: 8,
-  VideoProgressForwardSessionMax: 128,
-  VideoProgressSnapshotMaxBytes: 32 * 1024,
-  RateLimitCacheMax: 4096,
-  D1SchemaReadyTtlMs: 600 * 1e3,
-  OpsStatusReadCacheTtlMs: 15 * 1e3,
-  AdminShellStatusStableWriteIntervalMs: 300 * 1e3,
-  CleanupBudgetMs: 1,
-  CleanupChunkSize: 64,
-  CleanupMinIntervalMs: 1e3,
-});
-var UI_DEFAULTS = Object.freeze({
-  EnableHostPrefixProxy: false,
-  MultiLinkCopyPanelEnabled: false,
-  DashboardShowD1WriteHotspot: false,
-  DashboardShowKvD1Status: false,
-  UiRadiusPx: 10,
-  AdminUiSkin: "classic",
-  NodePanelPingAutoSort: false,
-});
-var LOG_DEFAULTS = Object.freeze({
-  LogRetentionDays: 7,
-  LogRetentionDaysMax: 365,
-  LogFlushDelayMinutes: 20,
-  LogFlushCountThreshold: 100,
-  LogBatchChunkSize: 50,
-  LogBatchRetryCount: 2,
-  LogBatchRetryBackoffMs: 75,
-  LogQueryDefaultDays: 1,
-  LogKeywordMaxWindowDays: 3,
-  LogSearchMode: "fts",
-  LogWriteMode: "info",
-  LogVacuumMinIntervalMs: 10080 * 60 * 1e3,
-  LogFtsRebuildMinIntervalMs: 10080 * 60 * 1e3,
-  KvTidyIntervalMs: 3600 * 1e3,
-  TgAlertDroppedBatchThreshold: 0,
-  TgAlertFlushRetryThreshold: 0,
-  TgAlertCooldownMinutes: 30,
-  TgAlertOnScheduledFailure: false,
-  TgAlertKvUsageEnabled: false,
-  TgAlertKvUsageThresholdPercent: 80,
-  TgAlertD1UsageEnabled: false,
-  TgAlertD1UsageThresholdPercent: 80,
-  LogQueueMax: 512,
-  LogQueueOverflowDropCount: 256,
-  LogDedupeMax: 2048,
-  LogDedupeTrimTarget: 1024,
-});
-var SCHEDULE_DEFAULTS = Object.freeze({
-  ScheduledLeaseMinMs: 30 * 1e3,
-  ScheduledLeaseMs: 300 * 1e3,
-  ScheduleUtcOffsetMinutes: 480,
-  TgDailyReportSummaryEnabled: false,
-  TgDailyReportKvEnabled: false,
-  TgDailyReportD1Enabled: false,
-  TgDailyReportClockTimes: ["09:00"],
-});
-var PROXY_DEFAULTS = Object.freeze({
-  PingTimeoutMs: 1e4,
-  HedgeFailoverEnabled: false,
-  HedgeProbePreferGet: true,
-  HedgeProbePath: "/emby/system/ping",
-  HedgeProbeTimeoutMs: 2500,
-  HedgeProbeParallelism: 2,
-  HedgeWaitTimeoutMs: 3e3,
-  HedgeLockTtlMs: 5e3,
-  HedgePreferredTtlSec: 300,
-  HedgeFailureCooldownSec: 30,
-  HedgeWakeJitterMs: 200,
-  UpstreamTimeoutMs: 8e3,
-  UpstreamRetryAttempts: 0,
-  ProxyStreamIdleTimeoutMs: 15e3,
-  ProxyPlaylistIdleTimeoutMs: 12e3,
-  BufferedRetryBodyMaxBytes: 256 * 1024,
-  PrewarmCacheTtl: 120,
-  MetadataPrewarmTimeoutMs: 3e3,
-  PrewarmPrefetchBytes: 4 * 1024 * 1024,
-  DefaultPlaybackInfoMode: "passthrough",
-  DefaultRealClientIpMode: "forward",
-  DefaultMediaAuthMode: "auto",
-});
-var DNS_DEFAULTS = Object.freeze({
-  DnsHistoryLimit: 5,
-  DnsIpProbeCacheTtlSec: 600,
-  DnsIpProbeTimeoutMs: 2500,
-  DnsIpProbeConcurrency: 4,
-  DnsIpWorkspaceSyncProbeLimit: 2,
-  DnsIpSourceConcurrency: 4,
-  DnsIpSourceFetchMaxBytes: 2 * 1024 * 1024,
-  DnsIpSourceIpLimit: 5,
-});
-var CLOUDFLARE_DEFAULTS = Object.freeze({
-  CfQuotaPlanCacheMinutes: 60,
-  CfQuotaPlanOverride: "",
-});
-var BUILD_DEFAULTS = Object.freeze({
-  AssetHash: `v${APP_VERSION}`,
-  Version: APP_VERSION,
-});
-var CONFIG_DEFAULTS = Object.freeze({
-  ...AUTH_DEFAULTS,
-  ...CACHE_DEFAULTS,
-  ...UI_DEFAULTS,
-  ...LOG_DEFAULTS,
-  ...SCHEDULE_DEFAULTS,
-  ...PROXY_DEFAULTS,
-  ...DNS_DEFAULTS,
-  ...CLOUDFLARE_DEFAULTS,
-  ...BUILD_DEFAULTS,
-});
-var Config = Object.freeze({ Defaults: CONFIG_DEFAULTS });
-//#endregion
-//#region worker/features/maintenance/time-model.js
-function normalizeScheduleUtcOffsetMinutes(value) {
-  return clampIntegerConfig(value, Config.Defaults.ScheduleUtcOffsetMinutes, -720, 840);
-}
-function normalizeScheduleClockTime(value = "", fallback = "00:00") {
-  const fallbackText = String(fallback || "00:00").trim() || "00:00";
-  const matched = String(value || "")
-    .trim()
-    .match(/^(\d{1,2}):(\d{1,2})$/);
-  if (!matched) return fallbackText;
-  const hour = Number(matched[1]);
-  const minute = Number(matched[2]);
-  if (!Number.isInteger(hour) || hour < 0 || hour > 23) return fallbackText;
-  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return fallbackText;
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-}
-function normalizeScheduleClockTimeList(value = [], fallback = []) {
-  const rawValues = Array.isArray(value) ? value : String(value || "").split(/[\r\n,]+/);
-  const result = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const item of rawValues) {
-    const normalized = normalizeScheduleClockTime(item, "");
-    if (!normalized || seen.has(normalized)) continue;
-    seen.add(normalized);
-    result.push(normalized);
-  }
-  result.sort(
-    (left, right) => scheduleClockTimeToMinuteOfDay(left) - scheduleClockTimeToMinuteOfDay(right),
-  );
-  if (result.length) return result;
-  return [
-    ...new Set(
-      (Array.isArray(fallback) ? fallback : [fallback])
-        .map((item) => normalizeScheduleClockTime(item, ""))
-        .filter(Boolean),
-    ),
-  ].sort(
-    (left, right) => scheduleClockTimeToMinuteOfDay(left) - scheduleClockTimeToMinuteOfDay(right),
-  );
-}
-function scheduleClockTimeToMinuteOfDay(clockTime = "") {
-  const normalized = normalizeScheduleClockTime(clockTime, "");
-  if (!normalized) return -1;
-  const [hourText, minuteText] = normalized.split(":");
-  return (Number(hourText) || 0) * 60 + (Number(minuteText) || 0);
-}
-function splitScheduleSlotKey(slotKey = "") {
-  const matched = String(slotKey || "")
-    .trim()
-    .match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})$/);
-  if (!matched)
-    return {
-      dateKey: "",
-      clockTime: "",
-    };
-  return {
-    dateKey: matched[1],
-    clockTime: normalizeScheduleClockTime(matched[2], ""),
-  };
-}
-function buildScheduleLocalIsoFromShiftedDate(
-  shiftedDate,
-  utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
-) {
-  const offsetMinutes = normalizeScheduleUtcOffsetMinutes(utcOffsetMinutes);
-  const year = shiftedDate.getUTCFullYear();
-  const month = String(shiftedDate.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(shiftedDate.getUTCDate()).padStart(2, "0");
-  const hour = String(shiftedDate.getUTCHours()).padStart(2, "0");
-  const minute = String(shiftedDate.getUTCMinutes()).padStart(2, "0");
-  const second = String(shiftedDate.getUTCSeconds()).padStart(2, "0");
-  const millisecond = String(shiftedDate.getUTCMilliseconds()).padStart(3, "0");
-  const sign = offsetMinutes >= 0 ? "+" : "-";
-  const absoluteMinutes = Math.abs(offsetMinutes);
-  return `${year}-${month}-${day}T${hour}:${minute}:${second}.${millisecond}${sign}${String(Math.floor(absoluteMinutes / 60)).padStart(2, "0")}:${String(absoluteMinutes % 60).padStart(2, "0")}`;
-}
-function buildScheduleLocalContext(
-  now = /* @__PURE__ */ new Date(),
-  utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
-) {
-  const offsetMinutes = normalizeScheduleUtcOffsetMinutes(utcOffsetMinutes);
-  const offsetMs = offsetMinutes * 60 * 1e3;
-  const baseDate = now instanceof Date ? new Date(now.getTime()) : new Date(now);
-  const shiftedMs = baseDate.getTime() + offsetMs;
-  const shiftedDate = new Date(shiftedMs);
-  const year = shiftedDate.getUTCFullYear();
-  const monthText = String(shiftedDate.getUTCMonth() + 1).padStart(2, "0");
-  const dayText = String(shiftedDate.getUTCDate()).padStart(2, "0");
-  const hourText = String(shiftedDate.getUTCHours()).padStart(2, "0");
-  const minuteText = String(shiftedDate.getUTCMinutes()).padStart(2, "0");
-  const secondText = String(shiftedDate.getUTCSeconds()).padStart(2, "0");
-  const millisecondText = String(shiftedDate.getUTCMilliseconds()).padStart(3, "0");
-  const hour = Number(hourText);
-  const minute = Number(minuteText);
-  return {
-    now: baseDate,
-    shiftedDate,
-    utcOffsetMinutes: offsetMinutes,
-    offsetLabel: formatUtcOffsetMinutesLabel(offsetMinutes),
-    dateKey: `${year}-${monthText}-${dayText}`,
-    clockTime: `${hourText}:${minuteText}`,
-    hour,
-    minute,
-    second: Number(secondText),
-    millisecond: Number(millisecondText),
-    minuteOfDay: hour * 60 + minute,
-    localIso: buildScheduleLocalIsoFromShiftedDate(shiftedDate, offsetMinutes),
-  };
-}
-function buildScheduleLocalIso(
-  now = /* @__PURE__ */ new Date(),
-  utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
-) {
-  return buildScheduleLocalContext(now, utcOffsetMinutes).localIso;
-}
-function buildOffsetClockParts(
-  now = /* @__PURE__ */ new Date(),
-  utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
-) {
-  return buildScheduleLocalContext(now, utcOffsetMinutes);
-}
-function buildOffsetDayWindow(
-  now = /* @__PURE__ */ new Date(),
-  utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
-  clockTime = "",
-) {
-  const context = buildScheduleLocalContext(now, utcOffsetMinutes);
-  const normalizedClockTime = normalizeScheduleClockTime(
-    clockTime || context.clockTime,
-    context.clockTime,
-  );
-  const plannedMinuteOfDay = scheduleClockTimeToMinuteOfDay(normalizedClockTime);
-  const startTs =
-    Date.UTC(
-      context.shiftedDate.getUTCFullYear(),
-      context.shiftedDate.getUTCMonth(),
-      context.shiftedDate.getUTCDate(),
-    ) -
-    context.utcOffsetMinutes * 60 * 1e3;
-  const endTs = startTs + 1440 * 60 * 1e3 - 1;
-  const plannedTs = startTs + Math.max(0, plannedMinuteOfDay) * 60 * 1e3;
-  return {
-    ...context,
-    normalizedClockTime,
-    plannedMinuteOfDay,
-    plannedTs,
-    plannedSlotKey: `${context.dateKey} ${normalizedClockTime}`,
-    startTs,
-    endTs,
-  };
-}
-function buildScheduledClockContext(
-  now = /* @__PURE__ */ new Date(),
-  utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
-) {
-  const context = buildOffsetClockParts(now, utcOffsetMinutes);
-  return {
-    ...context,
-    slotKey: `${context.dateKey} ${context.clockTime}`,
-  };
-}
-function formatUtcOffsetMinutesLabel(utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes) {
-  const minutes = normalizeScheduleUtcOffsetMinutes(utcOffsetMinutes);
-  const sign = minutes >= 0 ? "+" : "-";
-  const absoluteMinutes = Math.abs(minutes);
-  return `UTC${sign}${String(Math.floor(absoluteMinutes / 60)).padStart(2, "0")}:${String(absoluteMinutes % 60).padStart(2, "0")}`;
-}
-function buildScheduledFixedQueueState(previousState = {}, dateKey = "") {
-  const previousQueue =
-    previousState?.fixedQueue && typeof previousState.fixedQueue === "object"
-      ? previousState.fixedQueue
-      : {};
-  let localDateKey = String(previousQueue.localDateKey || "").trim();
-  let executedSlots = normalizeScheduleClockTimeList(previousQueue.executedSlots || [], []);
-  if (!localDateKey) {
-    const legacySlot = splitScheduleSlotKey(previousState?.lastPlannedSlot || "");
-    if (legacySlot.dateKey && legacySlot.dateKey === dateKey) {
-      localDateKey = legacySlot.dateKey;
-      executedSlots = normalizeScheduleClockTimeList([...executedSlots, legacySlot.clockTime], []);
-    }
-  }
-  if (!dateKey || localDateKey !== dateKey)
-    return {
-      localDateKey: dateKey,
-      executedSlots: [],
-    };
-  return {
-    localDateKey,
-    executedSlots,
-  };
-}
-function getDueScheduledClockSlots(
-  previousState = {},
-  clockTimes = [],
-  utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
-  now = /* @__PURE__ */ new Date(),
-) {
-  const context = buildScheduleLocalContext(now, utcOffsetMinutes);
-  const normalizedClockTimes = normalizeScheduleClockTimeList(clockTimes, []);
-  const fixedQueue = buildScheduledFixedQueueState(previousState, context.dateKey);
-  if (!normalizedClockTimes.length)
-    return {
-      due: false,
-      context,
-      normalizedClockTimes,
-      fixedQueue,
-      dueSlots: [],
-      reason: "no_clock_times_configured",
-    };
-  const executedSet = new Set(normalizeScheduleClockTimeList(fixedQueue.executedSlots || [], []));
-  const pastOrCurrentSlots = normalizedClockTimes.filter(
-    (clockTime) => scheduleClockTimeToMinuteOfDay(clockTime) <= context.minuteOfDay,
-  );
-  const dueSlots = pastOrCurrentSlots.filter((clockTime) => !executedSet.has(clockTime));
-  if (!dueSlots.length)
-    return {
-      due: false,
-      context,
-      normalizedClockTimes,
-      fixedQueue,
-      dueSlots: [],
-      reason: pastOrCurrentSlots.length ? "slot_already_processed" : "time_not_matched",
-    };
-  return {
-    due: true,
-    context,
-    normalizedClockTimes,
-    fixedQueue,
-    dueSlots,
-    reason: "clock_slots_due",
-  };
-}
-//#endregion
-//#region worker/features/nodes/policy-model.js
-function normalizeNodeMediaAuthMode(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "inherit") return "inherit";
-  if (normalized === "emby") return "emby";
-  if (normalized === "jellyfin") return "jellyfin";
-  if (normalized === "passthrough") return "passthrough";
-  return "auto";
-}
-function normalizeNodeRealClientIpMode(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "inherit") return "inherit";
-  if (normalized === "forward") return "forward";
-  if (normalized === "strip") return "strip";
-  if (normalized === "disable" || normalized === "none") return "disable";
-  return "forward";
-}
-function normalizeNodePlaybackInfoMode(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "inherit") return "inherit";
-  if (normalized === "rewrite") return "rewrite";
-  if (normalized === "passthrough") return "passthrough";
-  return "inherit";
-}
-function normalizeNodeEntryMode(value = "") {
-  return String(value || "")
-    .trim()
-    .toLowerCase() === "host_prefix"
-    ? "host_prefix"
-    : "kv_route";
-}
-function isHostPrefixEntryMode(value = "") {
-  return normalizeNodeEntryMode(value) === "host_prefix";
-}
-function normalizeDefaultMediaAuthMode(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "emby") return "emby";
-  if (normalized === "jellyfin") return "jellyfin";
-  if (normalized === "passthrough") return "passthrough";
-  return "auto";
-}
-function normalizeDefaultPlaybackInfoMode(value = "") {
-  return String(value || "")
-    .trim()
-    .toLowerCase() === "rewrite"
-    ? "rewrite"
-    : Config.Defaults.DefaultPlaybackInfoMode;
-}
-function normalizeDefaultRealClientIpMode(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "strip") return "strip";
-  if (normalized === "disable" || normalized === "none") return "disable";
-  return "forward";
-}
-function normalizeDnsIpSourceIpLimit(value) {
-  return clampIntegerConfig(value, Config.Defaults.DnsIpSourceIpLimit, 1, 1e3);
-}
-function normalizeNodeMainVideoStreamMode(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "direct") return "direct";
-  if (normalized === "proxy") return "proxy";
-  return "inherit";
-}
-function readNodeMainVideoStreamMode(node = {}) {
-  return normalizeNodeMainVideoStreamMode(
-    node?.mainVideoStreamMode ?? node?.wangpanDirectMode ?? node?.wangpanMode,
-  );
-}
-function normalizeNodeTags(tags = [], legacyTag = "") {
-  const source = Array.isArray(tags) ? tags : String(tags || "").split(/[,，\r\n]+/);
-  const normalized = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const value of [...source, legacyTag]) {
-    const tag = String(value || "")
-      .trim()
-      .slice(0, 24);
-    const key = tag.toLowerCase();
-    if (!tag || seen.has(key)) continue;
-    seen.add(key);
-    normalized.push(tag);
-    if (normalized.length >= 20) break;
-  }
-  return normalized;
-}
-//#endregion
-//#region worker/features/dns/pool-model.js
-var IP_TEXT_CANDIDATE_REGEX =
-  /\b(?:(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)|[0-9a-f:]{2,})\b/gi;
-var CF_COLO_META = {
-  AKL: {
-    cityName: "Auckland",
-    countryCode: "NZ",
-    countryName: "新西兰",
-  },
-  AMS: {
-    cityName: "Amsterdam",
-    countryCode: "NL",
-    countryName: "荷兰",
-  },
-  ARN: {
-    cityName: "Stockholm",
-    countryCode: "SE",
-    countryName: "瑞典",
-  },
-  ATL: {
-    cityName: "Atlanta",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  BKK: {
-    cityName: "Bangkok",
-    countryCode: "TH",
-    countryName: "泰国",
-  },
-  BOM: {
-    cityName: "Mumbai",
-    countryCode: "IN",
-    countryName: "印度",
-  },
-  CDG: {
-    cityName: "Paris",
-    countryCode: "FR",
-    countryName: "法国",
-  },
-  CGK: {
-    cityName: "Jakarta",
-    countryCode: "ID",
-    countryName: "印度尼西亚",
-  },
-  CPH: {
-    cityName: "Copenhagen",
-    countryCode: "DK",
-    countryName: "丹麦",
-  },
-  DEL: {
-    cityName: "Delhi",
-    countryCode: "IN",
-    countryName: "印度",
-  },
-  DFW: {
-    cityName: "Dallas",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  DOH: {
-    cityName: "Doha",
-    countryCode: "QA",
-    countryName: "卡塔尔",
-  },
-  DXB: {
-    cityName: "Dubai",
-    countryCode: "AE",
-    countryName: "阿联酋",
-  },
-  EWR: {
-    cityName: "Newark",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  FRA: {
-    cityName: "Frankfurt",
-    countryCode: "DE",
-    countryName: "德国",
-  },
-  GRU: {
-    cityName: "Sao Paulo",
-    countryCode: "BR",
-    countryName: "巴西",
-  },
-  HKG: {
-    cityName: "Hong Kong",
-    countryCode: "HK",
-    countryName: "中国香港",
-  },
-  HND: {
-    cityName: "Tokyo",
-    countryCode: "JP",
-    countryName: "日本",
-  },
-  IAD: {
-    cityName: "Ashburn",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  ICN: {
-    cityName: "Seoul",
-    countryCode: "KR",
-    countryName: "韩国",
-  },
-  JNB: {
-    cityName: "Johannesburg",
-    countryCode: "ZA",
-    countryName: "南非",
-  },
-  KIX: {
-    cityName: "Osaka",
-    countryCode: "JP",
-    countryName: "日本",
-  },
-  KUL: {
-    cityName: "Kuala Lumpur",
-    countryCode: "MY",
-    countryName: "马来西亚",
-  },
-  LAX: {
-    cityName: "Los Angeles",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  LHR: {
-    cityName: "London",
-    countryCode: "GB",
-    countryName: "英国",
-  },
-  MAD: {
-    cityName: "Madrid",
-    countryCode: "ES",
-    countryName: "西班牙",
-  },
-  MEL: {
-    cityName: "Melbourne",
-    countryCode: "AU",
-    countryName: "澳大利亚",
-  },
-  MIA: {
-    cityName: "Miami",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  MNL: {
-    cityName: "Manila",
-    countryCode: "PH",
-    countryName: "菲律宾",
-  },
-  MXP: {
-    cityName: "Milan",
-    countryCode: "IT",
-    countryName: "意大利",
-  },
-  NRT: {
-    cityName: "Tokyo",
-    countryCode: "JP",
-    countryName: "日本",
-  },
-  ORD: {
-    cityName: "Chicago",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  OSL: {
-    cityName: "Oslo",
-    countryCode: "NO",
-    countryName: "挪威",
-  },
-  PHX: {
-    cityName: "Phoenix",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  PRG: {
-    cityName: "Prague",
-    countryCode: "CZ",
-    countryName: "捷克",
-  },
-  SAN: {
-    cityName: "San Diego",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  SCL: {
-    cityName: "Santiago",
-    countryCode: "CL",
-    countryName: "智利",
-  },
-  SEA: {
-    cityName: "Seattle",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  SFO: {
-    cityName: "San Francisco",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  SIN: {
-    cityName: "Singapore",
-    countryCode: "SG",
-    countryName: "新加坡",
-  },
-  SJC: {
-    cityName: "San Jose",
-    countryCode: "US",
-    countryName: "美国",
-  },
-  SYD: {
-    cityName: "Sydney",
-    countryCode: "AU",
-    countryName: "澳大利亚",
-  },
-  TPE: {
-    cityName: "Taipei",
-    countryCode: "TW",
-    countryName: "中国台湾",
-  },
-  VIE: {
-    cityName: "Vienna",
-    countryCode: "AT",
-    countryName: "奥地利",
-  },
-  WAW: {
-    cityName: "Warsaw",
-    countryCode: "PL",
-    countryName: "波兰",
-  },
-  YUL: {
-    cityName: "Montreal",
-    countryCode: "CA",
-    countryName: "加拿大",
-  },
-  YVR: {
-    cityName: "Vancouver",
-    countryCode: "CA",
-    countryName: "加拿大",
-  },
-  YYZ: {
-    cityName: "Toronto",
-    countryCode: "CA",
-    countryName: "加拿大",
-  },
-};
-var COUNTRY_NAME_FALLBACKS = Object.freeze(
-  (() => {
-    const entries = {};
-    for (const meta of Object.values(CF_COLO_META)) {
-      const code = String(meta?.countryCode || "")
-        .trim()
-        .toUpperCase();
-      const name = String(meta?.countryName || "").trim();
-      if (!code || !name || entries[code]) continue;
-      entries[code] = name;
-    }
-    entries.CN = entries.CN || "中国";
-    entries.HK = entries.HK || "中国香港";
-    entries.MO = entries.MO || "中国澳门";
-    entries.TW = entries.TW || "中国台湾";
-    return entries;
-  })(),
-);
-var countryDisplayNamesZhCn = null;
-function isValidIpv4Address(value = "") {
-  const text = String(value || "").trim();
-  if (!text || !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(text)) return false;
-  const parts = text.split(".");
-  return (
-    parts.length === 4 &&
-    parts.every((part) => {
-      const num = Number(part);
-      return Number.isInteger(num) && num >= 0 && num <= 255;
-    })
-  );
-}
-function isPrivateIpv4Address(value = "") {
-  if (!isValidIpv4Address(value)) return false;
-  const [first = 0, second = 0] = String(value || "")
-    .trim()
-    .split(".")
-    .map((part) => Number(part));
-  if (first === 10 || first === 127) return true;
-  if (first === 169 && second === 254) return true;
-  if (first === 172 && second >= 16 && second <= 31) return true;
-  return first === 192 && second === 168;
-}
-function isValidIpv6Address(value = "") {
-  const text = String(value || "").trim();
-  if (!text || !text.includes(":") || /\s/.test(text)) return false;
-  try {
-    new URL(`http://[${text}]/`);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function normalizeIpType(value = "") {
-  if (
-    String(value || "")
-      .trim()
-      .toUpperCase() === "IPV6"
-  )
-    return "IPv6";
-  return "IPv4";
-}
-function detectIpType(value = "") {
-  if (isValidIpv6Address(value)) return "IPv6";
-  return isValidIpv4Address(value) ? "IPv4" : "";
-}
-function extractIpListFromText(value = "", options = {}) {
-  const text = String(value || "");
-  const seen = /* @__PURE__ */ new Set();
-  const items = [];
-  const limitValue = Number(options?.limit);
-  const limit =
-    Number.isFinite(limitValue) && limitValue > 0
-      ? Math.max(1, Math.floor(limitValue))
-      : Number.POSITIVE_INFINITY;
-  const pushIp = (ip) => {
-    const normalizedIp = String(ip || "").trim();
-    if (!normalizedIp) return false;
-    const type = detectIpType(normalizedIp);
-    if (!type) return false;
-    const key = normalizedIp.toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    items.push({
-      ip: normalizedIp,
-      ipType: type,
-    });
-    return items.length >= limit;
-  };
-  IP_TEXT_CANDIDATE_REGEX.lastIndex = 0;
-  let match = null;
-  while ((match = IP_TEXT_CANDIDATE_REGEX.exec(text)) !== null) if (pushIp(match[0])) break;
-  return items;
-}
-function extractIpListFromDnsAnswers(payload = null) {
-  const answers = Array.isArray(payload?.Answer) ? payload.Answer : [];
-  const seen = /* @__PURE__ */ new Set();
-  const items = [];
-  for (const answer of answers) {
-    const ip = String(answer?.data || "").trim();
-    const ipType = detectIpType(ip);
-    if (!ipType) continue;
-    const key = ip.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    items.push({
-      ip,
-      ipType,
-    });
-  }
-  return items;
-}
-function decodeHtmlCandidateEntities(value = "") {
-  return String(value || "")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'");
-}
-function extractIpAddressValuesFromText(text = "") {
-  const candidates = /* @__PURE__ */ new Map();
-  const source = String(text || "");
-  const bracketIpv6Matches = source.match(/\[[0-9a-f:]{2,}\]/gi) || [];
-  for (const bracketValue of bracketIpv6Matches) {
-    const normalized = String(bracketValue || "")
-      .replace(/^\[|\]$/g, "")
-      .trim();
-    if (!detectIpType(normalized)) continue;
-    candidates.set(normalized.toLowerCase(), normalized);
-  }
-  const matches = source.match(IP_TEXT_CANDIDATE_REGEX) || [];
-  for (const rawMatch of matches) {
-    const normalized = String(rawMatch || "").trim();
-    if (!detectIpType(normalized)) continue;
-    candidates.set(normalized.toLowerCase(), normalized);
-  }
-  return [...candidates.values()];
-}
-function normalizeDnsIpPoolCarrierFilterType(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "联通") return "联通";
-  if (normalized === "电信") return "电信";
-  if (normalized === "移动") return "移动";
-  if (normalized === "多线") return "多线";
-  if (normalized === "ipv6") return "ipv6";
-  return "";
-}
-function matchesDnsIpPoolCarrierFilter(lineLabel = "", requestedType = "") {
-  const filterType = normalizeDnsIpPoolCarrierFilterType(requestedType);
-  if (!filterType) return true;
-  return (
-    String(lineLabel || "")
-      .trim()
-      .toLowerCase() === filterType.toLowerCase()
-  );
-}
-function extractStructuredDnsIpCandidatesFromCarrierHtml(text = "", requestedType = "") {
-  const deduped = /* @__PURE__ */ new Map();
-  const addStructuredCandidate = (ipValue, lineLabel = "") => {
-    const ip = String(ipValue || "").trim();
-    const ipType = detectIpType(ip);
-    if (!ipType || isPrivateIpv4Address(ip)) return;
-    const key = ip.toLowerCase();
-    const normalizedLineLabel = normalizeDnsIpPoolLineLabel(lineLabel);
-    const existing = deduped.get(key);
-    if (!existing) {
-      deduped.set(key, {
-        ip,
-        ipType,
-        lineLabel: normalizedLineLabel,
-      });
-      return;
-    }
-    if (!normalizeDnsIpPoolLineLabel(existing?.lineLabel) && normalizedLineLabel)
-      deduped.set(key, {
-        ...existing,
-        lineLabel: normalizedLineLabel,
-      });
-  };
-  const source = String(text || "");
-  const rows = source.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) || [];
-  for (const row of rows) {
-    const cells = row.match(/<t[dh]\b[^>]*>[\s\S]*?<\/t[dh]>/gi) || [];
-    if (cells.length < 3) continue;
-    const lineLabel = decodeHtmlCandidateEntities(String(cells[1] || "").replace(/<[^>]+>/g, " "))
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!matchesDnsIpPoolCarrierFilter(lineLabel, requestedType)) continue;
-    const ip =
-      extractIpAddressValuesFromText(
-        decodeHtmlCandidateEntities(String(cells[2] || "").replace(/<[^>]+>/g, " ")),
-      ).find((candidate) => detectIpType(candidate)) || "";
-    if (!ip) continue;
-    addStructuredCandidate(ip, lineLabel);
-  }
-  if (!deduped.size) {
-    const visibleText = decodeHtmlCandidateEntities(source.replace(/<[^>]+>/g, "\n"));
-    const regex =
-      /(?:^|\n)\s*(?:\d+\s+)?(电信|联通|移动|多线|ipv6)\s+((?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)|(?:[a-f0-9]{1,4}:){2,}[a-f0-9:]{1,39})/gi;
-    let match = null;
-    while ((match = regex.exec(visibleText)) !== null) {
-      if (!matchesDnsIpPoolCarrierFilter(match[1], requestedType)) continue;
-      addStructuredCandidate(match[2], match[1]);
-    }
-  }
-  return [...deduped.values()];
-}
-function extractDnsIpCandidatesFromTopListText(text = "", options = {}) {
-  return extractIpListFromText(text, options);
-}
-function normalizeCfColoMeta(code = "") {
-  const normalizedCode = String(code || "")
-    .trim()
-    .toUpperCase();
-  const meta = CF_COLO_META[normalizedCode];
-  if (!normalizedCode)
-    return {
-      coloCode: "",
-      cityName: "",
-      countryCode: "UNKNOWN",
-      countryName: "未知",
-    };
-  if (!meta)
-    return {
-      coloCode: normalizedCode,
-      cityName: normalizedCode,
-      countryCode: "UNKNOWN",
-      countryName: "未知",
-    };
-  return {
-    coloCode: normalizedCode,
-    cityName: String(meta.cityName || normalizedCode),
-    countryCode: String(meta.countryCode || "UNKNOWN"),
-    countryName: String(meta.countryName || "未知"),
-  };
-}
-function resolveCountryNameFromCode(code = "") {
-  const normalizedCode = String(code || "")
-    .trim()
-    .toUpperCase();
-  if (!normalizedCode || normalizedCode === "UNKNOWN") return "未知";
-  if (COUNTRY_NAME_FALLBACKS[normalizedCode]) return COUNTRY_NAME_FALLBACKS[normalizedCode];
-  try {
-    if (countryDisplayNamesZhCn === null)
-      countryDisplayNamesZhCn =
-        typeof Intl?.DisplayNames === "function"
-          ? new Intl.DisplayNames(["zh-CN"], { type: "region" })
-          : false;
-    if (countryDisplayNamesZhCn && typeof countryDisplayNamesZhCn.of === "function") {
-      const localizedName = String(countryDisplayNamesZhCn.of(normalizedCode) || "").trim();
-      if (localizedName) return localizedName;
-    }
-  } catch {}
-  return normalizedCode;
-}
-function extractColoCodeFromCfRay(value = "") {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  const matched = text.match(/-([A-Za-z]{3,4})$/);
-  return matched
-    ? String(matched[1] || "")
-        .trim()
-        .toUpperCase()
-    : "";
-}
-function createDnsIpPoolSourceId(seed = "") {
-  return `dns-ip-source-${hashStableText(seed || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)}`;
-}
-function normalizeDnsIpSourceType(value = "") {
-  return String(value || "")
-    .trim()
-    .toLowerCase() === "domain"
-    ? "domain"
-    : "url";
-}
-var DNS_IP_POOL_BUILTIN_SOURCE_DEFS = Object.freeze([
-  Object.freeze({
-    id: "all",
-    label: "麒麟优选",
-    sourceType: "url",
-    url: "https://api.uouin.com/cloudflare.html",
-  }),
-  Object.freeze({
-    id: "preferred",
-    label: "CF-SPEED-DNS优选",
-    sourceType: "url",
-    url: "https://raw.githubusercontent.com/ZhiXuanWang/cf-speed-dns/refs/heads/main/ipTop10.html",
-  }),
-]);
-var DNS_IP_POOL_PRESET_SOURCE_DEFS = Object.freeze([
-  Object.freeze({
-    id: "wetest_ipv4",
-    label: "Wetest IPv4 API",
-    sourceType: "url",
-    url: "https://www.wetest.vip/api/cf2dns/get_cloudflare_ip?key=o1zrmHAF&type=v4",
-  }),
-  Object.freeze({
-    id: "wetest_ipv6",
-    label: "Wetest IPv6 API",
-    sourceType: "url",
-    url: "https://www.wetest.vip/api/cf2dns/get_cloudflare_ip?key=o1zrmHAF&type=v6",
-  }),
-  Object.freeze({
-    id: "vps789_ip_api",
-    label: "VPS789 优选IP API",
-    sourceType: "url",
-    url: "https://hhhhh.eu.org/vps789.txt",
-  }),
-  Object.freeze({
-    id: "164746_source",
-    label: "164746源",
-    sourceType: "url",
-    url: "https://ip.164746.xyz/",
-  }),
-  Object.freeze({
-    id: "haogege_source",
-    label: "haogege源",
-    sourceType: "url",
-    url: "https://hhhhh.eu.org/haogege.txt",
-  }),
-  Object.freeze({
-    id: "bestcf_source",
-    label: "bestcf源",
-    sourceType: "url",
-    url: "https://raw.githubusercontent.com/hubbylei/bestcf/main/bestcf.txt",
-  }),
-]);
-var DNS_PREFERRED_DOMAIN_LINKS = Object.freeze([
-  Object.freeze({
-    label: "CM优选域名集合",
-    url: "https://cf.090227.xyz/",
-  }),
-  Object.freeze({
-    label: "NB优选",
-    url: "https://www.byoip.top/",
-  }),
-  Object.freeze({
-    label: "VPS789 域名优选",
-    url: "https://vps789.com/cfip/?remarks=domain",
-  }),
-]);
-var DNS_PREFERRED_IP_LINKS = Object.freeze([
-  Object.freeze({
-    label: "VPS789 优选IP",
-    url: "https://vps789.com/cfip/",
-  }),
-  Object.freeze({
-    label: "Wetest IPv4 优选",
-    url: "https://www.wetest.vip/page/cloudflare/address_v4.html",
-  }),
-]);
-function normalizeDnsIpPoolSourceKind(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "builtin") return "builtin";
-  if (normalized === "preset") return "preset";
-  return "custom";
-}
-function normalizeDnsIpPoolBuiltInSourceId(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "preferred") return "preferred";
-  return normalized === "all" ? "all" : "";
-}
-function normalizeDnsIpPoolPresetId(value = "") {
-  return String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_:-]+/g, "_");
-}
-function findDnsIpPoolBuiltInSourceDef(value = "") {
-  const normalizedId = normalizeDnsIpPoolBuiltInSourceId(value);
-  return DNS_IP_POOL_BUILTIN_SOURCE_DEFS.find((item) => item.id === normalizedId) || null;
-}
-function findDnsIpPoolPresetSourceDef(value = "") {
-  const normalizedId = normalizeDnsIpPoolPresetId(value);
-  if (!normalizedId) return null;
-  return DNS_IP_POOL_PRESET_SOURCE_DEFS.find((item) => item.id === normalizedId) || null;
-}
-function buildDnsIpPoolSourceResponseMeta() {
-  return {
-    builtInSourceOptions: DNS_IP_POOL_BUILTIN_SOURCE_DEFS.map((item) => ({
-      id: item.id,
-      label: item.label,
-      sourceType: item.sourceType,
-      value: "domain" in item ? item.domain : item.url,
-    })),
-    presetList: DNS_IP_POOL_PRESET_SOURCE_DEFS.map((item) => ({
-      id: item.id,
-      label: item.label,
-      sourceType: item.sourceType,
-      value: "domain" in item ? item.domain : item.url,
-    })),
-    preferredDomainLinks: DNS_PREFERRED_DOMAIN_LINKS.map((item) => ({ ...item })),
-    preferredIpLinks: DNS_PREFERRED_IP_LINKS.map((item) => ({ ...item })),
-  };
-}
-function normalizeDnsIpPoolLineLabel(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized.includes("联通")) return "联通";
-  if (normalized.includes("电信")) return "电信";
-  if (normalized.includes("移动")) return "移动";
-  if (normalized.includes("多线")) return "多线";
-  if (normalized.includes("ipv6")) return "ipv6";
-  return "";
-}
-function resolveDnsIpPoolSourceResolvedTarget(source = {}) {
-  const sourceKind = normalizeDnsIpPoolSourceKind(source?.sourceKind || source?.source_kind || "");
-  const builtinDef =
-    sourceKind === "builtin"
-      ? findDnsIpPoolBuiltInSourceDef(
-          source?.builtinId ||
-            source?.builtin_id ||
-            source?.presetId ||
-            source?.preset_id ||
-            source?.name,
-        )
-      : null;
-  const presetDef =
-    sourceKind === "preset"
-      ? findDnsIpPoolPresetSourceDef(
-          source?.presetId ||
-            source?.preset_id ||
-            source?.builtinId ||
-            source?.builtin_id ||
-            source?.name,
-        )
-      : null;
-  const resolved = builtinDef || presetDef || null;
-  const sourceType = normalizeDnsIpSourceType(
-    resolved?.sourceType || source?.sourceType || source?.source_type || "",
-  );
-  const resolvedUrl = resolved && "url" in resolved ? resolved.url : "";
-  const resolvedDomain = resolved && "domain" in resolved ? resolved.domain : "";
-  const url = String(resolvedUrl || source?.url || "").trim();
-  const domain = normalizeHostnameText(resolvedDomain || source?.domain || "");
-  const name = String(source?.name || resolved?.label || "").trim();
-  return {
-    sourceKind,
-    builtinId: builtinDef?.id || "",
-    presetId: presetDef?.id || "",
-    name,
-    sourceType,
-    url,
-    domain,
-    resolvedLabel: String(resolved?.label || "").trim(),
-  };
-}
-function getDnsIpPoolSourceTargetValue(source = {}) {
-  const resolved = resolveDnsIpPoolSourceResolvedTarget(source);
-  return normalizeDnsIpSourceType(resolved.sourceType) === "domain"
-    ? normalizeHostnameText(resolved.domain || "")
-    : String(resolved.url || "").trim();
-}
-function hasDnsIpPoolSourceTarget(source = {}) {
-  return !!getDnsIpPoolSourceTargetValue(source);
-}
-function normalizeDnsIpPoolItemRecord(item = {}, options = {}) {
-  const rawIp = String(item?.ip || item?.content || "").trim();
-  const ipType = detectIpType(rawIp);
-  if (!rawIp || !ipType) return null;
-  const nowIso = String(options.updatedAt || /* @__PURE__ */ new Date().toISOString());
-  const sourceKind =
-    String(item?.sourceKind || item?.source_kind || options.sourceKind || "manual")
-      .trim()
-      .toLowerCase() || "manual";
-  const sourceLabel = String(
-    item?.sourceLabel || item?.source_label || options.sourceLabel || "",
-  ).trim();
-  const lineLabel = normalizeDnsIpPoolLineLabel(
-    item?.lineLabel || item?.line_label || options.lineLabel || "",
-  );
-  const remark = String(item?.remark || "").trim();
-  return {
-    id: String(item?.id || `dns-ip-${hashStableText(rawIp.toLowerCase())}`),
-    ip: rawIp,
-    ipType,
-    sourceKind,
-    sourceLabel,
-    lineLabel,
-    remark,
-    createdAt: String(item?.createdAt || item?.created_at || options.createdAt || nowIso),
-    updatedAt: nowIso,
-  };
-}
-function normalizeDnsIpPoolSourceRecord(source = {}, index = 0) {
-  const nowIso = /* @__PURE__ */ new Date().toISOString();
-  const resolvedTarget = resolveDnsIpPoolSourceResolvedTarget(source);
-  const sourceKind = resolvedTarget.sourceKind;
-  const sourceType = normalizeDnsIpSourceType(resolvedTarget.sourceType);
-  const builtinId = String(
-    resolvedTarget.builtinId || source?.builtinId || source?.builtin_id || "",
-  ).trim();
-  const presetId = String(
-    resolvedTarget.presetId || source?.presetId || source?.preset_id || "",
-  ).trim();
-  const resolvedLabel = String(resolvedTarget.resolvedLabel || "").trim();
-  const url = String(resolvedTarget.url || "").trim();
-  const domain = normalizeHostnameText(resolvedTarget.domain || "");
-  const targetValue = sourceType === "domain" ? domain : url;
-  const name = String(source?.name || resolvedLabel || "").trim();
-  const rawEnabled = source?.enabled;
-  const enabled =
-    rawEnabled === void 0 || rawEnabled === null
-      ? true
-      : !(rawEnabled === false || rawEnabled === 0 || String(rawEnabled).trim() === "0");
-  return {
-    id: String(
-      source?.id ||
-        createDnsIpPoolSourceId(
-          `${sourceKind}|${builtinId}|${presetId}|${sourceType}|${targetValue}|${index}`,
-        ),
-    ),
-    name: name || resolvedLabel || `抓取源 ${Number(index) + 1}`,
-    url,
-    domain,
-    sourceType,
-    sourceKind,
-    presetId,
-    builtinId,
-    enabled,
-    sortOrder: Math.max(
-      0,
-      Number.parseInt(String(source?.sortOrder ?? source?.sort_order ?? index), 10) || 0,
-    ),
-    ipLimit: normalizeDnsIpSourceIpLimit(source?.ipLimit ?? source?.ip_limit),
-    lastFetchAt: String(source?.lastFetchAt || source?.last_fetch_at || ""),
-    lastFetchStatus: String(source?.lastFetchStatus || source?.last_fetch_status || ""),
-    lastFetchCount: Math.max(0, Number(source?.lastFetchCount ?? source?.last_fetch_count) || 0),
-    createdAt: String(source?.createdAt || source?.created_at || nowIso),
-    updatedAt: String(source?.updatedAt || source?.updated_at || nowIso),
-  };
-}
-function dedupeNormalizedDnsIpPoolItems(items = []) {
-  const deduped = [];
-  const seenIndex = /* @__PURE__ */ new Map();
-  for (const rawItem of Array.isArray(items) ? items : []) {
-    const normalized = normalizeDnsIpPoolItemRecord(rawItem);
-    if (!normalized) continue;
-    const key = String(normalized.ip || "")
-      .trim()
-      .toLowerCase();
-    if (!key) continue;
-    const existingIndex = seenIndex.get(key);
-    if (existingIndex === void 0) {
-      seenIndex.set(key, deduped.length);
-      deduped.push(normalized);
-      continue;
-    }
-    const existing = deduped[existingIndex];
-    if (
-      existing &&
-      !normalizeDnsIpPoolLineLabel(existing.lineLabel) &&
-      normalizeDnsIpPoolLineLabel(normalized.lineLabel)
-    )
-      deduped[existingIndex] = {
-        ...existing,
-        lineLabel: normalized.lineLabel,
-      };
-  }
-  return deduped;
-}
-function createDnsIpRefreshDisplayItem(item = {}) {
-  const normalized = normalizeDnsIpPoolItemRecord(item);
-  if (!normalized) return null;
-  return {
-    ...normalized,
-    probeStatus: "pending",
-    latencyMs: null,
-    cfRay: "",
-    coloCode: "",
-    cityName: "",
-    countryCode: "UNKNOWN",
-    countryName: "未知",
-    probedAt: "",
-  };
-}
-function buildDnsIpRefreshDisplayItems(items = []) {
-  return dedupeNormalizedDnsIpPoolItems(items)
-    .map((item) => createDnsIpRefreshDisplayItem(item))
-    .filter(Boolean);
-}
-function normalizeDnsIpSourceFetchStatus(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "success") return "success";
-  if (normalized === "failed") return "failed";
-  return "empty";
-}
-function normalizeDnsIpSourceFetchResultForCache(result = {}, source = {}) {
-  const normalizedSource = normalizeDnsIpPoolSourceRecord(source);
-  const items = dedupeNormalizedDnsIpPoolItems(result?.items || []).slice(
-    0,
-    normalizeDnsIpSourceIpLimit(normalizedSource?.ipLimit),
-  );
-  const status = normalizeDnsIpSourceFetchStatus(
-    result?.status || (items.length ? "success" : "empty"),
-  );
-  return {
-    id: String(result?.id || normalizedSource?.id || ""),
-    name: String(result?.name || normalizedSource?.name || ""),
-    sourceType: normalizeDnsIpSourceType(result?.sourceType || normalizedSource?.sourceType || ""),
-    status,
-    count: Math.max(0, Number(result?.count) || items.length),
-    items,
-    error: status === "failed" ? String(result?.error || "") : "",
-    lastFetchAt: String(result?.lastFetchAt || /* @__PURE__ */ new Date().toISOString()),
-  };
-}
-function buildDnsIpRefreshSourceResults(sourceResults = []) {
-  return (Array.isArray(sourceResults) ? sourceResults : []).map((result) => {
-    const normalized = normalizeDnsIpSourceFetchResultForCache(result, result);
-    const displayItems = buildDnsIpRefreshDisplayItems(normalized?.items || []);
-    return {
-      id: String(normalized?.id || ""),
-      name: String(normalized?.name || ""),
-      sourceType: normalizeDnsIpSourceType(normalized?.sourceType || ""),
-      status: normalizeDnsIpSourceFetchStatus(normalized?.status),
-      count: Math.max(0, Number(normalized?.count) || displayItems.length),
-      items: displayItems,
-      error: String(normalized?.error || ""),
-      lastFetchAt: String(normalized?.lastFetchAt || ""),
-    };
-  });
-}
-function shouldPersistDnsIpPoolFetchAggregateCache(sourceResults = []) {
-  const normalizedResults = Array.isArray(sourceResults) ? sourceResults : [];
-  if (!normalizedResults.length) return true;
-  return normalizedResults.some(
-    (result) => normalizeDnsIpSourceFetchStatus(result?.status) !== "failed",
-  );
-}
-function toIsoFromTimestamp(timestamp) {
-  const value = Number(timestamp) || 0;
-  if (!Number.isFinite(value) || value <= 0) return "";
-  return new Date(value).toISOString();
-}
-function buildDnsIpPoolFetchSignature(
-  sourceList = [],
-  maxBytes = Config.Defaults.DnsIpSourceFetchMaxBytes,
-) {
-  return hashStableText(
-    serializeConfigValue({
-      maxBytes: clampIntegerConfig(
-        maxBytes,
-        Config.Defaults.DnsIpSourceFetchMaxBytes,
-        1024,
-        8 * 1024 * 1024,
-      ),
-      enabledSources: (Array.isArray(sourceList) ? sourceList : [])
-        .map((source, index) => normalizeDnsIpPoolSourceRecord(source, index))
-        .filter((source) => source.enabled === true && hasDnsIpPoolSourceTarget(source))
-        .map((source) => ({
-          id: String(source.id || ""),
-          name: String(source.name || ""),
-          sourceType: normalizeDnsIpSourceType(source.sourceType),
-          target: getDnsIpPoolSourceTargetValue(source),
-          ipLimit: normalizeDnsIpSourceIpLimit(source.ipLimit),
-          enabled: source.enabled !== false,
-        })),
-    }),
-  );
-}
-function normalizeDnsIpPoolDeleteTarget(value = "") {
-  return String(value || "")
-    .trim()
-    .toLowerCase() === "shared_snapshot"
-    ? "shared_snapshot"
-    : "local_pool";
-}
-function normalizeDnsIpPoolDeleteIpEntries(ips = []) {
-  const normalizedIps = [];
-  const deleteKeySet = /* @__PURE__ */ new Set();
-  for (const rawItem of Array.isArray(ips) ? ips : []) {
-    const ip = String(rawItem?.ip || rawItem || "").trim();
-    if (!detectIpType(ip)) continue;
-    const key = ip.toLowerCase();
-    if (deleteKeySet.has(key)) continue;
-    deleteKeySet.add(key);
-    normalizedIps.push(ip);
-  }
-  return {
-    normalizedIps,
-    deleteKeySet,
-  };
-}
-function partitionDnsIpPoolItemsByDeleteSet(items = [], deleteKeySet = /* @__PURE__ */ new Set()) {
-  const keptItems = [];
-  const removedItems = [];
-  for (const item of dedupeNormalizedDnsIpPoolItems(items)) {
-    const ip = String(item?.ip || "").trim();
-    if (!ip) continue;
-    if (deleteKeySet.has(ip.toLowerCase())) {
-      removedItems.push(item);
-      continue;
-    }
-    keptItems.push(item);
-  }
-  return {
-    keptItems,
-    removedItems,
-  };
-}
-function removeDnsIpPoolSharedSnapshotItemsFromCacheEntry(cacheEntry = {}, ips = []) {
-  const { deleteKeySet } = normalizeDnsIpPoolDeleteIpEntries(ips);
-  const initialItems = dedupeNormalizedDnsIpPoolItems(cacheEntry?.items || []);
-  const initialSourceResults = Array.isArray(cacheEntry?.sourceResults)
-    ? cacheEntry.sourceResults
-    : [];
-  if (!deleteKeySet.size)
-    return {
-      deletedCount: 0,
-      deletedIps: [],
-      items: initialItems,
-      sourceResults: initialSourceResults,
-    };
-  const { keptItems, removedItems } = partitionDnsIpPoolItemsByDeleteSet(
-    initialItems,
-    deleteKeySet,
-  );
-  const deletedKeySet = new Set(
-    removedItems
-      .map((item) =>
-        String(item?.ip || "")
-          .trim()
-          .toLowerCase(),
-      )
-      .filter(Boolean),
-  );
-  const sourceResults = initialSourceResults.map((result) => {
-    const { keptItems: keptResultItems } = partitionDnsIpPoolItemsByDeleteSet(
-      result?.items || [],
-      deletedKeySet,
-    );
-    const status =
-      normalizeDnsIpSourceFetchStatus(result?.status) === "failed"
-        ? "failed"
-        : keptResultItems.length
-          ? "success"
-          : "empty";
-    return {
-      id: String(result?.id || ""),
-      name: String(result?.name || ""),
-      sourceType: normalizeDnsIpSourceType(result?.sourceType || result?.source_type || ""),
-      status,
-      count: keptResultItems.length,
-      items: keptResultItems,
-      error: status === "failed" ? String(result?.error || "") : "",
-      lastFetchAt: String(result?.lastFetchAt || /* @__PURE__ */ new Date().toISOString()),
-    };
-  });
-  return {
-    deletedCount: removedItems.length,
-    deletedIps: removedItems.map((item) => String(item?.ip || "").trim()).filter(Boolean),
-    items: keptItems,
-    sourceResults,
-  };
-}
-function normalizeDnsIpProbeStatus(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "ok") return "ok";
-  if (normalized === "pending") return "pending";
-  if (normalized === "cf_header_missing") return "cf_header_missing";
-  if (normalized === "non_cloudflare") return "non_cloudflare";
-  if (normalized === "timeout") return "timeout";
-  if (normalized === "network_error") return "network_error";
-  return "network_error";
-}
-function summarizeDnsIpWorkspaceItems(items = []) {
-  const rows = Array.isArray(items) ? items : [];
-  const countrySet = /* @__PURE__ */ new Set();
-  const coloSet = /* @__PURE__ */ new Set();
-  let ipv4Count = 0;
-  let ipv6Count = 0;
-  for (const item of rows) {
-    if (normalizeIpType(item?.ipType || item?.ip_type || item?.type || "") === "IPv6")
-      ipv6Count += 1;
-    else ipv4Count += 1;
-    const countryCode = String(item?.countryCode || item?.country_code || "")
-      .trim()
-      .toUpperCase();
-    const coloCode = String(item?.coloCode || item?.colo_code || "")
-      .trim()
-      .toUpperCase();
-    if (countryCode) countrySet.add(countryCode);
-    if (coloCode) coloSet.add(coloCode);
-  }
-  return {
-    ipCount: rows.length,
-    ipv4Count,
-    ipv6Count,
-    countryCount: countrySet.size,
-    coloCount: coloSet.size,
-  };
-}
-function buildDnsIpWorkspaceSummary(currentHostItems = [], sharedPoolItems = []) {
-  const currentHostRows = Array.isArray(currentHostItems) ? currentHostItems : [];
-  const sharedPoolRows = Array.isArray(sharedPoolItems) ? sharedPoolItems : [];
-  return {
-    currentHost: summarizeDnsIpWorkspaceItems(currentHostRows),
-    sharedPool: summarizeDnsIpWorkspaceItems(sharedPoolRows),
-    combined: summarizeDnsIpWorkspaceItems([...currentHostRows, ...sharedPoolRows]),
-  };
-}
-//#endregion
-//#region worker/features/dns/hostname-model.js
-function normalizeHostPrefixDnsHostname(value = "") {
-  const rawText = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (!rawText) return "";
-  const text = rawText.endsWith(".") ? rawText.slice(0, -1) : rawText;
-  if (!text || text.length > 253 || text.endsWith(".")) return "";
-  if (/\s|[:/@*?#\\]/.test(text) || isValidIpv4Address(text) || isValidIpv6Address(text)) return "";
-  if (text.split(".").some((label) => !isValidDnsLabelForHostPrefix(label))) return "";
-  return text;
-}
-function resolveConfiguredHost(env) {
-  return normalizeHostPrefixDnsHostname(env?.HOST);
-}
-function resolveConfiguredLegacyHost(env) {
-  return normalizeHostnameText(env?.LEGACY_HOST);
-}
-function getLegacyHostPrefixReservation(env) {
-  const configuredHost = resolveConfiguredHost(env);
-  const legacyHost = resolveConfiguredLegacyHost(env);
-  const match = resolveHostPrefixMatch(legacyHost, configuredHost);
-  if (!match?.prefix) return null;
-  return {
-    name: String(match.prefix || "")
-      .trim()
-      .toLowerCase(),
-    reservedBy: legacyHost,
-    reason: "legacy_host",
-    legacyHost,
-    host: configuredHost,
-  };
-}
-function isHostnameInsideZone(rawHostname, rawZoneName) {
-  const hostname = normalizeHostnameText(rawHostname);
-  const zoneName = normalizeHostnameText(rawZoneName);
-  if (!hostname || !zoneName) return false;
-  return hostname === zoneName || hostname.endsWith(`.${zoneName}`);
-}
-function isValidDnsLabelForHostPrefix(value = "") {
-  const text = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (!text || text.length > 63) return false;
-  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(text);
-}
-function normalizeHostPrefixCnameTarget(value = "") {
-  const text = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/\.+$/, "");
-  if (!text || text.length > 253) return "";
-  if (/\s|[:/@*]/.test(text) || isValidIpv4Address(text) || isValidIpv6Address(text)) return "";
-  if (text.split(".").some((label) => !isValidDnsLabelForHostPrefix(label))) return "";
-  return text;
-}
-function getHostPrefixCnameTargetValidationError(value = "") {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  if (normalizeHostPrefixCnameTarget(text)) return "";
-  return "CNAME 指向必须是合法主机名，不能包含协议、端口、路径、通配符、空格或 IP 地址";
-}
-function assertHostPrefixCnameTargetValid(value = "", field = "defaultHostPrefixCnameTarget") {
-  const message = getHostPrefixCnameTargetValidationError(value);
-  if (!message) return;
-  throw createStructuredConfigError("HOST_PREFIX_CNAME_TARGET_INVALID", message, 400, {
-    field,
-    value: String(value || "").trim(),
-  });
-}
-function resolveHostPrefixCnameTarget(node = null, config = {}, hostRoot = "") {
-  return (
-    normalizeHostPrefixCnameTarget(node?.hostPrefixCnameTarget) ||
-    normalizeHostPrefixCnameTarget(config?.defaultHostPrefixCnameTarget) ||
-    normalizeHostnameText(hostRoot)
-  );
-}
-function resolveHostPrefixMatch(rawHostname = "", rawHost = "") {
-  const hostname = normalizeHostnameText(rawHostname);
-  const host = normalizeHostnameText(rawHost);
-  if (!hostname || !host || hostname === host) return null;
-  const suffix = `.${host}`;
-  if (!hostname.endsWith(suffix)) return null;
-  const prefix = hostname.slice(0, -suffix.length);
-  if (!prefix || prefix.includes(".") || !isValidDnsLabelForHostPrefix(prefix)) return null;
-  return {
-    hostname,
-    host,
-    prefix,
-  };
-}
-function extractRouteHostnameInfo(pattern) {
-  const rawPattern = String(pattern || "").trim();
-  if (!rawPattern) return null;
-  const slashIndex = rawPattern.indexOf("/");
-  const rawHost = slashIndex === -1 ? rawPattern : rawPattern.slice(0, slashIndex);
-  const path = slashIndex === -1 ? "" : rawPattern.slice(slashIndex);
-  const parsed = parseHostnameCandidate(rawHost);
-  if (!parsed) return null;
-  return {
-    ...parsed,
-    path,
-    pattern: rawPattern,
-  };
-}
-function scoreHostnameCandidate(hostname, options = {}) {
-  const path = String(options.path || "");
-  let score = 0;
-  if (!options.wildcard) score += 100;
-  if (hostname.includes(".workers.dev")) score -= 20;
-  if (path === "/" || path === "/*") score += 20;
-  else if (path.endsWith("*")) score += 10;
-  else if (path) score += 4;
-  score += hostname.split(".").length * 4;
-  score -= Math.min(path.length, 30);
-  return score;
-}
-//#endregion
-//#region worker/features/admin/index-source.js
-var ADMIN_LOCAL_INDEX_SOURCE_ORIGIN = "https://admin-local-index.invalid";
-var ADMIN_LOCAL_INDEX_ASSET_REVISION_PREFIX = "local-";
-// 内置壳（env.ASSETS 里的 index.html）没有 release tag，也没有上传记录：
-// 它需要一个自己的 revision 命名空间，才能复用同一套 vendor 改写与投递路径。
-var ADMIN_BUNDLED_INDEX_ASSET_REVISION = "bundled";
-var ADMIN_LOCAL_INDEX_KV_PREFIX = "sys:admin_index_upload:v1:";
-var ADMIN_ACTIVE_INDEX_KV_KEY = "sys:admin_index_active:v2";
-function normalizeHttpUrl(value = "") {
-  const rawValue = String(value || "").trim();
-  if (!rawValue) return "";
-  try {
-    const parsedUrl = new URL(rawValue);
-    if (!["http:", "https:"].includes(parsedUrl.protocol)) return "";
-    return parsedUrl.toString();
-  } catch {
-    return "";
-  }
-}
-function isValidGithubReleaseRefValue(value = "") {
-  const rawValue = String(value || "").trim();
-  if (!rawValue) return false;
-  // oxlint-disable-next-line no-control-regex -- intentionally rejects control characters in proxy paths
-  if (/[\x00-\x20~^:?*[\\\]]/.test(rawValue)) return false;
-  if (rawValue.includes("..") || rawValue.includes("@{") || rawValue.includes("//")) return false;
-  if (rawValue.startsWith("/") || rawValue.endsWith("/")) return false;
-  if (rawValue.endsWith(".") || rawValue.endsWith(".lock")) return false;
-  return true;
-}
-function normalizeGithubReleaseRefValue(value = "") {
-  const rawValue = String(value || "").trim();
-  return isValidGithubReleaseRefValue(rawValue) ? rawValue : "";
-}
-function normalizeAdminLocalIndexRevision(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  return /^[a-f0-9]{64}$/.test(normalized) ? normalized : "";
-}
-function buildAdminLocalIndexSourceUrl(revision = "") {
-  const normalizedRevision = normalizeAdminLocalIndexRevision(revision);
-  return normalizedRevision
-    ? `${ADMIN_LOCAL_INDEX_SOURCE_ORIGIN}/${normalizedRevision}/index.html`
-    : "";
-}
-function parseAdminLocalIndexSourceUrl(value = "") {
-  const normalizedUrl = normalizeHttpUrl(value);
-  if (!normalizedUrl) return "";
-  try {
-    const parsedUrl = new URL(normalizedUrl);
-    if (
-      parsedUrl.origin !== "https://admin-local-index.invalid" ||
-      parsedUrl.search ||
-      parsedUrl.hash
-    )
-      return "";
-    return normalizeAdminLocalIndexRevision(
-      parsedUrl.pathname.match(/^\/([a-f0-9]{64})\/index\.html$/i)?.[1] || "",
-    );
-  } catch {
-    return "";
-  }
-}
-function buildAdminLocalIndexAssetRevision(revision = "") {
-  const normalizedRevision = normalizeAdminLocalIndexRevision(revision);
-  return normalizedRevision
-    ? `${ADMIN_LOCAL_INDEX_ASSET_REVISION_PREFIX}${normalizedRevision}`
-    : "";
-}
-function parseAdminLocalIndexAssetRevision(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (!normalized.startsWith("local-")) return "";
-  return normalizeAdminLocalIndexRevision(normalized.slice(6));
-}
-function buildResolvedAdminIndexState(env = null, config = {}) {
-  const configIndexUrl = normalizeHttpUrl((isPlainObject(config) ? config : {}).indexUrl);
-  const localUploadRevision = parseAdminLocalIndexSourceUrl(configIndexUrl);
-  const isLocalUpload = Boolean(localUploadRevision);
-  const indexUrl = isLocalUpload ? buildAdminLocalIndexSourceUrl(localUploadRevision) : "";
-  return {
-    effectiveRef: localUploadRevision,
-    effectiveRefType: isLocalUpload ? "local_upload" : "",
-    configIndexUrl,
-    envIndexUrl: "",
-    indexUrl,
-    persistedIndexUrl: indexUrl,
-    indexUrlSource: isLocalUpload ? "local_upload" : "unset",
-    isLocalUpload,
-    localUploadRevision,
-    assetRevision: isLocalUpload ? buildAdminLocalIndexAssetRevision(localUploadRevision) : "",
-    hasGithubRelease: false,
-    hasLocalUpload: isLocalUpload,
-    hasDerivedIndexUrl: false,
-    gateState: indexUrl ? "shell_ready" : "setup_required",
-  };
-}
-function assertAdminIndexSourceConfigValid(rawConfig = {}) {
-  const rawIndexUrl = String(isPlainObject(rawConfig) ? rawConfig.indexUrl || "" : "").trim();
-  if (!rawIndexUrl || parseAdminLocalIndexSourceUrl(rawIndexUrl)) return;
-  throw createStructuredConfigError(
-    "ADMIN_INDEX_SOURCE_UPLOAD_ONLY",
-    "管理台 HTML 仅支持本地上传，请通过启动门或 Worker 和 HTML 更新面板提交 .html 文件",
-    400,
-    { field: "indexUrl" },
-  );
-}
-function buildHostPrefixRuntimeRequirementState(config = {}, env = null) {
-  const rawHost = String(env?.HOST || "").trim();
-  const host = resolveConfiguredHost(env);
-  const cfZoneId = String(config?.cfZoneId || "").trim();
-  const cfApiToken = String(config?.cfApiToken || "").trim();
-  const missingFields = [];
-  const invalidFields = [];
-  if (!rawHost) missingFields.push("HOST");
-  else if (!host) invalidFields.push("HOST");
-  if (!cfZoneId) missingFields.push("cfZoneId");
-  if (!cfApiToken) missingFields.push("cfApiToken");
-  return {
-    host,
-    cfZoneId,
-    cfApiToken,
-    missingFields,
-    invalidFields,
-  };
-}
-function assertHostPrefixRuntimeHostValid(requirementState = {}) {
-  if (
-    !Array.isArray(requirementState?.invalidFields) ||
-    !requirementState.invalidFields.includes("HOST")
-  )
-    return;
-  throw createStructuredConfigError(
-    "HOST_PREFIX_HOST_INVALID",
-    "HOST 必须是合法 DNS 主机名，不能包含协议、用户信息、端口、路径、通配符、下划线、空标签或 IP 地址",
-    400,
-    {
-      field: "HOST",
-      reason: "invalid_hostname",
-    },
-  );
-}
-function assertHostPrefixProxyConfigReady(config = {}, env = null) {
-  if (config?.enableHostPrefixProxy !== true) return;
-  const requirementState = buildHostPrefixRuntimeRequirementState(config, env);
-  assertHostPrefixRuntimeHostValid(requirementState);
-  if (requirementState.missingFields.length <= 0) return;
-  throw createStructuredConfigError(
-    "HOST_PREFIX_PROXY_CONFIG_REQUIRED",
-    "启用域名前缀代理前，必须先配置 HOST、Cloudflare Zone ID 和 API 令牌",
-    400,
-    {
-      missingFields: requirementState.missingFields,
-      host: requirementState.host,
-    },
-  );
-}
-function assertHostPrefixDnsSyncReady(config = {}, env = null) {
-  const requirementState = buildHostPrefixRuntimeRequirementState(config, env);
-  assertHostPrefixRuntimeHostValid(requirementState);
-  if (requirementState.missingFields.length <= 0) return requirementState;
-  throw createStructuredConfigError(
-    "HOST_PREFIX_DNS_CONFIG_REQUIRED",
-    "保存域名前缀节点前，必须先配置 HOST、Cloudflare Zone ID 和 API 令牌",
-    400,
-    {
-      missingFields: requirementState.missingFields,
-      host: requirementState.host,
-    },
-  );
-}
-function assertPreparedHostPrefixDnsSyncReady(mutations = [], config = {}, env = null) {
-  const list = Array.isArray(mutations) ? mutations : [mutations];
-  if (!list.some((mutation) => isHostPrefixEntryMode(mutation?.nextNode?.entryMode))) return null;
-  return assertHostPrefixDnsSyncReady(config, env);
-}
-//#endregion
-//#region worker/features/proxy/constants.js
-var DEFAULT_PING_TIMEOUT_MS = PROXY_DEFAULTS.PingTimeoutMs;
-var DEFAULT_UPSTREAM_TIMEOUT_MS = PROXY_DEFAULTS.UpstreamTimeoutMs;
-var DEFAULT_UPSTREAM_RETRY_ATTEMPTS = PROXY_DEFAULTS.UpstreamRetryAttempts;
-var DEFAULT_HEDGE_PROBE_PATH = PROXY_DEFAULTS.HedgeProbePath;
-var DEFAULT_NODE_LINE_HEAD_PROBE_PATH$1 = "/emby/system/info/public";
-var FALLBACK_NODE_LINE_HEAD_PROBE_PATH = "/emby/system/ping";
-var PROBE_ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7";
-var PROBE_USER_AGENT = "Hills/1.10.0 (android; 16)";
-function resolveProbeUserAgent(userAgent = "") {
-  return String(userAgent || "").trim() || PROBE_USER_AGENT;
-}
-function buildProbeRequestHeaders(userAgent = "") {
-  // 探测只带 UA 时容易被源站安全策略直接拦掉，这里补成常规客户端请求头。
-  return {
-    Accept: "*/*",
-    "Accept-Language": PROBE_ACCEPT_LANGUAGE,
-    "Cache-Control": "no-store",
-    Pragma: "no-cache",
-    "User-Agent": resolveProbeUserAgent(userAgent),
-  };
-}
-var SOURCE_FETCH_USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-var DEFAULT_HEDGE_PROBE_TIMEOUT_MS = PROXY_DEFAULTS.HedgeProbeTimeoutMs;
-var DEFAULT_HEDGE_PROBE_PARALLELISM = PROXY_DEFAULTS.HedgeProbeParallelism;
-var DEFAULT_HEDGE_WAIT_TIMEOUT_MS = PROXY_DEFAULTS.HedgeWaitTimeoutMs;
-var DEFAULT_HEDGE_LOCK_TTL_MS = PROXY_DEFAULTS.HedgeLockTtlMs;
-var DEFAULT_HEDGE_PREFERRED_TTL_SEC = PROXY_DEFAULTS.HedgePreferredTtlSec;
-var DEFAULT_HEDGE_FAILURE_COOLDOWN_SEC = PROXY_DEFAULTS.HedgeFailureCooldownSec;
-var DEFAULT_HEDGE_WAKE_JITTER_MS = PROXY_DEFAULTS.HedgeWakeJitterMs;
-var DEFAULT_BUFFERED_RETRY_BODY_MAX_BYTES = PROXY_DEFAULTS.BufferedRetryBodyMaxBytes;
-var DEFAULT_METADATA_PREWARM_TIMEOUT_MS = PROXY_DEFAULTS.MetadataPrewarmTimeoutMs;
-var DEFAULT_PREWARM_CACHE_TTL_SEC = PROXY_DEFAULTS.PrewarmCacheTtl;
-var DEFAULT_PLAYBACK_INFO_CACHE_TTL_SEC = CACHE_DEFAULTS.PlaybackInfoCacheTtlSec;
-var DEFAULT_PLAYBACK_INFO_CACHE_ENTRY_MAX_BYTES = CACHE_DEFAULTS.PlaybackInfoCacheEntryMaxBytes;
-var DEFAULT_PLAYBACK_INFO_CACHE_TOTAL_MAX_BYTES = CACHE_DEFAULTS.PlaybackInfoCacheTotalMaxBytes;
-
-var DEFAULT_VIDEO_PROGRESS_FORWARD_INTERVAL_SEC = CACHE_DEFAULTS.VideoProgressForwardIntervalSec;
-var DEFAULT_VIDEO_PROGRESS_SNAPSHOT_MAX_BYTES = CACHE_DEFAULTS.VideoProgressSnapshotMaxBytes;
-
-var DEFAULT_IMAGE_CACHE_TTL_DAYS = CACHE_DEFAULTS.CacheTtlImagesDays;
-var DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_TTL_MS = CACHE_DEFAULTS.PlaybackRouteHotCacheTtlMs;
-var DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_MAX = CACHE_DEFAULTS.PlaybackRouteHotCacheMax;
-// 直连 Range 的 HEAD 探测只在同一会话连续分段请求之间复用：TTL 短到签名地址不会过期，
-// 又长到覆盖一次播放里的数百个 Range 请求。
-var ENTRY_DIRECT_RANGE_PROBE_CACHE_TTL_MS = 3e4;
-var ENTRY_DIRECT_RANGE_PROBE_CACHE_MAX = 256;
-var ADMIN_JSON_REQUEST_MAX_BYTES = 12 * 1024 * 1024;
-var ADMIN_FULL_BACKUP_MAX_REQUEST_BYTES = ADMIN_JSON_REQUEST_MAX_BYTES - 64 * 1024;
-var D1_TEXT_VALUE_MAX_BYTES = 2e6;
-var D1_SAFE_SERIALIZED_VALUE_MAX_BYTES = 19e5;
-var D1_LIKE_PATTERN_MAX_BYTES = 50;
-var METADATA_PREWARM_RESPONSE_MAX_BYTES = 512 * 1024;
-var METADATA_PREWARM_MAX_IN_FLIGHT = 4;
-var METADATA_PREWARM_MAX_PREFETCH_BYTES = 8 * 1024 * 1024;
-var NODE_RECORD_MAX_BYTES = 256 * 1024;
-var NODE_LINE_MAX = 32;
-var NODE_HEADER_MAX = 64;
-var NODE_HEADER_TOTAL_MAX_BYTES = 64 * 1024;
-var NODE_HEADER_KEY_MAX_BYTES = 128;
-var NODE_HEADER_VALUE_MAX_BYTES = 8 * 1024;
-var NODE_TEXT_FIELD_MAX_BYTES = 4 * 1024;
-var NODE_BOUNDED_TEXT_FIELDS = Object.freeze([
-  "displayName",
-  "remark",
-  "tag",
-  "tagColor",
-  "remarkColor",
-  "secret",
-  "hostPrefixCnameTarget",
-  "hedgeProbePath",
-]);
-var D1_TIDY_BATCH_SIZE = 500;
-var D1_TIDY_ROW_LIMIT = 1e4;
-var D1_TIDY_TIME_LIMIT_MS = 25e3;
-var D1_TIDY_PREVIEW_COUNT_LIMIT = 1e4;
-var D1_TIDY_FTS_REBUILD_LOG_LIMIT = 1e4;
-var D1_SCHEMA_REPAIR_ROW_LIMIT = 1e4;
-var D1_SCHEMA_REPAIR_TOKEN_TTL_MS = 10 * 60 * 1e3;
-var D1_SCHEMA_REPAIR_LEASE_MS = 2 * 60 * 1e3;
-var D1_SCHEMA_CONTRACT_VERSION = 2;
-var D1_SCHEMA_REPAIR_PLAN_VERSION = 2;
-
-function normalizeSqliteTypeAffinity(type = "") {
-  const normalized = String(type || "")
-    .trim()
-    .toUpperCase();
-  if (normalized.includes("INT")) return "INTEGER";
-  if (normalized.includes("CHAR") || normalized.includes("CLOB") || normalized.includes("TEXT"))
-    return "TEXT";
-  if (normalized.includes("REAL") || normalized.includes("FLOA") || normalized.includes("DOUB"))
-    return "REAL";
-  if (!normalized || normalized.includes("BLOB")) return "BLOB";
-  return "NUMERIC";
-}
-
-var IMAGE_FILE_EXTENSION_REGEX = /\.(?:jpg|jpeg|gif|png|svg|ico|webp)$/i;
-var STATIC_ASSET_EXTENSION_REGEX = /\.(?:js|css|woff2?|ttf|otf|map|webmanifest)$/i;
-var SUBTITLE_EXTENSION_REGEX = /\.(?:srt|ass|vtt|sub)$/i;
-var EMBY_IMAGE_PATH_REGEX = /(?:\/Images\/|\/Icons\/|\/Branding\/|\/emby\/covers\/)/i;
-var STREAM_MANIFEST_EXTENSION_REGEX = /\.(?:m3u8|mpd)$/i;
-var STREAM_SEGMENT_EXTENSION_REGEX = /\.(?:ts|m4s)$/i;
-var STREAMING_MEDIA_EXTENSION_REGEX =
-  /\.(?:mp4|m4v|mp3|m4a|m4b|flac|aac|ogg|oga|opus|wav|wma|ogv|webm|mkv|mov|avi|wmv|flv)$/i;
-// 音频和视频的主字节流走同一个判定：Audio 没有扩展名时只能靠路由段识别，否则会落进 isApiRequest。
-var VIDEO_STREAM_ROUTE_REGEX =
-  /\/videos\/[^/]+\/(?:stream|original|download|file)\b|\/api\/stream\/[^/]+/i;
-var AUDIO_STREAM_ROUTE_REGEX = /\/audio\/[^/]+\/(?:stream|original|download|file|universal)\b/i;
-var DROP_REQUEST_HEADER_SET = /* @__PURE__ */ new Set([
-  "host",
-  "x-real-ip",
-  "x-forwarded-for",
-  "x-forwarded-host",
-  "x-forwarded-proto",
-  "forwarded",
-  "connection",
-  "upgrade",
-  "transfer-encoding",
-  "te",
-  "keep-alive",
-  "proxy-authorization",
-  "proxy-authenticate",
-  "trailer",
-  "expect",
-]);
-var DROP_REAL_CLIENT_IP_DISABLE_HEADER_SET = /* @__PURE__ */ new Set([
-  "cf-connecting-ip",
-  "cf-connecting-ipv6",
-  "cf-ipcountry",
-  "cf-region",
-  "cf-region-code",
-  "cf-city",
-  "cf-latitude",
-  "cf-longitude",
-  "cf-postal-code",
-  "cf-subdivision",
-  "cf-metro-code",
-  "cf-timezone",
-  "true-client-ip",
-  "x-client-ip",
-  "x-original-forwarded-for",
-  "x-forwarded",
-  "cdn-loop",
-  "cf-visitor",
-  "cf-ray",
-  "cf-pseudo-ipv4",
-]);
-var DROP_RESPONSE_HEADER_SET = /* @__PURE__ */ new Set([
-  "access-control-allow-origin",
-  "access-control-allow-methods",
-  "access-control-allow-headers",
-  "access-control-allow-credentials",
-  "x-frame-options",
-  "strict-transport-security",
-  "x-content-type-options",
-  "x-xss-protection",
-  "referrer-policy",
-  "x-powered-by",
-  "server",
-  // 逐跳头只对单条连接成立，透传等于让下游把上游的连接语义当成自己的。
-  // upgrade 不在这里：101 握手响应必须把 Upgrade 还给客户端。
-  "connection",
-  "keep-alive",
-  "proxy-connection",
-  "te",
-  "trailer",
-  "transfer-encoding",
-]);
-var LEGACY_PROXY_CONTEXT_COOKIE_NAME = "legacy_proxy_ctx";
-var LEGACY_PROXY_CONTEXT_COOKIE_MAX_AGE_SEC = 86400;
-var INTERNAL_PROXY_COOKIE_NAMES = [LEGACY_PROXY_CONTEXT_COOKIE_NAME, "emby_web_bypass"];
-var LEGACY_PROXY_CONTEXT_FALLBACK_ROOTS = /* @__PURE__ */ new Set([
-  "users",
-  "items",
-  "videos",
-  "audio",
-  "livetv",
-  "sessions",
-  "system",
-]);
-//#endregion
-//#region worker/features/proxy/routing/path-model.js
-function getCorsHeadersForResponse(env, request, originOverride = null) {
-  const reqOrigin = request.headers.get("Origin");
-  const reqHeaders =
-    request.headers.get("Access-Control-Request-Headers") ||
-    corsHeaders["Access-Control-Allow-Headers"];
-  return {
-    "Access-Control-Allow-Origin":
-      originOverride || reqOrigin || corsHeaders["Access-Control-Allow-Origin"],
-    "Access-Control-Allow-Methods": corsHeaders["Access-Control-Allow-Methods"],
-    "Access-Control-Allow-Headers": reqHeaders,
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range",
-    "Access-Control-Max-Age": "86400",
-  };
-}
-function safeDecodeSegment(segment = "") {
-  if (!segment) return "";
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
-}
-function sanitizeProxyPath(path) {
-  let raw = typeof path === "string" ? path : "/";
-  if (!raw) return "/";
-  if (!raw.startsWith("/")) raw = "/" + raw;
-  raw = raw.replace(/^\/+/, "/");
-  return raw;
-}
-function isEmbyWebProxyPath(proxyPath = "") {
-  let decodedPath = sanitizeProxyPath(proxyPath);
-  // 政策边界（不是实现细节）：/web 子树最多还原 4 层百分号编码。
-  // 设上界的原因：无界逐层剥离 %25 是 O(n²)，深层编码的 URL 可在鉴权前放大 CPU。
-  // 1-4 层编码仍识别为 web 子树并拒绝代理；≥5 层按普通代理路径处理。这与源站一致：
-  // Emby 自身也只做有限次 URL 解码，≥5 层编码在上游同样不会路由到 /web。
-  // 改动此上界需同步安全评审与 tests 中标注 "policy:" 的边界用例，不要顺手改小或去掉。
-  for (let pass = 0; pass < 4 && decodedPath.includes("%"); pass += 1) {
-    const nextPath = decodedPath.replace(/%([0-9a-f]{2})/gi, (encodedByte, hex) => {
-      const byteValue = Number.parseInt(hex, 16);
-      return byteValue <= 127 ? String.fromCharCode(byteValue) : encodedByte;
-    });
-    if (nextPath === decodedPath) break;
-    decodedPath = nextPath;
-  }
-  const canonicalSegments = [];
-  for (const segment of decodedPath.replace(/\\/g, "/").toLowerCase().split("/")) {
-    if (!segment || segment === ".") continue;
-    if (segment === "..") canonicalSegments.pop();
-    else canonicalSegments.push(segment);
-  }
-  const canonicalPath = `/${canonicalSegments.join("/")}`;
-  return canonicalPath === "/web" || canonicalPath.startsWith("/web/");
-}
-function encodeBase64UrlUtf8(value = "") {
-  const text = String(value || "");
-  const bytes = new TextEncoder().encode(text);
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-function decodeBase64UrlUtf8(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .replace(/-/g, "+")
-    .replace(/_/g, "/");
-  if (!normalized) return "";
-  const padding = normalized.length % 4;
-  const padded = normalized + (padding ? "=".repeat(4 - padding) : "");
-  const binary = atob(padded);
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
-}
-//#endregion
-//#region worker/features/admin/route-model.js
-function normalizeAdminPath(value) {
-  const fallback = "/admin";
-  const raw = String(value || "").trim();
-  if (!raw) return fallback;
-  let normalized = sanitizeProxyPath(raw);
-  normalized = normalized.replace(/\/{2,}/g, "/");
-  if (normalized.length > 1) normalized = normalized.replace(/\/+$/, "");
-  if (!normalized || normalized === "/" || normalized.toLowerCase().startsWith("/api"))
-    return fallback;
-  return normalized;
-}
-function pathnameMatchesPrefix(pathname, prefix) {
-  const safePath = sanitizeProxyPath(pathname || "/");
-  const safePrefix = sanitizeProxyPath(prefix || "/");
-  return safePath === safePrefix || safePath.startsWith(safePrefix + "/");
-}
-function pathnameMatchesExactOrTrailingSlash(pathname, targetPath) {
-  const safePath = sanitizeProxyPath(pathname || "/");
-  const safeTargetPath = sanitizeProxyPath(targetPath || "/");
-  if (!safeTargetPath || safeTargetPath === "/") return safePath === safeTargetPath;
-  return safePath === safeTargetPath || safePath === `${safeTargetPath}/`;
-}
-function getAdminPath(env) {
-  return normalizeAdminPath(env?.ADMIN_PATH);
-}
-function buildAdminLoginPath(adminPath = "/admin") {
-  const normalizedAdminPath = normalizeAdminPath(adminPath);
-  return normalizedAdminPath === "/" ? "/login" : `${normalizedAdminPath}/login`;
-}
-function getAdminLoginPath(env) {
-  return buildAdminLoginPath(getAdminPath(env));
-}
-function getReservedNodeNameEntries(env) {
-  const adminPath = getAdminPath(env);
-  const normalizedAdminPath = sanitizeProxyPath(adminPath).toLowerCase();
-  const entries = [];
-  const segments = normalizedAdminPath
-    .split("/")
-    .filter(Boolean)
-    .map((segment) => safeDecodeSegment(segment).toLowerCase());
-  if (segments.length === 1 && segments[0])
-    entries.push({
-      name: segments[0],
-      reservedBy: adminPath,
-      reason: "admin_path",
-    });
-  if (normalizedAdminPath === "/admin")
-    entries.push({
-      name: "api",
-      reservedBy: "/api/auth/login",
-      reason: "legacy_admin_login",
-    });
-  return entries;
-}
-function getReservedNodeNameConflict(name, env) {
-  const normalizedName = String(name || "")
-    .trim()
-    .toLowerCase();
-  if (!normalizedName) return null;
-  return getReservedNodeNameEntries(env).find((entry) => entry.name === normalizedName) || null;
-}
-function isPersistableNodeInput(node = {}) {
-  if (!String(node?.name || "").trim()) return false;
-  if (String(node?.target || "").trim()) return true;
-  return Array.isArray(node?.lines) && node.lines.length > 0;
-}
-function findReservedNodeNameConflict(nodes, env) {
-  const list = Array.isArray(nodes) ? nodes : [nodes];
-  for (const node of list) {
-    if (!isPersistableNodeInput(node)) continue;
-    if (isHostPrefixEntryMode(node?.entryMode)) continue;
-    const conflict = getReservedNodeNameConflict(node?.name, env);
-    if (!conflict) continue;
-    return {
-      ...conflict,
-      name: String(node?.name || "")
-        .trim()
-        .toLowerCase(),
-    };
-  }
-  return null;
-}
-function getHostPrefixNodeValidationError(node = {}, env = null) {
-  if (!isHostPrefixEntryMode(node?.entryMode)) return null;
-  const name = String(node?.name || "")
-    .trim()
-    .toLowerCase();
-  if (!name)
-    return {
-      code: "HOST_PREFIX_REQUIRED",
-      message: "域名前缀不能为空",
-      name,
-    };
-  if (!isValidDnsLabelForHostPrefix(name))
-    return {
-      code: "HOST_PREFIX_INVALID",
-      message: "域名前缀仅支持小写字母、数字、连字符，且不能以下划线、点或连字符结尾",
-      name,
-    };
-  const legacyHostReservation = getLegacyHostPrefixReservation(env);
-  if (legacyHostReservation && legacyHostReservation.name === name)
-    return {
-      code: "HOST_PREFIX_RESERVED_BY_LEGACY_HOST",
-      message: "该域名前缀已被旧部署子域兼容入口保留，请更换后重试",
-      name,
-      reservedBy: legacyHostReservation.reservedBy,
-      reason: legacyHostReservation.reason,
-      legacyHost: legacyHostReservation.legacyHost,
-      host: legacyHostReservation.host,
-    };
-  const cnameTargetError = getHostPrefixCnameTargetValidationError(node?.hostPrefixCnameTarget);
-  if (cnameTargetError)
-    return {
-      code: "HOST_PREFIX_CNAME_TARGET_INVALID",
-      message: cnameTargetError,
-      field: "hostPrefixCnameTarget",
-      value: String(node?.hostPrefixCnameTarget || "").trim(),
-      name,
-    };
-  return null;
-}
-function findHostPrefixNodeValidationError(nodes, env = null) {
-  const list = Array.isArray(nodes) ? nodes : [nodes];
-  for (const node of list) {
-    if (!isPersistableNodeInput(node)) continue;
-    const error = getHostPrefixNodeValidationError(node, env);
-    if (error) return error;
-  }
-  return null;
-}
-function getAdminCookiePath(env) {
-  const adminPath = getAdminPath(env);
-  return adminPath === "/" ? "/" : adminPath;
-}
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-function serializeInlineJson(value) {
-  return JSON.stringify(value)
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
-}
-function buildInitHealth(env, resolvedPaths = null) {
-  const missing = [];
-  if (!env?.JWT_SECRET) missing.push("JWT_SECRET");
-  if (!env?.ADMIN_PASS) missing.push("ADMIN_PASS");
-  const adminPath =
-    typeof resolvedPaths?.adminPath === "string" ? resolvedPaths.adminPath : getAdminPath(env);
-  const loginPath =
-    typeof resolvedPaths?.loginPath === "string"
-      ? resolvedPaths.loginPath
-      : buildAdminLoginPath(adminPath);
-  return {
-    ok: missing.length === 0,
-    missing,
-    adminPath,
-    loginPath,
-    message: missing.length ? `系统未初始化：缺少 ${missing.join("、")}。` : "系统初始化检查通过。",
-  };
-}
 function warnInitHealthOnce(env, resolvedPaths = null) {
   const health = buildInitHealth(env, resolvedPaths);
   if (health.ok) return health;
@@ -2680,1597 +655,111 @@ function warnInitHealthOnce(env, resolvedPaths = null) {
   }
   return health;
 }
-function buildInitHealthBannerHtml(initHealth) {
-  if (!initHealth || initHealth.ok) return "";
-  const missingText =
-    Array.isArray(initHealth.missing) && initHealth.missing.length
-      ? initHealth.missing
-          .map(
-            (item) =>
-              `<code class="rounded bg-amber-100/80 px-1.5 py-0.5 text-[11px] font-semibold text-amber-700">${escapeHtml(item)}</code>`,
-          )
-          .join(" ")
-      : `<code class="rounded bg-amber-100/80 px-1.5 py-0.5 text-[11px] font-semibold text-amber-700">UNKNOWN</code>`;
-  return `<div id="init-health-banner" class="mx-4 mt-4 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-3 text-sm text-amber-900 shadow-sm"><div class="flex flex-col gap-1 md:flex-row md:items-center md:justify-between"><div class="font-semibold">系统未初始化</div><div class="text-xs text-amber-700">管理入口：${escapeHtml(initHealth.adminPath || "/admin")}</div></div><p class="mt-2 leading-6">检测到关键环境变量缺失：${missingText}</p><p class="mt-1 text-xs leading-5 text-amber-700">请先在 Cloudflare Worker 环境变量中补齐后再使用管理台登录与敏感操作。</p></div>`;
-}
-function resolveRequestColoCode(request) {
-  return (
-    String(request?.cf?.colo || "")
-      .trim()
-      .toUpperCase() || "UNKNOWN"
-  );
-}
-function resolveResponseColoCode(response) {
-  return extractColoCodeFromCfRay(
-    String(response?.headers?.get?.("CF-RAY") || response?.headers?.get?.("cf-ray") || "").trim(),
-  );
-}
-function resolveRequestCountryCode(request) {
-  return (
-    String(request?.cf?.country || "")
-      .trim()
-      .toUpperCase() || "UNKNOWN"
-  );
-}
-function resolveRequestCountryMeta(request) {
-  const countryCode = resolveRequestCountryCode(request);
-  return {
-    countryCode,
-    countryName: resolveCountryNameFromCode(countryCode),
+function buildProxyAccessRuleProfile(currentConfig = {}) {
+  const configKey = currentConfig && typeof currentConfig === "object" ? currentConfig : null;
+  const corsOriginsRaw = String(currentConfig?.corsOrigins || "");
+  const ipBlacklistRaw = String(currentConfig?.ipBlacklist || "");
+  const geoAllowlistRaw = String(currentConfig?.geoAllowlist || "");
+  const geoBlocklistRaw = String(currentConfig?.geoBlocklist || "");
+  const cachedProfile = configKey ? cacheState.ProxyAccessRuleProfileCache.get(configKey) : null;
+  if (
+    cachedProfile &&
+    cachedProfile.corsOriginsRaw === corsOriginsRaw &&
+    cachedProfile.ipBlacklistRaw === ipBlacklistRaw &&
+    cachedProfile.geoAllowlistRaw === geoAllowlistRaw &&
+    cachedProfile.geoBlocklistRaw === geoBlocklistRaw
+  )
+    return cachedProfile;
+  const normalizeList = (rawValue, uppercase = false) => {
+    const values = [];
+    const valueSet = /* @__PURE__ */ new Set();
+    for (const rawItem of rawValue.split(",")) {
+      const trimmedItem = rawItem.trim();
+      const item = uppercase ? trimmedItem.toUpperCase() : trimmedItem;
+      if (!item || valueSet.has(item)) continue;
+      valueSet.add(item);
+      values.push(item);
+    }
+    return {
+      values,
+      valueSet,
+    };
   };
-}
-//#endregion
-//#region worker/features/admin/shell-template.js
-function defineAdminShellTemplate(dependencies = {}, shell = {}) {
-  const { statusPort } = dependencies;
-  const ADMIN_FALLBACK_HTML_TEMPLATE =
-    '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><link rel="icon" href="/favicon.ico" sizes="any"><title>Emby Proxy Admin Shell</title><script id="admin-bootstrap" type="application/json">__ADMIN_BOOTSTRAP_JSON__</script><style>:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#0f172a 0,#020617 44%,#020617 100%);color:#e2e8f0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}a{color:inherit;text-decoration:none}.admin-fallback-shell{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 18px}.admin-fallback-card{width:min(100%,980px);border:1px solid rgba(51,65,85,.92);border-radius:30px;background:rgba(15,23,42,.94);box-shadow:0 32px 96px rgba(2,6,23,.52);padding:28px;backdrop-filter:blur(20px)}.admin-fallback-pill{display:inline-flex;align-items:center;gap:8px;border-radius:999px;padding:8px 14px;background:rgba(59,130,246,.12);border:1px solid rgba(96,165,250,.32);color:#bfdbfe;font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase}.admin-fallback-title{margin:20px 0 0;font-size:clamp(1.9rem,4vw,3rem);line-height:1.08;color:#fff}.admin-fallback-copy{margin:14px 0 0;max-width:54rem;color:#cbd5e1;font-size:15px;line-height:1.8}.admin-fallback-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:24px}.admin-fallback-stat{border:1px solid rgba(51,65,85,.9);border-radius:22px;background:rgba(2,6,23,.48);padding:16px}.admin-fallback-k{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#64748b}.admin-fallback-v{margin-top:10px;font-size:15px;line-height:1.7;color:#f8fafc;word-break:break-word}.admin-fallback-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}.admin-fallback-btn{display:inline-flex;align-items:center;justify-content:center;border-radius:16px;padding:12px 18px;font-size:14px;font-weight:700;transition:transform .18s ease,background-color .18s ease,border-color .18s ease}.admin-fallback-btn:hover{transform:translateY(-1px)}.admin-fallback-btn-primary{background:#2563eb;color:#fff;border:1px solid rgba(147,197,253,.7);box-shadow:0 12px 28px rgba(37,99,235,.24)}.admin-fallback-btn-primary:hover{background:#1d4ed8;border-color:#93c5fd}.admin-fallback-btn-secondary{background:rgba(15,23,42,.5);color:#e2e8f0;border:1px solid rgba(51,65,85,.95)}.admin-fallback-btn-secondary:hover{background:rgba(30,41,59,.85)}.admin-fallback-panel{margin-top:24px;border:1px solid rgba(51,65,85,.9);border-radius:24px;background:rgba(2,6,23,.4);padding:20px}.admin-fallback-panel h2{margin:0;font-size:15px;color:#fff}.admin-fallback-panel p{margin:10px 0 0;font-size:14px;line-height:1.7;color:#cbd5e1}.admin-fallback-panel details{margin-top:16px}.admin-fallback-panel summary{cursor:pointer;color:#93c5fd;font-weight:700}.admin-fallback-panel pre{overflow:auto;margin:12px 0 0;padding:14px;border-radius:18px;background:#020617;color:#cbd5e1;font-size:12px;line-height:1.6}.admin-fallback-note{margin-top:16px;color:#94a3b8;font-size:13px;line-height:1.7}@media (max-width:640px){.admin-fallback-shell{padding:18px 12px}.admin-fallback-card,.admin-fallback-stat,.admin-fallback-panel{border-radius:22px}.admin-fallback-card{padding:22px}.admin-fallback-actions{flex-direction:column}.admin-fallback-btn{width:100%}}</style></head><body><main class="admin-fallback-shell"><section class="admin-fallback-card"><div class="admin-fallback-pill">Admin Shell</div><h1 class="admin-fallback-title">管理台壳层正在处理中</h1><p class="admin-fallback-copy">Worker 继续负责管理台壳、登录与统一后台 API；页面主体会根据当前状态注入设置页、远端壳或错误态内容。</p>__INIT_HEALTH_BANNER____ADMIN_APP_ROOT__</section></main></body></html>';
-  let cachedAdminTemplateBytes = -1;
-  const SITE_FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-      <defs>
-        <linearGradient id="media-favicon-bg" x1="18%" y1="12%" x2="84%" y2="88%">
-          <stop offset="0%" stop-color="#3b82f6"/>
-          <stop offset="100%" stop-color="#4f46e5"/>
-        </linearGradient>
-        <radialGradient id="media-favicon-highlight" cx="28%" cy="20%" r="72%">
-          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
-          <stop offset="55%" stop-color="#ffffff" stop-opacity="0.08"/>
-          <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
-        </radialGradient>
-      </defs>
-      <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#media-favicon-bg)"/>
-      <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#media-favicon-highlight)"/>
-      <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="14.25" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
-      <path d="M24 18h8v28h-8zM24 18h18v6H24zM24 29h14v6H24zM24 40h18v6H24z" fill="#ffffff"/>
-    </svg>`;
-  const LANDING_PAGE_STYLE_HTML = `<style>:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#0f172a 0,#020617 48%,#020617 100%);color:#e2e8f0;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}a{color:inherit;text-decoration:none}.landing-shell{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:48px 24px}.landing-card{width:min(100%,1100px);border:1px solid rgba(51,65,85,.9);border-radius:32px;background:rgba(15,23,42,.94);box-shadow:0 28px 90px rgba(2,6,23,.48);overflow:hidden}.landing-grid{display:grid;gap:0}.landing-primary,.landing-side{padding:32px}.landing-primary{text-align:left}.landing-side{border-top:1px solid rgba(51,65,85,.9);background:rgba(2,6,23,.55)}.landing-pill{display:inline-flex;align-items:center;border:1px solid rgba(59,130,246,.3);border-radius:999px;background:rgba(59,130,246,.1);padding:6px 12px;color:#93c5fd;font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase}.landing-title{margin:20px 0 0;font-size:clamp(2rem,4vw,3.25rem);line-height:1.1;color:#fff}.landing-text{margin:16px 0 0;font-size:15px;line-height:1.8;color:#cbd5e1}.landing-text-muted{color:#94a3b8}.landing-highlight{font-weight:700;color:#fff}.landing-actions{display:flex;flex-direction:column;gap:12px;margin-top:32px}.landing-btn{display:inline-flex;align-items:center;justify-content:center;border-radius:18px;padding:14px 20px;font-size:14px;font-weight:700;transition:background-color .18s ease,border-color .18s ease,transform .18s ease}.landing-btn:hover{transform:translateY(-1px)}.landing-btn-primary{border:1px solid rgba(147,197,253,.7);background:#2563eb;color:#fff;box-shadow:0 12px 28px rgba(37,99,235,.25)}.landing-btn-primary:hover{border-color:#93c5fd;background:#1d4ed8}.landing-btn-secondary{border:1px solid rgba(51,65,85,.95);background:rgba(15,23,42,.45);color:#e2e8f0}.landing-btn-secondary:hover{background:rgba(30,41,59,.8)}.landing-notes{border:1px solid rgba(51,65,85,.9);border-radius:24px;background:rgba(15,23,42,.72);padding:24px}.landing-notes-title{font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#64748b}.landing-note-list{margin:16px 0 0;padding-left:18px;color:#cbd5e1;font-size:14px;line-height:1.75}.landing-note-list li+li{margin-top:12px}.landing-banner{margin-bottom:16px;border:1px solid rgba(252,211,77,.32);border-radius:18px;background:rgba(245,158,11,.12);padding:14px 16px;color:#fef3c7}.landing-banner-title{font-size:14px;font-weight:700;color:#fef3c7}.landing-banner-text{margin-top:6px;font-size:12px;line-height:1.6;color:rgba(254,243,199,.92)}@media (min-width:900px){.landing-grid{grid-template-columns:minmax(0,1.1fr) minmax(320px,.9fr)}.landing-primary,.landing-side{padding:40px}.landing-side{border-top:0;border-left:1px solid rgba(51,65,85,.9)}}@media (min-width:640px){.landing-actions{flex-direction:row}}@media (max-width:639px){.landing-shell{padding:24px 16px}.landing-card,.landing-notes{border-radius:24px}.landing-primary,.landing-side{padding:24px}.landing-btn{width:100%}}</style>`;
-  function renderFaviconResponse(method = "GET") {
-    const headers = new Headers({
-      "Content-Type": "image/svg+xml;charset=UTF-8",
-      "Cache-Control": "public, max-age=86400, s-maxage=604800, immutable",
-    });
-    applySecurityHeaders(headers);
-    return new Response(method === "HEAD" ? null : SITE_FAVICON_SVG, { headers });
-  }
-  const ADMIN_HTML_DYNAMIC_PLACEHOLDERS = Object.freeze([
-    "__ADMIN_BOOTSTRAP_JSON__",
-    "__INIT_HEALTH_BANNER__",
-    "__ADMIN_APP_ROOT__",
-  ]);
-  const ADMIN_HTML_VARIANT_ETAG = "embedded-fallback-v1";
-  const ADMIN_HTML_PARTS_PLAIN = splitAdminHtmlTemplate(ADMIN_FALLBACK_HTML_TEMPLATE);
-  const ADMIN_EMBEDDED_TEMPLATE_MODE = "minimal-split-parts";
-  const ADMIN_FINAL_UI_HTML_RETIRED = true;
-  function splitAdminHtmlTemplate(template = "") {
-    const source = String(template || "");
-    const parts = [];
-    let cursor = 0;
-    for (const placeholder of ADMIN_HTML_DYNAMIC_PLACEHOLDERS) {
-      const index = source.indexOf(placeholder, cursor);
-      if (index < 0) throw new Error(`missing admin html placeholder: ${placeholder}`);
-      parts.push(source.slice(cursor, index));
-      cursor = index + placeholder.length;
-    }
-    parts.push(source.slice(cursor));
-    return parts;
-  }
-  function renderAdminHtmlTemplate(parts = [], replacements = {}) {
-    let html = String(parts[0] || "");
-    for (let index = 0; index < ADMIN_HTML_DYNAMIC_PLACEHOLDERS.length; index += 1) {
-      const placeholder = ADMIN_HTML_DYNAMIC_PLACEHOLDERS[index];
-      html += String(replacements[placeholder] || "");
-      html += String(parts[index + 1] || "");
-    }
-    return html;
-  }
-  const ADMIN_BOOTSTRAP_PLACEHOLDER = "__ADMIN_BOOTSTRAP_JSON__";
-  const ADMIN_INIT_HEALTH_BANNER_PLACEHOLDER = "__INIT_HEALTH_BANNER__";
-  const ADMIN_APP_ROOT_PLACEHOLDER = "__ADMIN_APP_ROOT__";
-  const ADMIN_APP_ROOT_HTML = "";
-  const ADMIN_HTML_CACHE_KEY_ORIGIN = "https://admin-shell-cache.invalid";
-  // no-cache 而不是 no-store：浏览器仍可留存壳，但每次使用前必须带 If-None-Match 回源，
-  // 命中时 Worker 只回 304（几十字节）而不是 900 KB。壳本身需要登录态，所以保持 private。
-  const ADMIN_REMOTE_SHELL_BROWSER_CACHE_CONTROL = "private, no-cache, max-age=0";
-  const ADMIN_REMOTE_SHELL_EDGE_CACHE_CONTROL = "public, max-age=31536000, immutable";
-  const ADMIN_REMOTE_SHELL_REVALIDATE_MS = 300 * 1e3;
-  const ADMIN_REMOTE_SHELL_MAX_BYTES = 2 * 1024 * 1024;
-  const ADMIN_REMOTE_SHELL_TRANSFORM_REVISION = "bootstrap-tailwind-assets-v3-active-index";
-  const ADMIN_REMOTE_SHELL_CACHED_AT_HEADER = "X-Admin-Shell-Cached-At";
-  const ADMIN_REMOTE_SHELL_SOURCE_ETAG_HEADER = "X-Admin-Shell-Source-Etag";
-  const ADMIN_REMOTE_SHELL_SOURCE_LAST_MODIFIED_HEADER = "X-Admin-Shell-Source-Last-Modified";
-  const ADMIN_REMOTE_SHELL_SOURCE_HASH_HEADER = "X-Admin-Shell-Source-Hash";
-  const ADMIN_RELEASE_PROXY_PATH_SEGMENT = "__release";
-  const ADMIN_RELEASE_VENDOR_PATH_SEGMENT = "vendor";
-  const ADMIN_WARM_PATH_SEGMENT = "__warm";
-
-  const ADMIN_RELEASE_VENDOR_CACHE_KEY_ORIGIN = "https://admin-release-vendor-cache.invalid";
-  const ADMIN_RELEASE_VENDOR_MANIFEST_CACHE_KEY_ORIGIN =
-    "https://admin-release-vendor-manifest.invalid";
-  const ADMIN_RELEASE_VENDOR_CACHE_CONTROL = "public, max-age=31536000, immutable";
-  const ADMIN_RELEASE_VENDOR_MUTABLE_CACHE_CONTROL = "no-store, max-age=0";
-  const ADMIN_RELEASE_VENDOR_MAX_BYTES = 8 * 1024 * 1024;
-  const ADMIN_WARM_VENDOR_CONCURRENCY = 3;
-  const ADMIN_RELEASE_VENDOR_CACHED_AT_HEADER = "X-Admin-Release-Vendor-Cached-At";
-  const ADMIN_RELEASE_VENDOR_SOURCE_HASH_HEADER = "X-Admin-Release-Vendor-Source-Hash";
-  const ADMIN_PRIMARY_VIEWS = Object.freeze(["dashboard", "nodes", "logs", "dns", "settings"]);
-  const ADMIN_SETTINGS_VISUAL_SECTIONS = Object.freeze([
-    "系统 UI",
-    "代理与网络",
-    "静态资源策略",
-    "安全防护",
-    "日志设置",
-    "监控告警",
-    "账号设置",
-    "备份与恢复",
-  ]);
-  const ADMIN_SETTINGS_SAVE_GROUPS = Object.freeze(["ui", "proxy", "security", "logs", "account"]);
-  function buildAdminUiContract() {
-    return {
-      truthSources: {
-        primaryUi: "frontend/",
-        templateHtml: "frontend/index.html",
-        contractDoc: "worker.md",
-      },
-      bootstrapActions: {
-        default: "getAdminBootstrap",
-        settings: "getSettingsBootstrap",
-      },
-      primaryViews: [...ADMIN_PRIMARY_VIEWS],
-      settings: {
-        visualSections: [...ADMIN_SETTINGS_VISUAL_SECTIONS],
-        saveGroups: [...ADMIN_SETTINGS_SAVE_GROUPS],
-      },
-    };
-  }
-  function buildAdminBootstrapPayload(env, initHealth = buildInitHealth(env), config = {}) {
-    return {
-      adminPath: getAdminPath(env),
-      loginPath: getAdminLoginPath(env),
-      initHealth,
-      adminUiSkin: normalizeAdminUiSkin(config?.adminUiSkin),
-      hostDomain: resolveConfiguredHost(env),
-      contract: buildAdminUiContract(),
-      shell: buildAdminShellState(env, initHealth, config),
-    };
-  }
-  function measureAdminShellTemplateBytes() {
-    if (cachedAdminTemplateBytes >= 0) return cachedAdminTemplateBytes;
-    if (
-      !Array.isArray(ADMIN_HTML_PARTS_PLAIN) ||
-      ADMIN_HTML_PARTS_PLAIN.length !== ADMIN_HTML_DYNAMIC_PLACEHOLDERS.length + 1
-    ) {
-      cachedAdminTemplateBytes = 0;
-      return 0;
-    }
-    const encoder = new TextEncoder();
-    let totalBytes = 0;
-    for (let index = 0; index < ADMIN_HTML_PARTS_PLAIN.length; index += 1) {
-      totalBytes += encoder.encode(String(ADMIN_HTML_PARTS_PLAIN[index] || "")).length;
-      if (index < ADMIN_HTML_DYNAMIC_PLACEHOLDERS.length)
-        totalBytes += encoder.encode(ADMIN_HTML_DYNAMIC_PLACEHOLDERS[index]).length;
-    }
-    cachedAdminTemplateBytes = totalBytes;
-    return cachedAdminTemplateBytes;
-  }
-  function buildAdminShellLifecycleState(remoteShellConfigured = false, gateState = "") {
-    const normalizedGateState = String(gateState || "")
-      .trim()
-      .toLowerCase();
-    if (!remoteShellConfigured)
-      return normalizedGateState === "setup_required" ? "setup_required" : "embedded_only";
-    return "remote_ready";
-  }
-  function buildAdminShellRetirementState(
-    embeddedFallbackAvailable = false,
-    finalUiHtmlRetired = ADMIN_FINAL_UI_HTML_RETIRED,
-  ) {
-    if (!embeddedFallbackAvailable) return "embedded_fallback_missing";
-    return finalUiHtmlRetired ? "embedded_fallback_retained" : "legacy_inline_shell_active";
-  }
-  function buildAdminShellEffectiveMode(mode = "embedded", routeState = "") {
-    if (
-      String(mode || "")
-        .trim()
-        .toLowerCase() === "gate" ||
-      String(routeState || "").trim() === "setup_gate"
-    )
-      return "setup_gate";
-    if (
-      String(mode || "")
-        .trim()
-        .toLowerCase() === "remote"
-    )
-      return "remote_shell";
-    return String(routeState || "").trim() === "embedded_fallback"
-      ? "embedded_fallback"
-      : "embedded_shell";
-  }
-  function buildAdminEmbeddedFallbackRuntimeState(
-    embeddedFallbackAvailable = false,
-    routeState = "",
-  ) {
-    if (!embeddedFallbackAvailable) return "missing";
-    return String(routeState || "").trim() === "embedded_fallback" ? "active" : "retained";
-  }
-  function buildAdminShellState(env, initHealth = buildInitHealth(env), config = {}) {
-    const adminIndexState = buildResolvedAdminIndexState(env, config);
-    const remoteShellIndexUrl = adminIndexState.indexUrl;
-    const embeddedTemplateBytes = measureAdminShellTemplateBytes();
-    const remoteShellConfigured = Boolean(remoteShellIndexUrl);
-    const bundledShellAvailable = Boolean(env?.ASSETS && typeof env.ASSETS.fetch === "function");
-    const gateState =
-      !remoteShellConfigured && bundledShellAvailable ? "shell_ready" : adminIndexState.gateState;
-    const embeddedFallbackAvailable = embeddedTemplateBytes > 0;
-    let remoteShellOrigin = "";
-    if (remoteShellIndexUrl)
-      try {
-        remoteShellOrigin = new URL(remoteShellIndexUrl).origin;
-      } catch {
-        remoteShellOrigin = "";
-      }
-    return {
-      mode: remoteShellConfigured
-        ? "remote-preferred"
-        : bundledShellAvailable
-          ? "embedded"
-          : "setup_required",
-      lifecycleState: buildAdminShellLifecycleState(remoteShellConfigured, gateState),
-      embeddedFallbackState: embeddedFallbackAvailable ? "retained" : "missing",
-      retirementState: buildAdminShellRetirementState(embeddedFallbackAvailable),
-      gateState,
-      indexUrl: adminIndexState.indexUrl,
-      indexUrlSource: adminIndexState.indexUrlSource,
-      effectiveRef: adminIndexState.effectiveRef,
-      remoteShellConfigured,
-      remoteShellIndexUrl,
-      remoteShellOrigin,
-      bundledShellAvailable,
-      bundledShellSource: bundledShellAvailable ? "frontend/dist/index.html" : "",
-      initHealthOk: initHealth?.ok === true,
-      embeddedFallbackAvailable,
-      embeddedTemplateSource: ADMIN_EMBEDDED_TEMPLATE_MODE,
-      embeddedTemplateMode: ADMIN_EMBEDDED_TEMPLATE_MODE,
-      embeddedTemplateBytes,
-      finalUiHtmlRetired: ADMIN_FINAL_UI_HTML_RETIRED,
-    };
-  }
-  function resolveAdminShellIndexUrl(env, config = {}) {
-    return buildResolvedAdminIndexState(env, config).indexUrl;
-  }
-  function normalizeAdminShellRuntimeStatus(options = {}) {
-    const shellState = isPlainObject(options.shellState) ? options.shellState : {};
-    const initHealth = isPlainObject(options.initHealth) ? options.initHealth : {};
-    const indexState = isPlainObject(options.indexState) ? options.indexState : {};
-    const configuredRemoteIndexUrl = String(
-      options.remoteShellIndexUrl || shellState.remoteShellIndexUrl || indexState.indexUrl || "",
-    ).trim();
-    const normalizedMode = String(options.mode || "")
-      .trim()
-      .toLowerCase();
-    const mode =
-      normalizedMode === "remote" ? "remote" : normalizedMode === "gate" ? "gate" : "embedded";
-    const remoteShellConfigured =
-      shellState.remoteShellConfigured === true || Boolean(configuredRemoteIndexUrl);
-    const embeddedFallbackAvailable = shellState.embeddedFallbackAvailable === true;
-    const finalUiHtmlRetired = shellState.finalUiHtmlRetired !== false;
-    const routeState =
-      String(options.routeState || "").trim() ||
-      (mode === "remote" ? "remote_active" : mode === "gate" ? "setup_gate" : "embedded_active");
-    const lifecycleState =
-      String(options.lifecycleState || shellState.lifecycleState || "").trim() ||
-      buildAdminShellLifecycleState(
-        remoteShellConfigured,
-        options.gateState || shellState.gateState || indexState.gateState || "",
-      );
-    const embeddedFallbackState =
-      String(options.embeddedFallbackState || shellState.embeddedFallbackState || "").trim() ||
-      buildAdminEmbeddedFallbackRuntimeState(embeddedFallbackAvailable, routeState);
-    const retirementState =
-      String(options.retirementState || shellState.retirementState || "").trim() ||
-      buildAdminShellRetirementState(embeddedFallbackAvailable, finalUiHtmlRetired);
-    const gateState =
-      String(
-        options.gateState ||
-          shellState.gateState ||
-          indexState.gateState ||
-          (configuredRemoteIndexUrl ? "shell_ready" : "setup_required"),
-      ).trim() || "setup_required";
-    return {
-      ...shellState,
-      mode,
-      effectiveMode: buildAdminShellEffectiveMode(mode, routeState),
-      gateState,
-      lifecycleState,
-      embeddedFallbackState,
-      retirementState,
-      sourceType:
-        String(options.sourceType || "")
-          .trim()
-          .toLowerCase() ||
-        (mode === "remote" ? "remote_fetch" : mode === "gate" ? "setup_gate" : "embedded_local"),
-      routeState,
-      indexUrl: String(
-        options.indexUrl || shellState.indexUrl || indexState.indexUrl || configuredRemoteIndexUrl,
-      ).trim(),
-      indexUrlSource: String(
-        options.indexUrlSource || shellState.indexUrlSource || indexState.indexUrlSource || "",
-      ).trim(),
-      effectiveRef: String(
-        options.effectiveRef || shellState.effectiveRef || indexState.effectiveRef || "",
-      ).trim(),
-      effectiveRefType: String(
-        options.effectiveRefType ||
-          shellState.effectiveRefType ||
-          indexState.effectiveRefType ||
-          "",
-      ).trim(),
-      remoteShellIndexUrl: configuredRemoteIndexUrl,
-      remoteShellOrigin: String(shellState.remoteShellOrigin || "").trim(),
-      remoteCacheState: String(options.remoteCacheState || "")
-        .trim()
-        .toLowerCase(),
-      revalidateDue: options.revalidateDue === true,
-      lastFetchStatus: String(options.lastFetchStatus || "")
-        .trim()
-        .toLowerCase(),
-      reason: String(options.reason || "").trim(),
-      requestPath: String(options.requestPath || "").trim(),
-      initHealthOk: initHealth.ok === true,
-      initHealthMissing: [
-        ...new Set(
-          (Array.isArray(initHealth.missing) ? initHealth.missing : [])
-            .map((item) => String(item || "").trim())
-            .filter(Boolean),
-        ),
-      ],
-      fallbackRetained: embeddedFallbackAvailable,
-      templateMode:
-        String(shellState.embeddedTemplateMode || shellState.embeddedTemplateSource || "").trim() ||
-        ADMIN_EMBEDDED_TEMPLATE_MODE,
-      finalUiHtmlRetired,
-      updatedAt: String(options.updatedAt || "").trim() || /* @__PURE__ */ new Date().toISOString(),
-    };
-  }
-  async function patchAdminShellRuntimeStatus(envOrStore, options = {}, ctx = null) {
-    const shellState = isPlainObject(options.shellState)
-      ? options.shellState
-      : buildAdminShellState(envOrStore, options.initHealth, options.config || {});
-    const statusPatch = normalizeAdminShellRuntimeStatus({
-      ...options,
-      shellState,
-    });
-    const db = statusPort.resolveOpsStatusStores(envOrStore).db;
-    const { updatedAt: _updatedAt, ...stableStatusPatch } = statusPatch;
-    const fingerprint = hashStableText(serializeConfigValue(stableStatusPatch));
-    const previousState = db ? databaseReadinessState.AdminShellStatusWriteState.get(db) : null;
-    const stableWriteIntervalMs = Math.max(
-      1e3,
-      Number(Config.Defaults.AdminShellStatusStableWriteIntervalMs) || 1e3,
-    );
-    if (options.throttleStableWrites === true && previousState?.fingerprint === fingerprint) {
-      if (previousState.writePromise) return previousState.writePromise;
-      if (nowMs() - (Number(previousState.writtenAt) || 0) < stableWriteIntervalMs) return null;
-    }
-    const trackedWritePromise = withNonCriticalFallback(
-      Promise.resolve(statusPort.patchOpsStatus(envOrStore, { adminShell: statusPatch }, ctx)).then(
-        (result) => ({
-          ok: true,
-          result,
-        }),
-      ),
-      "admin.shell_status_patch",
-      {
-        requestPath: statusPatch.requestPath,
-        mode: statusPatch.mode,
-        sourceType: statusPatch.sourceType,
-      },
-      {
-        ok: false,
-        result: null,
-      },
-    ).then((outcome) => {
-      if (!db) return outcome?.result ?? null;
-      if (
-        databaseReadinessState.AdminShellStatusWriteState.get(db)?.writePromise !==
-        trackedWritePromise
-      )
-        return outcome?.result ?? null;
-      if (outcome?.ok === true)
-        databaseReadinessState.AdminShellStatusWriteState.set(db, {
-          fingerprint,
-          writtenAt: nowMs(),
-          writePromise: null,
-        });
-      else if (previousState)
-        databaseReadinessState.AdminShellStatusWriteState.set(db, previousState);
-      else databaseReadinessState.AdminShellStatusWriteState.delete(db);
-      return outcome?.result ?? null;
-    });
-    if (db)
-      databaseReadinessState.AdminShellStatusWriteState.set(db, {
-        fingerprint,
-        writtenAt: 0,
-        writePromise: trackedWritePromise,
-      });
-    return trackedWritePromise;
-  }
-  function withAdminShellRuntimeStatus(
-    runtimeStatus = {},
-    env,
-    config = {},
-    initHealth = buildInitHealth(env),
-  ) {
-    const safeRuntimeStatus = isPlainObject(runtimeStatus) ? runtimeStatus : {};
-    const adminIndexState = buildResolvedAdminIndexState(env, config);
-    const shellState = buildAdminShellState(env, initHealth, config);
-    return {
-      ...safeRuntimeStatus,
-      adminShell: normalizeAdminShellRuntimeStatus({
-        ...(isPlainObject(safeRuntimeStatus.adminShell) ? safeRuntimeStatus.adminShell : {}),
-        shellState,
-        initHealth,
-        indexState: adminIndexState,
-        remoteShellIndexUrl: adminIndexState.indexUrl,
-        gateState: adminIndexState.gateState,
-        indexUrl: adminIndexState.indexUrl,
-        indexUrlSource: adminIndexState.indexUrlSource,
-        effectiveRef: adminIndexState.effectiveRef,
-        effectiveRefType: adminIndexState.effectiveRefType,
-        mode:
-          isPlainObject(safeRuntimeStatus.adminShell) &&
-          String(safeRuntimeStatus.adminShell.mode || "").trim()
-            ? safeRuntimeStatus.adminShell.mode
-            : adminIndexState.indexUrl
-              ? "remote"
-              : "gate",
-        routeState:
-          isPlainObject(safeRuntimeStatus.adminShell) &&
-          String(safeRuntimeStatus.adminShell.routeState || "").trim()
-            ? safeRuntimeStatus.adminShell.routeState
-            : adminIndexState.indexUrl
-              ? "remote_ready_idle"
-              : "setup_gate",
-        sourceType:
-          isPlainObject(safeRuntimeStatus.adminShell) &&
-          String(safeRuntimeStatus.adminShell.sourceType || "").trim()
-            ? safeRuntimeStatus.adminShell.sourceType
-            : adminIndexState.indexUrl
-              ? "runtime_status"
-              : "setup_gate",
-      }),
-    };
-  }
-  function describeAdminRemoteShellFailureReason(reason = "") {
-    const normalizedReason = String(reason || "").trim();
-    if (!normalizedReason) return "已上传的管理台 HTML 暂时不可用，请重新上传。";
-    if (normalizedReason.startsWith("remote_shell_render_failed")) {
-      const detail = normalizedReason.replace(/^remote_shell_render_failed:\s*/i, "").trim();
-      return detail ? `Worker 读取 index.html 失败：${detail}` : "Worker 读取 index.html 失败。";
-    }
-    return normalizedReason;
-  }
-  function buildAdminRemoteShellErrorContent(
-    bootstrap = {},
-    shellState = {},
-    initHealth = {},
-    statusOptions = {},
-  ) {
-    const adminPath = String(bootstrap.adminPath || "/admin").trim() || "/admin";
-    const remoteShellIndexUrl = String(
-      statusOptions.remoteShellIndexUrl || shellState.remoteShellIndexUrl || "",
-    ).trim();
-    const reasonSummary = describeAdminRemoteShellFailureReason(statusOptions.reason || "");
-    const setupPath = `${adminPath}?setup=1`;
-    return `<style>
-        .admin-remote-error-shell{max-width:920px;margin:0 auto;padding:44px 20px 56px;color:#0f172a}
-        .admin-remote-error-card{background:rgba(255,255,255,.96);border:1px solid rgba(248,113,113,.22);border-radius:28px;box-shadow:0 24px 80px rgba(15,23,42,.12);overflow:hidden}
-        .dark .admin-remote-error-card{background:rgba(15,23,42,.94);border-color:rgba(248,113,113,.32);color:#e2e8f0}
-        .admin-remote-error-head{padding:30px 30px 22px;border-bottom:1px solid rgba(248,113,113,.14)}
-        .admin-remote-error-kicker{display:inline-flex;align-items:center;padding:7px 12px;border-radius:999px;background:rgba(239,68,68,.1);color:#b91c1c;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
-        .dark .admin-remote-error-kicker{background:rgba(248,113,113,.16);color:#fecaca}
-        .admin-remote-error-title{margin:16px 0 10px;font-size:clamp(28px,4.8vw,40px);line-height:1.05}
-        .admin-remote-error-desc{margin:0;color:#475569;line-height:1.8}
-        .dark .admin-remote-error-desc{color:#cbd5e1}
-        .admin-remote-error-body{padding:26px 30px 30px}
-        .admin-remote-error-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:22px}
-        .admin-remote-error-stat{padding:15px 16px;border-radius:18px;background:#f8fafc;border:1px solid rgba(148,163,184,.16)}
-        .dark .admin-remote-error-stat{background:#111827;border-color:rgba(71,85,105,.5)}
-        .admin-remote-error-k{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b}
-        .admin-remote-error-v{margin-top:8px;font-size:14px;line-height:1.7;color:#0f172a;word-break:break-word}
-        .dark .admin-remote-error-v{color:#f8fafc}
-        .admin-remote-error-actions{display:flex;flex-wrap:wrap;gap:12px;margin:22px 0 20px}
-        .admin-remote-error-btn{display:inline-flex;align-items:center;justify-content:center;padding:12px 18px;border-radius:14px;font-weight:700;text-decoration:none}
-        .admin-remote-error-btn-primary{background:#0f172a;color:#fff}
-        .dark .admin-remote-error-btn-primary{background:#e2e8f0;color:#0f172a}
-        .admin-remote-error-btn-secondary{background:#fff;border:1px solid rgba(148,163,184,.22);color:#334155}
-        .dark .admin-remote-error-btn-secondary{background:#0f172a;border-color:rgba(71,85,105,.6);color:#e2e8f0}
-        .admin-remote-error-note{margin:0;color:#64748b;line-height:1.8}
-        .dark .admin-remote-error-note{color:#94a3b8}
-        .admin-remote-error-debug{margin-top:18px}
-        .admin-remote-error-debug pre{margin:12px 0 0;padding:16px;border-radius:18px;background:#0f172a;color:#e2e8f0;overflow:auto;font-size:12px;line-height:1.6}
-        @media (max-width: 820px){
-          .admin-remote-error-grid{grid-template-columns:1fr}
-          .admin-remote-error-head,.admin-remote-error-body{padding:22px}
-        }
-      </style>
-      <div class="admin-remote-error-shell">
-        <section class="admin-remote-error-card">
-          <div class="admin-remote-error-head">
-            <div class="admin-remote-error-kicker">HTML Error</div>
-            <h1 class="admin-remote-error-title">管理台 HTML 暂时不可用</h1>
-            <p class="admin-remote-error-desc">${escapeHtml(reasonSummary)}</p>
-          </div>
-          <div class="admin-remote-error-body">
-            <div class="admin-remote-error-grid">
-              <article class="admin-remote-error-stat"><div class="admin-remote-error-k">错误原因</div><div class="admin-remote-error-v">${escapeHtml(reasonSummary)}</div></article>
-              <article class="admin-remote-error-stat"><div class="admin-remote-error-k">本地版本标识</div><div class="admin-remote-error-v">${escapeHtml(remoteShellIndexUrl || "未找到本地 HTML 版本")}</div></article>
-            </div>
-            <div class="admin-remote-error-actions">
-              <a href="${escapeHtml(adminPath)}" class="admin-remote-error-btn admin-remote-error-btn-primary">刷新 /admin</a>
-              <a href="${escapeHtml(setupPath)}" class="admin-remote-error-btn admin-remote-error-btn-secondary">重新上传 index.html</a>
-            </div>
-            <p class="admin-remote-error-note">如果这里继续报错，请重新上传与当前 Worker 匹配的 index.html。</p>
-          </div>
-        </section>
-      </div>`;
-  }
-  function buildAdminIndexSetupContent(
-    bootstrap = {},
-    shellState = {},
-    initHealth = {},
-    config = {},
-    indexState = {},
-  ) {
-    const adminPath = String(bootstrap.adminPath || "/admin").trim() || "/admin";
-    const hasLocalUpload = indexState?.isLocalUpload === true;
-    const runtimePayload = serializeInlineJson({ adminPath });
-    return `<style>
-        .admin-gate-shell{max-width:720px;margin:0 auto;padding:48px 20px 64px;color:#0f172a}
-        .admin-gate-card{background:#fff;border:1px solid #dbe3ee;border-radius:8px;box-shadow:0 18px 50px rgba(15,23,42,.1);overflow:hidden}
-        .dark .admin-gate-card{background:#0f172a;border-color:#334155;color:#e2e8f0}
-        .admin-gate-head{padding:24px 24px 18px;border-bottom:1px solid #e2e8f0}
-        .dark .admin-gate-head{border-color:#334155}
-        .admin-gate-kicker{margin:0 0 8px;color:#0369a1;font-size:12px;font-weight:700;text-transform:uppercase}
-        .dark .admin-gate-kicker{color:#7dd3fc}
-        .admin-gate-title{margin:0;font-size:24px;line-height:1.3}
-        .admin-gate-body{padding:24px;display:grid;gap:18px}
-        .admin-gate-field{display:grid;gap:8px;min-width:0}
-        .admin-gate-label{font-size:13px;font-weight:700;color:#475569}
-        .dark .admin-gate-label{color:#cbd5e1}
-        .admin-gate-input{width:100%;min-width:0;padding:12px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:14px;outline:none}
-        .dark .admin-gate-input{background:#020617;color:#e2e8f0;border-color:#475569}
-        .admin-gate-input:focus{border-color:#0284c7;box-shadow:0 0 0 3px rgba(2,132,199,.14)}
-        .admin-gate-hint{font-size:12px;line-height:1.6;color:#64748b;overflow-wrap:anywhere}
-        .dark .admin-gate-hint{color:#94a3b8}
-        .admin-gate-status{min-height:44px;padding:11px 12px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;color:#475569;line-height:1.6;overflow-wrap:anywhere}
-        .dark .admin-gate-status{background:#111827;border-color:#334155;color:#cbd5e1}
-        .admin-gate-status.is-error{background:#fff1f2;border-color:#fecdd3;color:#be123c}
-        .dark .admin-gate-status.is-error{background:#4c0519;border-color:#881337;color:#fecdd3}
-        .admin-gate-status.is-success{background:#ecfdf5;border-color:#a7f3d0;color:#166534}
-        .dark .admin-gate-status.is-success{background:#052e16;border-color:#166534;color:#bbf7d0}
-        .admin-gate-actions{display:flex;justify-content:flex-end}
-        .admin-gate-btn{min-height:42px;padding:10px 16px;border:0;border-radius:6px;background:#0369a1;color:#fff;font-size:14px;font-weight:700;cursor:pointer}
-        .admin-gate-btn:hover{background:#075985}
-        .admin-gate-btn:disabled{cursor:wait;opacity:.65}
-        @media (max-width:640px){.admin-gate-shell{padding:24px 12px 40px}.admin-gate-head,.admin-gate-body{padding:18px}.admin-gate-actions,.admin-gate-btn{width:100%}}
-      </style>
-      <div class="admin-gate-shell">
-        <section class="admin-gate-card">
-          <header class="admin-gate-head">
-            <p class="admin-gate-kicker">Index Source</p>
-            <h1 class="admin-gate-title">上传管理台 HTML</h1>
-          </header>
-          <form id="admin-index-gate-form" class="admin-gate-body" novalidate>
-            <label class="admin-gate-field">
-              <span class="admin-gate-label">HTML 文件 (.html)</span>
-              <input id="admin-gate-local-file" class="admin-gate-input" type="file" accept=".html,text/html" required />
-              <span id="admin-gate-local-hint" class="admin-gate-hint">文件上限 2 MiB</span>
-            </label>
-            <div id="admin-gate-status" class="admin-gate-status${hasLocalUpload ? " is-success" : ""}" role="status" aria-live="polite">${hasLocalUpload ? "当前已有 HTML 版本，可上传新文件替换。" : "请选择管理台 HTML 文件。"}</div>
-            <div class="admin-gate-actions">
-              <button id="admin-gate-submit" type="submit" class="admin-gate-btn">上传并进入管理台</button>
-            </div>
-          </form>
-        </section>
-      </div>
-      <script>
-        const ADMIN_INDEX_GATE_RUNTIME = ${runtimePayload};
-        const gateForm = document.getElementById("admin-index-gate-form");
-        const localFileInput = document.getElementById("admin-gate-local-file");
-        const localFileHint = document.getElementById("admin-gate-local-hint");
-        const submitButton = document.getElementById("admin-gate-submit");
-        const gateStatus = document.getElementById("admin-gate-status");
-        function setGateStatus(message, tone) {
-          if (!gateStatus) return;
-          gateStatus.textContent = message || "";
-          gateStatus.classList.remove("is-error", "is-success");
-          if (tone === "error") gateStatus.classList.add("is-error");
-          if (tone === "success") gateStatus.classList.add("is-success");
-        }
-        function formatFileSize(bytes) {
-          const value = Number(bytes) || 0;
-          return value >= 1024 * 1024
-            ? (value / (1024 * 1024)).toFixed(2) + " MiB"
-            : Math.max(0, Math.round(value / 1024)) + " KiB";
-        }
-        function validateFile(file) {
-          if (!file) return "请选择管理台 HTML 文件。";
-          if (file.size > 2 * 1024 * 1024) return "文件超过 2 MiB 上限。";
-          return "";
-        }
-        localFileInput?.addEventListener("change", () => {
-          const file = localFileInput.files?.[0];
-          const error = validateFile(file);
-          if (localFileHint) localFileHint.textContent = file ? file.name + " · " + formatFileSize(file.size) : "文件上限 2 MiB";
-          setGateStatus(error || ("已选择 " + file.name + "。"), error ? "error" : "success");
-        });
-        gateForm?.addEventListener("submit", async (event) => {
-          event.preventDefault();
-          const file = localFileInput?.files?.[0];
-          const validationError = validateFile(file);
-          if (validationError) {
-            setGateStatus(validationError, "error");
-            localFileInput?.focus();
-            return;
-          }
-          if (submitButton) submitButton.disabled = true;
-          if (localFileInput) localFileInput.disabled = true;
-          setGateStatus("正在上传并校验 HTML...", "");
-          let redirecting = false;
-          try {
-            const response = await fetch(ADMIN_INDEX_GATE_RUNTIME.adminPath || "/admin", {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json", "Accept": "application/json" },
-              body: JSON.stringify({
-                action: "uploadAdminIndex",
-                fileName: file.name,
-                indexHtml: await file.text()
-              })
-            });
-            const payload = await response.json().catch(() => ({}));
-            if (!response.ok) {
-              const message = payload?.message || payload?.error?.message || payload?.error || ("上传失败（HTTP " + response.status + "）");
-              throw new Error(String(message || "上传失败"));
-            }
-            redirecting = true;
-            setGateStatus("HTML 已更新，正在进入管理台...", "success");
-            window.location.assign(ADMIN_INDEX_GATE_RUNTIME.adminPath || "/admin");
-          } catch (error) {
-            setGateStatus(error?.message ? "上传失败：" + error.message : "上传失败，请稍后重试。", "error");
-          } finally {
-            if (!redirecting) {
-              if (submitButton) submitButton.disabled = false;
-              if (localFileInput) localFileInput.disabled = false;
-            }
-          }
-        });
-      </script>`;
-  }
-  function renderAdminHtmlShell(
-    bootstrapJson = "{}",
-    initHealthBannerHtml = "",
-    appRootHtml = ADMIN_APP_ROOT_HTML,
-  ) {
-    if (
-      !Array.isArray(ADMIN_HTML_PARTS_PLAIN) ||
-      ADMIN_HTML_PARTS_PLAIN.length !== ADMIN_HTML_DYNAMIC_PLACEHOLDERS.length + 1
-    )
-      return "";
-    return renderAdminHtmlTemplate(ADMIN_HTML_PARTS_PLAIN, {
-      [ADMIN_BOOTSTRAP_PLACEHOLDER]: String(bootstrapJson || "{}"),
-      [ADMIN_INIT_HEALTH_BANNER_PLACEHOLDER]: String(initHealthBannerHtml || ""),
-      [ADMIN_APP_ROOT_PLACEHOLDER]: String(appRootHtml || ADMIN_APP_ROOT_HTML),
-    });
-  }
-  function buildAdminHtmlVariantEtag(
-    bootstrap = {},
-    initHealth = null,
-    appRootHtml = ADMIN_APP_ROOT_HTML,
-  ) {
-    const normalizedBootstrap = isPlainObject(bootstrap) ? bootstrap : {};
-    const normalizedInitHealth = isPlainObject(initHealth)
-      ? initHealth
-      : isPlainObject(normalizedBootstrap.initHealth)
-        ? normalizedBootstrap.initHealth
-        : {};
-    const variantSignature = {
-      templateRevision: String(ADMIN_HTML_VARIANT_ETAG).trim() || "admin-shell",
-      adminPath: String(normalizedBootstrap.adminPath || "").trim(),
-      loginPath: String(normalizedBootstrap.loginPath || "").trim(),
-      hostDomain: normalizeHostnameText(normalizedBootstrap.hostDomain),
-      contractHash: hashStableText(
-        serializeConfigValue(normalizedBootstrap.contract || buildAdminUiContract()),
-      ),
-      initHealthOk: normalizedInitHealth.ok === true,
-      initHealthMissing: [
-        ...new Set(
-          (Array.isArray(normalizedInitHealth.missing) ? normalizedInitHealth.missing : [])
-            .map((item) => String(item || "").trim())
-            .filter(Boolean),
-        ),
-      ],
-      appRootHash: hashStableText(String(appRootHtml || ADMIN_APP_ROOT_HTML)),
-    };
-    return `${variantSignature.templateRevision}-${hashStableText(serializeConfigValue(variantSignature))}`;
-  }
-  function formatAdminHtmlEtag(etag = "") {
-    return `"${String(etag || "").trim()}"`;
-  }
-  function normalizeEtagToken(value = "") {
-    return String(value || "")
-      .trim()
-      .replace(/^W\//i, "")
-      .replace(/^"(.*)"$/, "$1");
-  }
-  function requestHasMatchingEtag(request, currentEtag = "") {
-    const ifNoneMatch = String(request?.headers?.get?.("If-None-Match") || "").trim();
-    const normalizedCurrentEtag = normalizeEtagToken(currentEtag);
-    if (!ifNoneMatch || !normalizedCurrentEtag) return false;
-    return ifNoneMatch.split(",").some((token) => {
-      const normalizedToken = normalizeEtagToken(token);
-      return normalizedToken === "*" || normalizedToken === normalizedCurrentEtag;
-    });
-  }
-  function buildAdminRemoteShellLegacyCacheKeyRequest(request, remoteShellIndexUrl = "") {
-    const requestUrl =
-      request instanceof Request
-        ? new URL(request.url)
-        : new URL(String(request || ""), ADMIN_HTML_CACHE_KEY_ORIGIN);
-    const cacheUrl = new URL(requestUrl.pathname, ADMIN_HTML_CACHE_KEY_ORIGIN);
-    cacheUrl.searchParams.set("remote", hashStableText(String(remoteShellIndexUrl || "").trim()));
-    return new Request(cacheUrl.toString(), { method: "GET" });
-  }
-  function buildAdminRemoteShellCacheKeyRequest(request, remoteShellIndexUrl = "", bootstrap = {}) {
-    const legacyCacheKey = buildAdminRemoteShellLegacyCacheKeyRequest(request, remoteShellIndexUrl);
-    const cacheUrl = new URL(legacyCacheKey.url);
-    cacheUrl.searchParams.set("transform", ADMIN_REMOTE_SHELL_TRANSFORM_REVISION);
-    cacheUrl.searchParams.set(
-      "bootstrap",
-      hashStableText(serializeConfigValue(isPlainObject(bootstrap) ? bootstrap : {})),
-    );
-    return new Request(cacheUrl.toString(), { method: "GET" });
-  }
-  function buildAdminHtmlResponseHeaders(etag = "", cacheControl = "no-store, max-age=0") {
-    const headers = new Headers({
-      "Content-Type": "text/html;charset=UTF-8",
-      "Cache-Control": String(cacheControl || "no-store, max-age=0"),
-    });
-    applySecurityHeaders(headers);
-    if (etag) headers.set("ETag", formatAdminHtmlEtag(etag));
-    return headers;
-  }
-  function normalizeAdminHttpDateHeader(value = "") {
-    const rawValue = String(value || "").trim();
-    if (!rawValue) return "";
-    const timestamp = Date.parse(rawValue);
-    return Number.isFinite(timestamp) ? new Date(timestamp).toUTCString() : "";
-  }
-  function requestHasMatchingLastModified(request, currentLastModified = "") {
-    const ifModifiedSince = String(request?.headers?.get?.("If-Modified-Since") || "").trim();
-    const normalizedCurrentLastModified = normalizeAdminHttpDateHeader(currentLastModified);
-    if (!ifModifiedSince || !normalizedCurrentLastModified) return false;
-    const requestTimestamp = Date.parse(ifModifiedSince);
-    const currentTimestamp = Date.parse(normalizedCurrentLastModified);
-    if (!Number.isFinite(requestTimestamp) || !Number.isFinite(currentTimestamp)) return false;
-    return requestTimestamp >= currentTimestamp;
-  }
-  function requestMatchesAdminHtmlResponse(request, response) {
-    if (String(request?.headers?.get?.("If-None-Match") || "").trim())
-      return requestHasMatchingEtag(request, response?.headers?.get?.("ETag") || "");
-    return requestHasMatchingLastModified(request, response?.headers?.get?.("Last-Modified") || "");
-  }
-  function buildConditionalNotModifiedResponseFromStoredResponse(
-    response,
-    cacheControl = "no-store, max-age=0",
-  ) {
-    const headers = new Headers({ "Cache-Control": String(cacheControl || "no-store, max-age=0") });
-    const etag = normalizeEtagToken(response?.headers?.get?.("ETag") || "");
-    const lastModified = normalizeAdminHttpDateHeader(
-      response?.headers?.get?.("Last-Modified") || "",
-    );
-    if (etag) headers.set("ETag", formatAdminHtmlEtag(etag));
-    if (lastModified) headers.set("Last-Modified", lastModified);
-    const shellRevision = String(response?.headers?.get?.("X-Admin-Shell-Revision") || "").trim();
-    if (shellRevision) headers.set("X-Admin-Shell-Revision", shellRevision);
-    applySecurityHeaders(headers);
-    return new Response(null, {
-      status: 304,
-      headers,
-    });
-  }
-  return {
-    ADMIN_FALLBACK_HTML_TEMPLATE,
-    cachedAdminTemplateBytes,
-    SITE_FAVICON_SVG,
-    LANDING_PAGE_STYLE_HTML,
-    renderFaviconResponse,
-    ADMIN_HTML_DYNAMIC_PLACEHOLDERS,
-    ADMIN_HTML_VARIANT_ETAG,
-    ADMIN_HTML_PARTS_PLAIN,
-    ADMIN_EMBEDDED_TEMPLATE_MODE,
-    ADMIN_FINAL_UI_HTML_RETIRED,
-    splitAdminHtmlTemplate,
-    renderAdminHtmlTemplate,
-    ADMIN_BOOTSTRAP_PLACEHOLDER,
-    ADMIN_INIT_HEALTH_BANNER_PLACEHOLDER,
-    ADMIN_APP_ROOT_PLACEHOLDER,
-    ADMIN_APP_ROOT_HTML,
-    ADMIN_HTML_CACHE_KEY_ORIGIN,
-    ADMIN_REMOTE_SHELL_BROWSER_CACHE_CONTROL,
-    ADMIN_REMOTE_SHELL_EDGE_CACHE_CONTROL,
-    ADMIN_REMOTE_SHELL_REVALIDATE_MS,
-    ADMIN_REMOTE_SHELL_MAX_BYTES,
-    ADMIN_REMOTE_SHELL_TRANSFORM_REVISION,
-    ADMIN_REMOTE_SHELL_CACHED_AT_HEADER,
-    ADMIN_REMOTE_SHELL_SOURCE_ETAG_HEADER,
-    ADMIN_REMOTE_SHELL_SOURCE_LAST_MODIFIED_HEADER,
-    ADMIN_REMOTE_SHELL_SOURCE_HASH_HEADER,
-    ADMIN_RELEASE_PROXY_PATH_SEGMENT,
-    ADMIN_RELEASE_VENDOR_PATH_SEGMENT,
-    ADMIN_BUNDLED_INDEX_ASSET_REVISION,
-    ADMIN_WARM_PATH_SEGMENT,
-    ADMIN_RELEASE_VENDOR_CACHE_KEY_ORIGIN,
-    ADMIN_RELEASE_VENDOR_MANIFEST_CACHE_KEY_ORIGIN,
-    ADMIN_RELEASE_VENDOR_CACHE_CONTROL,
-    ADMIN_RELEASE_VENDOR_MUTABLE_CACHE_CONTROL,
-    ADMIN_RELEASE_VENDOR_MAX_BYTES,
-    ADMIN_WARM_VENDOR_CONCURRENCY,
-    ADMIN_RELEASE_VENDOR_CACHED_AT_HEADER,
-    ADMIN_RELEASE_VENDOR_SOURCE_HASH_HEADER,
-    ADMIN_PRIMARY_VIEWS,
-    ADMIN_SETTINGS_VISUAL_SECTIONS,
-    ADMIN_SETTINGS_SAVE_GROUPS,
-    buildAdminUiContract,
-    buildAdminBootstrapPayload,
-    measureAdminShellTemplateBytes,
-    buildAdminShellLifecycleState,
-    buildAdminShellRetirementState,
-    buildAdminShellEffectiveMode,
-    buildAdminEmbeddedFallbackRuntimeState,
-    buildAdminShellState,
-    resolveAdminShellIndexUrl,
-    normalizeAdminShellRuntimeStatus,
-    patchAdminShellRuntimeStatus,
-    withAdminShellRuntimeStatus,
-    describeAdminRemoteShellFailureReason,
-    buildAdminRemoteShellErrorContent,
-    buildAdminIndexSetupContent,
-    renderAdminHtmlShell,
-    buildAdminHtmlVariantEtag,
-    formatAdminHtmlEtag,
-    normalizeEtagToken,
-    requestHasMatchingEtag,
-    buildAdminRemoteShellLegacyCacheKeyRequest,
-    buildAdminRemoteShellCacheKeyRequest,
-    buildAdminHtmlResponseHeaders,
-    normalizeAdminHttpDateHeader,
-    requestHasMatchingLastModified,
-    requestMatchesAdminHtmlResponse,
-    buildConditionalNotModifiedResponseFromStoredResponse,
+  const corsOrigins = normalizeList(corsOriginsRaw);
+  const profile = {
+    corsOriginsRaw,
+    ipBlacklistRaw,
+    geoAllowlistRaw,
+    geoBlocklistRaw,
+    corsOrigins: corsOrigins.values,
+    corsOriginSet: corsOrigins.valueSet,
+    ipBlacklist: normalizeList(ipBlacklistRaw).valueSet,
+    geoAllowlist: normalizeList(geoAllowlistRaw, true).valueSet,
+    geoBlocklist: normalizeList(geoBlocklistRaw, true).valueSet,
   };
-}
-//#endregion
-//#region worker/features/admin/shell-assets.js
-function defineAdminShellAssets(dependencies = {}, shell = {}) {
-  function buildAdminRemoteBootstrapMarkup(bootstrapJson = "{}") {
-    return `${buildAdminRemoteBootstrapScriptMarkup(bootstrapJson)}${ADMIN_REMOTE_BOOTSTRAP_LOADER_HTML}`;
-  }
-  const ADMIN_REMOTE_BOOTSTRAP_LOADER_HTML =
-    '<script id="admin-bootstrap-loader">try{window.__ADMIN_BOOTSTRAP__=JSON.parse(document.getElementById("admin-bootstrap")?.textContent||"{}")}catch(_){window.__ADMIN_BOOTSTRAP__=window.__ADMIN_BOOTSTRAP__||{},window.__ADMIN_UI_BOOT_ERROR__=window.__ADMIN_UI_BOOT_ERROR__||"admin bootstrap parse failed: "+(_?.message||String(_||"unknown_error"))}</script>';
-  const ADMIN_REMOTE_TAILWIND_PRELUDE_HTML =
-    '<script id="admin-tailwind-prelude">window.tailwind=window.tailwind||{};</script>';
-  const ADMIN_HTML_SKIPPED_CONTENT_TAGS = /* @__PURE__ */ new Set([
-    "script",
-    "style",
-    "template",
-    "textarea",
-    "title",
-    "noscript",
-  ]);
-  function buildAdminRemoteBootstrapScriptMarkup(bootstrapJson = "{}") {
-    return `<script id="admin-bootstrap" type="application/json">${String(bootstrapJson || "{}")}</script>`;
-  }
-  function isAdminHtmlSpace(character = "") {
-    return (
-      character === " " ||
-      character === "	" ||
-      character === "\n" ||
-      character === "\f" ||
-      character === "\r"
-    );
-  }
-  function findAdminHtmlTagEnd(sourceHtml, startIndex) {
-    let quote = "";
-    for (let index = startIndex; index < sourceHtml.length; index += 1) {
-      const character = sourceHtml[index];
-      if (quote) {
-        if (character === quote) quote = "";
-      } else if (character === '"' || character === "'") quote = character;
-      else if (character === ">") return index;
-    }
-    return -1;
-  }
-  function parseAdminHtmlOpeningTag(sourceHtml, tagStart) {
-    let cursor = tagStart + 1;
-    if (!/[A-Za-z]/.test(sourceHtml[cursor] || "")) return null;
-    const tagEnd = findAdminHtmlTagEnd(sourceHtml, cursor);
-    if (tagEnd < 0) return null;
-    const tagNameStart = cursor;
-    while (cursor < tagEnd && !isAdminHtmlSpace(sourceHtml[cursor]) && sourceHtml[cursor] !== "/")
-      cursor += 1;
-    const tagName = sourceHtml.slice(tagNameStart, cursor).toLowerCase();
-    const attributes = /* @__PURE__ */ new Map();
-    while (cursor < tagEnd) {
-      while (cursor < tagEnd && isAdminHtmlSpace(sourceHtml[cursor])) cursor += 1;
-      if (cursor >= tagEnd) break;
-      if (sourceHtml[cursor] === "/") {
-        cursor += 1;
-        continue;
-      }
-      const attributeNameStart = cursor;
-      while (
-        cursor < tagEnd &&
-        !isAdminHtmlSpace(sourceHtml[cursor]) &&
-        sourceHtml[cursor] !== "=" &&
-        sourceHtml[cursor] !== "/"
-      )
-        cursor += 1;
-      if (cursor === attributeNameStart) {
-        cursor += 1;
-        continue;
-      }
-      const attributeName = sourceHtml.slice(attributeNameStart, cursor).toLowerCase();
-      while (cursor < tagEnd && isAdminHtmlSpace(sourceHtml[cursor])) cursor += 1;
-      let attributeValue = "";
-      let quoted = false;
-      let valueStart = -1;
-      let valueEnd = -1;
-      if (sourceHtml[cursor] === "=") {
-        cursor += 1;
-        while (cursor < tagEnd && isAdminHtmlSpace(sourceHtml[cursor])) cursor += 1;
-        const quote = sourceHtml[cursor];
-        if (quote === '"' || quote === "'") {
-          quoted = true;
-          cursor += 1;
-          valueStart = cursor;
-          while (cursor < tagEnd && sourceHtml[cursor] !== quote) cursor += 1;
-          valueEnd = cursor;
-          attributeValue = sourceHtml.slice(valueStart, valueEnd);
-          if (cursor < tagEnd) cursor += 1;
-        } else {
-          valueStart = cursor;
-          while (cursor < tagEnd && !isAdminHtmlSpace(sourceHtml[cursor])) cursor += 1;
-          valueEnd = cursor;
-          attributeValue = sourceHtml.slice(valueStart, valueEnd);
-        }
-      }
-      if (!attributes.has(attributeName))
-        attributes.set(attributeName, {
-          value: attributeValue,
-          quoted,
-          valueStart,
-          valueEnd,
-        });
-    }
-    return {
-      tagName,
-      attributes,
-      start: tagStart,
-      tagEnd,
-    };
-  }
-  // 大小写不敏感地找闭合标签，且不为整份文档复制 toLowerCase()（700KB 级 index.html 每次遍历都要复制一次）。
-  const adminHtmlClosingTagPatterns = new Map();
-  function getAdminHtmlClosingTagPattern(tagName) {
-    let pattern = adminHtmlClosingTagPatterns.get(tagName);
-    if (!pattern) {
-      pattern = new RegExp(`</${escapeRegexForRoute(tagName)}(?=[ \\t\\n\\f\\r/>]|$)`, "gi");
-      adminHtmlClosingTagPatterns.set(tagName, pattern);
-    }
-    pattern.lastIndex = 0;
-    return pattern;
-  }
-  function findAdminHtmlClosingTag(sourceHtml, tagName, contentStart) {
-    const pattern = getAdminHtmlClosingTagPattern(tagName);
-    pattern.lastIndex = contentStart;
-    const match = pattern.exec(sourceHtml);
-    if (!match) return null;
-    const tagEnd = findAdminHtmlTagEnd(sourceHtml, match.index + match[0].length);
-    if (tagEnd < 0) return null;
-    return {
-      start: match.index,
-      tagEnd,
-    };
-  }
-  function* iterateAdminHtmlOpeningTags(html = "") {
-    const sourceHtml = String(html || "");
-    let cursor = 0;
-    while (cursor < sourceHtml.length) {
-      const tagStart = sourceHtml.indexOf("<", cursor);
-      if (tagStart < 0) return;
-      if (sourceHtml.startsWith("<!--", tagStart)) {
-        const commentEnd = sourceHtml.indexOf("-->", tagStart + 4);
-        cursor = commentEnd < 0 ? sourceHtml.length : commentEnd + 3;
-        continue;
-      }
-      const nextCharacter = sourceHtml[tagStart + 1] || "";
-      if (nextCharacter === "!" || nextCharacter === "?" || nextCharacter === "/") {
-        const tagEnd = findAdminHtmlTagEnd(sourceHtml, tagStart + 2);
-        if (tagEnd < 0) return;
-        cursor = tagEnd + 1;
-        continue;
-      }
-      const openingTag = parseAdminHtmlOpeningTag(sourceHtml, tagStart);
-      if (!openingTag) {
-        if (/[A-Za-z]/.test(nextCharacter)) return;
-        cursor = tagStart + 1;
-        continue;
-      }
-      const contentStart = openingTag.tagEnd + 1;
-      const closingTag = ADMIN_HTML_SKIPPED_CONTENT_TAGS.has(openingTag.tagName)
-        ? findAdminHtmlClosingTag(sourceHtml, openingTag.tagName, contentStart)
-        : null;
-      const contentEnd = closingTag ? closingTag.start : contentStart;
-      cursor = closingTag ? closingTag.tagEnd + 1 : contentStart;
-      yield {
-        ...openingTag,
-        contentStart,
-        contentEnd:
-          closingTag || !ADMIN_HTML_SKIPPED_CONTENT_TAGS.has(openingTag.tagName)
-            ? contentEnd
-            : sourceHtml.length,
-        contentTagEnd: closingTag ? closingTag.tagEnd : -1,
-        contentClosed:
-          Boolean(closingTag) || !ADMIN_HTML_SKIPPED_CONTENT_TAGS.has(openingTag.tagName),
-      };
-      if (ADMIN_HTML_SKIPPED_CONTENT_TAGS.has(openingTag.tagName) && !closingTag) return;
-    }
-  }
-  function injectMarkupIntoHtmlDocument(html = "", markup = "") {
-    const sourceHtml = String(html || "");
-    const injectedMarkup = String(markup || "");
-    if (!sourceHtml || !injectedMarkup) return sourceHtml;
-    let bodyInsertIndex = -1;
-    for (const openingTag of iterateAdminHtmlOpeningTags(sourceHtml)) {
-      if (openingTag.tagName === "head") {
-        const insertIndex = openingTag.tagEnd + 1;
-        return `${sourceHtml.slice(0, insertIndex)}${injectedMarkup}${sourceHtml.slice(insertIndex)}`;
-      }
-      if (openingTag.tagName === "body" && bodyInsertIndex < 0)
-        bodyInsertIndex = openingTag.tagEnd + 1;
-    }
-    if (bodyInsertIndex >= 0)
-      return `${sourceHtml.slice(0, bodyInsertIndex)}${injectedMarkup}${sourceHtml.slice(bodyInsertIndex)}`;
-    return `${injectedMarkup}${sourceHtml}`;
-  }
-  function ensureAdminRemoteTailwindConfigGlobal(html = "") {
-    const sourceHtml = String(html || "");
-    if (!sourceHtml) return sourceHtml;
-    let configScriptStart = -1;
-    for (const openingTag of iterateAdminHtmlOpeningTags(sourceHtml)) {
-      if (openingTag.tagName !== "script" || !openingTag.contentClosed) continue;
-      if (openingTag.attributes.get("id")?.value === "admin-tailwind-prelude") return sourceHtml;
-      if (configScriptStart >= 0 || openingTag.attributes.has("src")) continue;
-      const scriptBody = sourceHtml.slice(openingTag.contentStart, openingTag.contentEnd);
-      if (/\btailwind\s*\.\s*config\s*=/i.test(scriptBody)) configScriptStart = openingTag.start;
-    }
-    if (configScriptStart < 0) return sourceHtml;
-    return `${sourceHtml.slice(0, configScriptStart)}${ADMIN_REMOTE_TAILWIND_PRELUDE_HTML}${sourceHtml.slice(configScriptStart)}`;
-  }
-  function applyAdminRemoteBootstrapMarkup(html = "", bootstrapJson = "{}") {
-    const sourceHtml = ensureAdminRemoteTailwindConfigGlobal(String(html || ""));
-    if (!sourceHtml) return sourceHtml;
-    const bootstrapScriptMarkup = buildAdminRemoteBootstrapScriptMarkup(bootstrapJson);
-    let bootstrapScript = null;
-    let loaderScript = null;
-    for (const openingTag of iterateAdminHtmlOpeningTags(sourceHtml)) {
-      if (openingTag.tagName !== "script" || !openingTag.contentClosed) continue;
-      const scriptId = String(openingTag.attributes.get("id")?.value || "").trim();
-      if (
-        scriptId === "admin-bootstrap" &&
-        String(openingTag.attributes.get("type")?.value || "")
-          .trim()
-          .toLowerCase() === "application/json"
-      )
-        bootstrapScript = openingTag;
-      else if (scriptId === "admin-bootstrap-loader") loaderScript = openingTag;
-    }
-    if (bootstrapScript && bootstrapScript.contentTagEnd >= bootstrapScript.tagEnd) {
-      const before = sourceHtml.slice(0, bootstrapScript.start);
-      const after = sourceHtml.slice(bootstrapScript.contentTagEnd + 1);
-      return `${before}${bootstrapScriptMarkup}${loaderScript ? "" : ADMIN_REMOTE_BOOTSTRAP_LOADER_HTML}${after}`;
-    }
-    if (loaderScript)
-      return `${sourceHtml.slice(0, loaderScript.start)}${bootstrapScriptMarkup}${sourceHtml.slice(loaderScript.start)}`;
-    return injectMarkupIntoHtmlDocument(sourceHtml, buildAdminRemoteBootstrapMarkup(bootstrapJson));
-  }
-  function getAdminRemoteShellAssetReference(openingTag) {
-    const tagName = String(openingTag?.tagName || "")
-      .trim()
-      .toLowerCase();
-    let attributeName = "";
-    let assetKind = "";
-    if (tagName === "script" && openingTag.attributes?.has("src")) {
-      attributeName = "src";
-      assetKind = "script";
-    } else if (tagName === "link" && openingTag.attributes?.has("href")) {
-      const relTokens = new Set(
-        String(openingTag.attributes.get("rel")?.value || "")
-          .trim()
-          .toLowerCase()
-          .split(/\s+/)
-          .filter(Boolean),
-      );
-      const preloadKind = String(openingTag.attributes.get("as")?.value || "")
-        .trim()
-        .toLowerCase();
-      if (relTokens.has("stylesheet")) assetKind = "css";
-      else if (relTokens.has("modulepreload")) assetKind = "script";
-      else if ((relTokens.has("preload") || relTokens.has("prefetch")) && preloadKind === "style")
-        assetKind = "css";
-      else if ((relTokens.has("preload") || relTokens.has("prefetch")) && preloadKind === "script")
-        assetKind = "script";
-      if (assetKind) attributeName = "href";
-    }
-    if (!attributeName || !assetKind) return null;
-    const attribute = openingTag.attributes.get(attributeName);
-    const valueStart = Number(attribute?.valueStart);
-    const valueEnd = Number(attribute?.valueEnd);
-    if (
-      !Number.isInteger(valueStart) ||
-      !Number.isInteger(valueEnd) ||
-      valueStart < 0 ||
-      valueEnd < valueStart
-    )
-      return null;
-    return {
-      rawValue: String(attribute?.value || ""),
-      assetKind,
-      valueStart,
-      valueEnd,
-    };
-  }
-  function collectAdminRemoteShellAssetReferences(html = "") {
-    const references = [];
-    for (const openingTag of iterateAdminHtmlOpeningTags(html)) {
-      const reference = getAdminRemoteShellAssetReference(openingTag);
-      if (reference) references.push(reference);
-    }
-    return references;
-  }
-  function hasAdminRemoteShellImportMap(html = "") {
-    for (const openingTag of iterateAdminHtmlOpeningTags(html)) {
-      if (openingTag.tagName !== "script") continue;
-      if (
-        String(openingTag.attributes.get("type")?.value || "")
-          .trim()
-          .toLowerCase() === "importmap"
-      )
-        return true;
-    }
-    return false;
-  }
-  function extractAdminRemoteShellAssetDescriptors(html = "", baseUrl = "") {
-    const sourceHtml = String(html || "");
-    if (!sourceHtml) return [];
-    let resolvedBaseUrl = null;
-    try {
-      resolvedBaseUrl = new URL(String(baseUrl || "").trim());
-    } catch {
-      resolvedBaseUrl = null;
-    }
-    const assetDescriptors = [];
-    for (const reference of collectAdminRemoteShellAssetReferences(sourceHtml)) {
-      const rawAssetUrl = String(reference.rawValue || "").trim();
-      if (!rawAssetUrl || /^data:/i.test(rawAssetUrl) || /^javascript:/i.test(rawAssetUrl))
-        continue;
-      try {
-        const normalizedAssetUrl = resolvedBaseUrl
-          ? new URL(rawAssetUrl, resolvedBaseUrl).toString()
-          : new URL(rawAssetUrl).toString();
-        assetDescriptors.push({
-          rawValue: rawAssetUrl,
-          normalizedUrl: normalizedAssetUrl,
-          assetKind: reference.assetKind,
-        });
-      } catch {
-        continue;
-      }
-    }
-    return assetDescriptors.filter(
-      (item, index, list) =>
-        list.findIndex((candidate) => candidate.normalizedUrl === item.normalizedUrl) === index,
-    );
-  }
-  function extractAdminRemoteShellAssetUrls(html = "", baseUrl = "") {
-    return extractAdminRemoteShellAssetDescriptors(html, baseUrl).map((item) => item.normalizedUrl);
-  }
-  function escapeRegexForRoute(value = "") {
-    return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-  function buildAdminReleaseVendorAssetKey(assetUrl = "", assetKind = "") {
-    const normalizedAssetUrl = String(assetUrl || "").trim();
-    const normalizedAssetKind =
-      String(assetKind || "")
-        .trim()
-        .toLowerCase() === "css"
-        ? "css"
-        : "js";
-    if (!normalizedAssetUrl) return "";
-    return `${hashStableText(normalizedAssetUrl)}.${normalizedAssetKind}`;
-  }
-  function buildAdminReleaseVendorProxyPath(adminPath = "/admin", releaseTag = "", assetKey = "") {
-    const normalizedAdminPath =
-      sanitizeProxyPath(adminPath || "/admin").replace(/\/+$/, "") || "/admin";
-    const normalizedReleaseTag = normalizeGithubReleaseRefValue(releaseTag);
-    const normalizedAssetKey = String(assetKey || "").trim();
-    if (!normalizedReleaseTag || !normalizedAssetKey) return "";
-    return `${normalizedAdminPath}/${shell.ADMIN_RELEASE_PROXY_PATH_SEGMENT}/${encodeURIComponent(normalizedReleaseTag)}/${shell.ADMIN_RELEASE_VENDOR_PATH_SEGMENT}/${encodeURIComponent(normalizedAssetKey)}`;
-  }
-  function buildAdminReleaseVendorManifest(html = "", options = {}) {
-    const entries = extractAdminRemoteShellAssetDescriptors(
-      html,
-      options.baseUrl || options.sourceUrl || "",
-    )
-      .map((item) => ({
-        assetKey: buildAdminReleaseVendorAssetKey(item.normalizedUrl, item.assetKind),
-        assetKind: item.assetKind,
-        upstreamUrl: item.normalizedUrl,
-      }))
-      .filter((item) => item.assetKey && item.upstreamUrl)
-      .filter(
-        (item, index, list) =>
-          list.findIndex((candidate) => candidate.assetKey === item.assetKey) === index,
-      );
-    return {
-      version: 1,
-      releaseTag: normalizeGithubReleaseRefValue(options.releaseTag),
-      sourceUrl: normalizeHttpUrl(options.sourceUrl || options.baseUrl || ""),
-      entries,
-    };
-  }
-  function rewriteAdminRemoteShellAssetUrlsToProxy(html = "", manifest = {}, options = {}) {
-    const sourceHtml = String(html || "");
-    if (!sourceHtml) return sourceHtml;
-    const adminPath = String(options.adminPath || "/admin").trim() || "/admin";
-    const releaseTag = normalizeGithubReleaseRefValue(options.releaseTag);
-    const entryMap = new Map(
-      (Array.isArray(manifest?.entries) ? manifest.entries : []).map((item) => [
-        String(item?.upstreamUrl || "").trim(),
-        String(item?.assetKey || "").trim(),
-      ]),
-    );
-    if (!releaseTag || entryMap.size === 0) return sourceHtml;
-    let resolvedBaseUrl = null;
-    try {
-      resolvedBaseUrl = new URL(String(options.baseUrl || options.sourceUrl || "").trim());
-    } catch {
-      resolvedBaseUrl = null;
-    }
-    const replacements = [];
-    for (const reference of collectAdminRemoteShellAssetReferences(sourceHtml)) {
-      const rawValue = String(reference.rawValue || "").trim();
-      if (!rawValue || /^data:/i.test(rawValue) || /^javascript:/i.test(rawValue)) continue;
-      try {
-        const normalizedAssetUrl = resolvedBaseUrl
-          ? new URL(rawValue, resolvedBaseUrl).toString()
-          : new URL(rawValue).toString();
-        const assetKey = entryMap.get(normalizedAssetUrl);
-        const proxyPath = buildAdminReleaseVendorProxyPath(adminPath, releaseTag, assetKey);
-        if (!assetKey || !proxyPath) continue;
-        replacements.push({
-          start: reference.valueStart,
-          end: reference.valueEnd,
-          value: proxyPath,
-        });
-      } catch {
-        continue;
-      }
-    }
-    let rewrittenHtml = sourceHtml;
-    for (const replacement of replacements.sort((left, right) => right.start - left.start))
-      rewrittenHtml = `${rewrittenHtml.slice(0, replacement.start)}${replacement.value}${rewrittenHtml.slice(replacement.end)}`;
-    return rewrittenHtml;
-  }
-  function normalizeAdminReleaseVendorManifestRecord(record = {}) {
-    const rawRecord = isPlainObject(record) ? record : {};
-    return {
-      version: Number(rawRecord.version) || 1,
-      releaseTag: normalizeGithubReleaseRefValue(rawRecord.releaseTag),
-      sourceUrl: normalizeHttpUrl(rawRecord.sourceUrl),
-      entries: (Array.isArray(rawRecord.entries) ? rawRecord.entries : [])
-        .map((item) => ({
-          assetKey: String(item?.assetKey || "").trim(),
-          assetKind:
-            String(item?.assetKind || "")
-              .trim()
-              .toLowerCase() === "css"
-              ? "css"
-              : "script",
-          upstreamUrl: normalizeHttpUrl(item?.upstreamUrl),
-        }))
-        .filter((item) => item.assetKey && item.upstreamUrl),
-    };
-  }
-  function isMutableJsdelivrGithubAssetUrl(assetUrl = "") {
-    let parsedUrl = null;
-    try {
-      parsedUrl = new URL(String(assetUrl || "").trim());
-    } catch {
-      return false;
-    }
-    const assetHostname = parsedUrl.hostname.replace(/\.+$/, "");
-    if (!/(^|\.)jsdelivr\.net$/i.test(assetHostname)) return false;
-    if (!/^\/gh\/[^/]+\/[^/]+\//i.test(parsedUrl.pathname)) return false;
-    const matchedRef = parsedUrl.pathname.match(/^\/gh\/[^/]+\/[^@/]+@([^/]+)\//i);
-    if (!matchedRef) return true;
-    const ref = decodeURIComponent(String(matchedRef[1] || "").trim());
-    if (!ref) return true;
-    if (/^[0-9a-f]{7,40}$/i.test(ref)) return false;
-    if (/^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/i.test(ref)) return false;
-    return true;
-  }
-  function collectAdminInlineDynamicImports(scriptBody = "") {
-    const source = String(scriptBody || "");
-    const imports = [];
-    const isIdentifierPart = (character = "") => /[A-Za-z0-9_$]/.test(character);
-    const skipTrivia = (startIndex) => {
-      let cursor = startIndex;
-      while (cursor < source.length) {
-        if (/\s/.test(source[cursor])) {
-          cursor += 1;
-          continue;
-        }
-        if (source.startsWith("//", cursor)) {
-          const lineEnd = source.indexOf("\n", cursor + 2);
-          cursor = lineEnd < 0 ? source.length : lineEnd + 1;
-          continue;
-        }
-        if (source.startsWith("/*", cursor)) {
-          const commentEnd = source.indexOf("*/", cursor + 2);
-          cursor = commentEnd < 0 ? source.length : commentEnd + 2;
-          continue;
-        }
-        break;
-      }
-      return cursor;
-    };
-    // 用 indexOf 跳点：逐字符 startsWith 会让 640KB 内联脚本的扫描退化成纯 JS 字符循环（实测 1.7ms/次）。
-    // "import" 无自重叠（没有真前缀等于真后缀），命中后从 cursor + 6 继续不会漏匹配。
-    let cursor = source.indexOf("import");
-    while (cursor >= 0) {
-      if (!isIdentifierPart(source[cursor - 1]) && !isIdentifierPart(source[cursor + 6])) {
-        let previous = cursor - 1;
-        while (previous >= 0 && /\s/.test(source[previous])) previous -= 1;
-        const callStart = skipTrivia(cursor + 6);
-        if (source[previous] !== "." && source[callStart] === "(")
-          imports.push({
-            index: cursor,
-            reference: source.slice(cursor, callStart + 1),
-          });
-      }
-      cursor = source.indexOf("import", cursor + 6);
-    }
-    return imports;
-  }
-  function hasAdminRemoteShellInlineDynamicImport(html = "") {
-    const sourceHtml = String(html || "");
-    for (const openingTag of iterateAdminHtmlOpeningTags(sourceHtml)) {
-      if (openingTag.tagName !== "script" || !openingTag.contentClosed) continue;
-      if (openingTag.attributes.get("src")?.value) continue;
-      const scriptType = String(openingTag.attributes.get("type")?.value || "")
-        .trim()
-        .toLowerCase()
-        .split(";")[0];
-      if (
-        scriptType &&
-        ![
-          "module",
-          "text/javascript",
-          "application/javascript",
-          "text/ecmascript",
-          "application/ecmascript",
-        ].includes(scriptType)
-      )
-        continue;
-      if (
-        collectAdminInlineDynamicImports(
-          sourceHtml.slice(openingTag.contentStart, openingTag.contentEnd),
-        ).length > 0
-      )
-        return true;
-    }
-    return false;
-  }
-  function getAdminRemoteShellAssetPolicyViolations(html = "", baseUrl = "") {
-    const assetDescriptors = extractAdminRemoteShellAssetDescriptors(html, baseUrl);
-    const violations = [];
-    if (hasAdminRemoteShellImportMap(html))
-      violations.push(
-        "远端 index.html 不允许 importmap；所有运行时依赖必须通过显式 script/link 标签交付",
-      );
-    if (hasAdminRemoteShellInlineDynamicImport(html))
-      violations.push(
-        "index.html 不允许 inline 动态 import()；所有运行时依赖必须通过显式 script/link 标签交付",
-      );
-    for (const descriptor of assetDescriptors) {
-      const rawAssetUrl = String(descriptor?.rawValue || "").trim();
-      const assetUrl = String(descriptor?.normalizedUrl || "").trim();
-      let assetHostname = "";
-      let assetPathname = "";
-      try {
-        const parsedAssetUrl = new URL(assetUrl);
-        assetHostname = parsedAssetUrl.hostname.replace(/\.+$/, "").toLowerCase();
-        assetPathname = parsedAssetUrl.pathname;
-      } catch {}
-      if (!/^(?:https?:)?\/\//i.test(rawAssetUrl)) {
-        violations.push(`远端 index.html 不允许相对或本地 bundle 资源：${rawAssetUrl}`);
-        continue;
-      }
-      if (assetHostname === "esm.sh" || assetHostname.endsWith(".esm.sh")) {
-        violations.push(`esm.sh 资产不再允许：${assetUrl}`);
-        continue;
-      }
-      if (assetHostname === "raw.githubusercontent.com") {
-        violations.push(`raw.githubusercontent.com 资产不再允许：${assetUrl}`);
-        continue;
-      }
-      if (
-        assetHostname === "github.com" &&
-        /^\/[^/]+\/[^/]+\/releases\/download\//i.test(assetPathname)
-      ) {
-        violations.push(`浏览器直连 GitHub Release 资产不再允许：${assetUrl}`);
-        continue;
-      }
-    }
-    return violations;
-  }
-  function hasAdminRemoteShellAppRoot(html = "") {
-    for (const openingTag of iterateAdminHtmlOpeningTags(html)) {
-      if (ADMIN_HTML_SKIPPED_CONTENT_TAGS.has(openingTag.tagName)) continue;
-      const idAttribute = openingTag.attributes.get("id");
-      if (idAttribute?.quoted && idAttribute.value === "app") return true;
-    }
-    return false;
-  }
-  function hasAdminRemoteShellRuntimeEnhancements(html = "") {
-    let styleFound = false;
-    let scriptFound = false;
-    for (const openingTag of iterateAdminHtmlOpeningTags(html)) {
-      if (!openingTag.attributes.has("data-admin-runtime-enhancements")) continue;
-      if (openingTag.tagName === "style") styleFound = true;
-      else if (openingTag.tagName === "script") scriptFound = true;
-      if (styleFound && scriptFound) return true;
-    }
-    return false;
-  }
-  function hasAdminRemoteShellHtmlDocument(html = "") {
-    const normalizedHtml = String(html || "").trim();
-    if (!normalizedHtml) return false;
-    return /<!doctype\s+html\b/i.test(normalizedHtml) || /<html\b/i.test(normalizedHtml);
-  }
-  function isAcceptedAdminHtmlDocumentContentType(contentType = "", htmlDocumentDetected = false) {
-    const normalizedContentType = String(contentType || "")
-      .trim()
-      .toLowerCase();
-    if (!normalizedContentType) return true;
-    if (
-      normalizedContentType.includes("text/html") ||
-      normalizedContentType.includes("application/xhtml+xml")
-    )
-      return true;
-    if (!htmlDocumentDetected) return false;
-    return (
-      normalizedContentType.startsWith("text/plain") ||
-      normalizedContentType.startsWith("application/octet-stream")
-    );
-  }
-  function buildAdminRemoteShellVariantEtag(options = {}) {
-    const bootstrap = isPlainObject(options.bootstrap) ? options.bootstrap : {};
-    const initHealth = isPlainObject(options.initHealth)
-      ? options.initHealth
-      : isPlainObject(bootstrap.initHealth)
-        ? bootstrap.initHealth
-        : {};
-    return `admin-remote-shell-${hashStableText(
-      serializeConfigValue({
-        templateRevision: "admin-remote-shell",
-        sourceHash: hashStableText(String(options.sourceUrl || "").trim()),
-        originEtag: shell.normalizeEtagToken(options.originEtag || ""),
-        originLastModified: shell.normalizeAdminHttpDateHeader(options.originLastModified || ""),
-        htmlHash: hashStableText(String(options.html || "")),
-        variantSeed: shell.buildAdminHtmlVariantEtag(bootstrap, initHealth, "remote-admin-shell"),
-      }),
-    )}`;
-  }
-  return {
-    buildAdminRemoteBootstrapMarkup,
-    ADMIN_REMOTE_BOOTSTRAP_LOADER_HTML,
-    ADMIN_REMOTE_TAILWIND_PRELUDE_HTML,
-    ADMIN_HTML_SKIPPED_CONTENT_TAGS,
-    buildAdminRemoteBootstrapScriptMarkup,
-    isAdminHtmlSpace,
-    findAdminHtmlTagEnd,
-    parseAdminHtmlOpeningTag,
-    findAdminHtmlClosingTag,
-    iterateAdminHtmlOpeningTags,
-    injectMarkupIntoHtmlDocument,
-    ensureAdminRemoteTailwindConfigGlobal,
-    applyAdminRemoteBootstrapMarkup,
-    getAdminRemoteShellAssetReference,
-    collectAdminRemoteShellAssetReferences,
-    hasAdminRemoteShellImportMap,
-    extractAdminRemoteShellAssetDescriptors,
-    extractAdminRemoteShellAssetUrls,
-    escapeRegexForRoute,
-    buildAdminReleaseVendorAssetKey,
-    buildAdminReleaseVendorProxyPath,
-    buildAdminReleaseVendorManifest,
-    rewriteAdminRemoteShellAssetUrlsToProxy,
-    normalizeAdminReleaseVendorManifestRecord,
-    isMutableJsdelivrGithubAssetUrl,
-    collectAdminInlineDynamicImports,
-    hasAdminRemoteShellInlineDynamicImport,
-    getAdminRemoteShellAssetPolicyViolations,
-    hasAdminRemoteShellAppRoot,
-    hasAdminRemoteShellRuntimeEnhancements,
-    hasAdminRemoteShellHtmlDocument,
-    isAcceptedAdminHtmlDocumentContentType,
-    buildAdminRemoteShellVariantEtag,
-  };
+  if (configKey) cacheState.ProxyAccessRuleProfileCache.set(configKey, profile);
+  return profile;
 }
 //#endregion
 //#region worker/kernel/fetch.js
+const resolvedFetchRoutingByRequest = /* @__PURE__ */ new WeakMap();
 function fetchRequest(input, init) {
   return fetch(input, init);
 }
-//#endregion
-//#region worker/core/http-body.js
-function normalizeCaseInsensitiveObject(input = {}) {
-  const normalized = {};
-  if (!input || typeof input !== "object" || Array.isArray(input)) return normalized;
-  for (const [key, value] of Object.entries(input)) {
-    const normalizedKey = String(key || "")
-      .trim()
-      .toLowerCase();
-    if (!normalizedKey || normalized[normalizedKey] !== void 0) continue;
-    normalized[normalizedKey] = value;
-  }
-  return normalized;
+function buildNodeRouteContext(request, env) {
+  const requestUrl = new URL(request.url);
+  const requestHost = normalizeHostnameText(requestUrl.hostname);
+  const normalizedPathname = sanitizeProxyPath(requestUrl.pathname);
+  const pathnameLower = normalizedPathname.toLowerCase();
+  const adminPath = getAdminPath(env);
+  const adminPathLower = adminPath.toLowerCase();
+  const adminLoginPath = buildAdminLoginPath(adminPath);
+  const adminLoginPathLower = adminLoginPath.toLowerCase();
+  const initHealth = warnInitHealthOnce(env, {
+    adminPath,
+    loginPath: adminLoginPath,
+  });
+  const segments = normalizedPathname.split("/").filter(Boolean);
+  const rootRaw = segments[0] || "";
+  const root = safeDecodeSegment(rootRaw).toLowerCase();
+  return {
+    initHealth,
+    requestUrl,
+    requestHost,
+    configuredHost: resolveConfiguredHost(env),
+    configuredLegacyHost: resolveConfiguredLegacyHost(env),
+    normalizedPathname,
+    pathnameLower,
+    adminPath,
+    adminPathLower,
+    adminLoginPath,
+    adminLoginPathLower,
+    segments,
+    rootRaw,
+    root,
+  };
 }
-function getCaseInsensitivePayloadValue(payload = {}, names = []) {
-  const normalizedPayload = normalizeCaseInsensitiveObject(payload);
-  for (const name of Array.isArray(names) ? names : [names]) {
-    const key = String(name || "")
-      .trim()
-      .toLowerCase();
-    if (!key) continue;
-    const value = normalizedPayload[key];
-    if (value === void 0 || value === null || value === "") continue;
-    return value;
-  }
-  return "";
+function resolveHostRoutingState(routeContext = {}, runtimeConfig = {}) {
+  const { requestHost, configuredHost, configuredLegacyHost } = routeContext;
+  const isLegacyHostRequest = !!(
+    configuredLegacyHost &&
+    configuredLegacyHost !== configuredHost &&
+    requestHost === configuredLegacyHost
+  );
+  const hostPrefixProxyActive =
+    runtimeConfig?.enableHostPrefixProxy === true && !!configuredHost && !isLegacyHostRequest;
+  return {
+    isLegacyHostRequest,
+    hostPrefixProxyActive,
+    hostPrefixMatch: hostPrefixProxyActive
+      ? resolveHostPrefixMatch(requestHost, configuredHost)
+      : null,
+    isConfiguredHostSubdomain: !!(
+      hostPrefixProxyActive &&
+      requestHost !== configuredHost &&
+      requestHost.endsWith(`.${configuredHost}`)
+    ),
+  };
 }
 //#endregion
 //#region worker/features/config/cache.js
@@ -5124,8 +1613,6 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
         sourceType: "static_assets",
         routeState: "embedded_active",
         gateState: "shell_ready",
-        lifecycleState: "embedded_only",
-        embeddedFallbackState: "active",
         remoteCacheState: "bypassed",
         lastFetchStatus: "loaded",
         reason: "served_bundled_admin_shell",
@@ -5741,550 +2228,6 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
   };
 }
 //#endregion
-//#region worker/core/http.js
-function jsonHeaders(extra = {}) {
-  return {
-    ...SECURITY_RESPONSE_HEADERS,
-    ...corsHeaders,
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store, max-age=0",
-    ...extra,
-  };
-}
-function jsonResponse(payload, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: jsonHeaders(extraHeaders),
-  });
-}
-function jsonError(code, message, status = 400, details = null, extraHeaders = {}) {
-  const body = {
-    ok: false,
-    error: {
-      code,
-      message,
-    },
-  };
-  if (details !== null && details !== void 0) body.error.details = details;
-  return jsonResponse(body, status, extraHeaders);
-}
-async function normalizeJsonApiResponse(response) {
-  const headers = new Headers(response.headers || {});
-  headers.set("Content-Type", "application/json; charset=utf-8");
-  headers.set("Cache-Control", "no-store, max-age=0");
-  Object.entries(corsHeaders).forEach(([k, v]) => headers.set(k, v));
-  applySecurityHeaders(headers);
-  if (response.ok)
-    return new Response(response.body, {
-      status: response.status,
-      headers,
-    });
-  const bodyResult = await readResponseTextWithLimit(response, REMOTE_ERROR_RESPONSE_MAX_BYTES);
-  let payload = null;
-  const fallbackText = bodyResult.text;
-  try {
-    payload = JSON.parse(fallbackText);
-  } catch {}
-  const code =
-    payload?.error?.code ||
-    (typeof payload?.error === "string" ? payload.error.toUpperCase() : `HTTP_${response.status}`);
-  const message =
-    payload?.error?.message ||
-    payload?.message ||
-    (typeof payload?.error === "string"
-      ? payload.error
-      : fallbackText || response.statusText || "request_failed");
-  const details = payload?.error?.details ?? payload?.details ?? null;
-  return jsonError(code, message, response.status || 500, details);
-}
-//#endregion
-//#region worker/features/config/routing-model.js
-function normalizeRoutingDecisionMode(value = "") {
-  return String(value || "")
-    .trim()
-    .toLowerCase() === "simplified"
-    ? "simplified"
-    : "legacy";
-}
-function normalizeProtocolStrategy(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "balanced") return "balanced";
-  if (normalized === "aggressive") return "aggressive";
-  return "compat";
-}
-function resolveProtocolStrategyFromLegacyConfig(config = {}) {
-  const enableH2 = config?.enableH2 === true;
-  const enableH3 = config?.enableH3 === true;
-  if (!enableH2 && !enableH3) return "compat";
-  return config?.peakDowngrade === false ? "aggressive" : "balanced";
-}
-//#endregion
-//#region worker/features/maintenance/report-model.js
-var DAILY_TELEGRAM_REPORT_KIND_DEFINITIONS = Object.freeze([
-  {
-    kind: "summary",
-    configKey: "tgDailyReportSummaryEnabled",
-  },
-  {
-    kind: "kv",
-    configKey: "tgDailyReportKvEnabled",
-  },
-  {
-    kind: "d1",
-    configKey: "tgDailyReportD1Enabled",
-  },
-]);
-function normalizeDailyTelegramReportKind(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  return normalized === "summary" || normalized === "kv" || normalized === "d1" ? normalized : "";
-}
-function normalizeDailyTelegramReportKindList(values = []) {
-  const result = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const value of Array.isArray(values) ? values : [values]) {
-    const normalizedKind = normalizeDailyTelegramReportKind(value);
-    if (!normalizedKind || seen.has(normalizedKind)) continue;
-    seen.add(normalizedKind);
-    result.push(normalizedKind);
-  }
-  return result;
-}
-function hasExplicitDailyTelegramReportKindConfig(config = {}) {
-  return DAILY_TELEGRAM_REPORT_KIND_DEFINITIONS.some(({ configKey }) =>
-    hasOwnConfigKey(config, configKey),
-  );
-}
-function shouldUseLegacyDailyTelegramSummaryFallback(config = {}, sourceConfig = config) {
-  /** @type {DailyTelegramReportConfigLike} */
-  const safeConfig = config && typeof config === "object" ? config : {};
-  /** @type {DailyTelegramReportConfigLike} */
-  const safeSourceConfig = sourceConfig && typeof sourceConfig === "object" ? sourceConfig : {};
-  return (
-    safeConfig.tgDailyReportEnabled === true &&
-    !hasExplicitDailyTelegramReportKindConfig(safeSourceConfig)
-  );
-}
-function applyDailyTelegramReportKindCompat(config = {}, sourceConfig = {}) {
-  /** @type {DailyTelegramReportConfigLike} */
-  const safeConfig = config && typeof config === "object" ? config : {};
-  if (
-    shouldUseLegacyDailyTelegramSummaryFallback(
-      safeConfig,
-      sourceConfig && typeof sourceConfig === "object" ? sourceConfig : {},
-    )
-  ) {
-    safeConfig.tgDailyReportSummaryEnabled = true;
-    safeConfig.tgDailyReportKvEnabled = false;
-    safeConfig.tgDailyReportD1Enabled = false;
-    return safeConfig;
-  }
-  safeConfig.tgDailyReportSummaryEnabled = safeConfig.tgDailyReportSummaryEnabled === true;
-  safeConfig.tgDailyReportKvEnabled = safeConfig.tgDailyReportKvEnabled === true;
-  safeConfig.tgDailyReportD1Enabled = safeConfig.tgDailyReportD1Enabled === true;
-  return safeConfig;
-}
-function resolveDailyTelegramReportKinds(config = {}, sourceConfig = config, options = {}) {
-  const safeConfig = config && typeof config === "object" ? config : {};
-  const explicitKinds = normalizeDailyTelegramReportKindList(options?.reportKinds);
-  if (explicitKinds.length > 0) return explicitKinds;
-  const selectedKinds = DAILY_TELEGRAM_REPORT_KIND_DEFINITIONS.filter(
-    ({ configKey }) => safeConfig[configKey] === true,
-  ).map(({ kind }) => kind);
-  if (selectedKinds.length > 0) return selectedKinds;
-  if (
-    options?.fallbackAllWhenLegacy === true &&
-    shouldUseLegacyDailyTelegramSummaryFallback(safeConfig, sourceConfig)
-  )
-    return ["summary"];
-  return [];
-}
-function resolveRoutingDecisionMode(config = {}) {
-  return normalizeRoutingDecisionMode(config?.routingDecisionMode);
-}
-function normalizeNodeRoutingDecisionMode(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "legacy" || normalized === "simplified") return normalized;
-  return "inherit";
-}
-function resolveEffectiveRoutingDecisionMode(node = {}, currentConfig = {}) {
-  const nodeMode = normalizeNodeRoutingDecisionMode(node?.routingDecisionMode);
-  return nodeMode === "inherit" ? resolveRoutingDecisionMode(currentConfig) : nodeMode;
-}
-//#endregion
-//#region worker/features/proxy/transport/url-model.js
-function normalizePortText(value) {
-  const trimmed = String(value ?? "").trim();
-  if (!trimmed) return "";
-  if (!/^\d{1,5}$/.test(trimmed)) return null;
-  const port = Number(trimmed);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return String(port);
-}
-function getDefaultPortForProtocol(protocol) {
-  if (protocol === "http:") return "80";
-  if (protocol === "https:") return "443";
-  return "";
-}
-function buildUrlAuthSegment(url) {
-  const username = String(url?.username || "");
-  const password = String(url?.password || "");
-  if (!username && !password) return "";
-  return `${username}${password ? `:${password}` : ""}@`;
-}
-function serializeUrlWithPort(url, portValue = "") {
-  if (!(url instanceof URL)) return "";
-  const protocol = String(url.protocol || "")
-    .trim()
-    .toLowerCase();
-  if (!["http:", "https:"].includes(protocol)) return "";
-  const normalizedPort = normalizePortText(portValue);
-  if (normalizedPort === null) return "";
-  const hostname = String(url.hostname || "").trim();
-  if (!hostname) return "";
-  const pathname = String(url.pathname || "/") || "/";
-  const search = String(url.search || "");
-  const hash = String(url.hash || "");
-  return `${protocol}//${buildUrlAuthSegment(url)}${hostname}${normalizedPort ? `:${normalizedPort}` : ""}${pathname}${search}${hash}`.replace(
-    /\/$/,
-    "",
-  );
-}
-function normalizeTargetUrlWithPort(targetValue, portValue = "", fallbackPort = "") {
-  const rawTarget = String(targetValue || "").trim();
-  if (!rawTarget) return null;
-  try {
-    const url = new URL(rawTarget);
-    if (!["http:", "https:"].includes(url.protocol)) return null;
-    const explicitPort = normalizePortText(url.port);
-    const normalizedPort = normalizePortText(portValue);
-    const normalizedFallbackPort = normalizePortText(fallbackPort);
-    if (explicitPort === null || normalizedPort === null || normalizedFallbackPort === null)
-      return null;
-    return (
-      serializeUrlWithPort(
-        url,
-        explicitPort ||
-          normalizedPort ||
-          normalizedFallbackPort ||
-          getDefaultPortForProtocol(url.protocol),
-      ) || null
-    );
-  } catch {
-    return null;
-  }
-}
-function targetAuthorityHasExplicitPort(targetValue = "") {
-  const rawTarget = String(targetValue || "").trim();
-  if (!rawTarget) return false;
-  try {
-    const url = new URL(rawTarget);
-    if (!["http:", "https:"].includes(url.protocol)) return false;
-    const authorityMatch = rawTarget.match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i);
-    if (!authorityMatch) return false;
-    let authority = String(authorityMatch[1] || "");
-    const authIndex = authority.lastIndexOf("@");
-    if (authIndex >= 0) authority = authority.slice(authIndex + 1);
-    if (!authority) return false;
-    if (authority.startsWith("[")) {
-      const ipv6EndIndex = authority.indexOf("]");
-      if (ipv6EndIndex < 0) return false;
-      return /^:\d+$/.test(authority.slice(ipv6EndIndex + 1));
-    }
-    return /:\d+$/.test(authority);
-  } catch {
-    return false;
-  }
-}
-function targetNeedsDefaultPortCanonicalization(targetValue = "") {
-  const rawTarget = String(targetValue || "").trim();
-  if (!rawTarget) return false;
-  try {
-    const url = new URL(rawTarget);
-    if (!["http:", "https:"].includes(url.protocol)) return false;
-    return !targetAuthorityHasExplicitPort(rawTarget);
-  } catch {
-    return false;
-  }
-}
-function toGraphQLString(value) {
-  return JSON.stringify(String(value ?? ""));
-}
-//#endregion
-//#region worker/features/nodes/target-model.js
-function normalizeTargetBasePath(pathname = "/") {
-  const safePath = sanitizeProxyPath(pathname || "/");
-  if (safePath === "/") return "";
-  return safePath.replace(/\/+$/, "");
-}
-function createTargetRecord(targetInput) {
-  try {
-    const targetUrl = targetInput instanceof URL ? targetInput : new URL(String(targetInput || ""));
-    if (!["http:", "https:"].includes(targetUrl.protocol)) return null;
-    const originText = String(targetUrl.origin || "").trim();
-    if (!originText) return null;
-    const normalizedBasePath = normalizeTargetBasePath(targetUrl.pathname);
-    return {
-      targetUrl,
-      originText,
-      normalizedBasePath,
-      absoluteBasePrefix: `${originText}${normalizedBasePath}`,
-    };
-  } catch {
-    return null;
-  }
-}
-function buildTargetRecordKey(targetRecord) {
-  if (!isTargetRecord(targetRecord)) return "";
-  return String(targetRecord.absoluteBasePrefix || targetRecord.originText || "").trim();
-}
-function buildOrderedTargetSignatureFromRecords(targetRecords = []) {
-  return hashStableText(
-    serializeConfigValue(
-      (Array.isArray(targetRecords) ? targetRecords : [])
-        .map((record) => buildTargetRecordKey(record))
-        .filter(Boolean),
-    ),
-  );
-}
-function countDistinctTargetRecordKeys(targetRecords = []) {
-  return new Set(
-    (Array.isArray(targetRecords) ? targetRecords : [])
-      .map((record) => buildTargetRecordKey(record))
-      .filter(Boolean),
-  ).size;
-}
-function normalizeHedgeProbePath(value = "", fallback = Config.Defaults.HedgeProbePath) {
-  const rawValue =
-    String(value || fallback || "").trim() ||
-    String(fallback || "/emby/system/ping").trim() ||
-    "/emby/system/ping";
-  try {
-    return sanitizeProxyPath(new URL(rawValue, "https://hedge-probe.invalid").pathname || "/");
-  } catch {
-    return sanitizeProxyPath(rawValue);
-  }
-}
-function normalizeNodeHedgeProbePath(value = "") {
-  const rawValue = String(value || "").trim();
-  if (!rawValue) return "";
-  return normalizeHedgeProbePath(rawValue, Config.Defaults.HedgeProbePath);
-}
-function isTargetRecord(candidate) {
-  return (
-    !!candidate &&
-    typeof candidate === "object" &&
-    candidate.targetUrl instanceof URL &&
-    typeof candidate.originText === "string" &&
-    typeof candidate.normalizedBasePath === "string" &&
-    typeof candidate.absoluteBasePrefix === "string"
-  );
-}
-function normalizeSearchText(search = "") {
-  const text = String(search || "");
-  if (!text) return "";
-  return text.startsWith("?") ? text : `?${text}`;
-}
-function shouldUseSegmentFastUpstreamBuilder(method = "GET", requestTraits = {}, options = {}) {
-  const normalizedMethod = String(method || "GET").toUpperCase();
-  if (normalizedMethod !== "GET" && normalizedMethod !== "HEAD") return false;
-  if (requestTraits?.isSegment !== true) return false;
-  if (requestTraits?.isWsUpgrade === true) return false;
-  if (options.playbackRelayTargetUrl instanceof URL) return false;
-  if (options.protocolFallbackRetry === true) return false;
-  if (options.isExternalRedirect === true) return false;
-  return true;
-}
-//#endregion
-//#region worker/features/nodes/legacy-model.js
-var NODE_LEGACY_DIRECT_MODE_KEYS = ["proxyMode", "mode"];
-var NODE_LEGACY_DIRECT_BOOLEAN_KEYS = ["direct", "sourceDirect", "directSource", "direct2xx"];
-var NODE_LEGACY_METADATA_KEYS = ["wangpanMode", "videoThrottling", "interceptMs"];
-var PLAYBACK_RELAY_SEGMENT = "__playback-relay";
-var PLAYBACK_RELAY_QUERY_PARAM = "__pb_target";
-var PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM = "__pb_abs";
-var PROXY_LINK_VARIANT_SEGMENTS = Object.freeze({
-  main: "",
-  proxy_a: "__proxy-a",
-  proxy_b: "__proxy-b",
-});
-function collectLegacyNodeState(node = {}) {
-  const rawNode = node && typeof node === "object" && !Array.isArray(node) ? node : {};
-  const legacyKeysPresent = [];
-  let shouldAddToSourceDirectNodes = false;
-  const topLevelPort = normalizePortText(rawNode.port);
-  const linePortCount = Array.isArray(rawNode.lines)
-    ? rawNode.lines.reduce((count, line) => count + (normalizePortText(line?.port) ? 1 : 0), 0)
-    : 0;
-  const defaultPortLineCount =
-    Array.isArray(rawNode.lines) && rawNode.lines.length
-      ? rawNode.lines.reduce((count, line) => {
-          if (normalizePortText(line?.port) || topLevelPort) return count;
-          return count + (targetNeedsDefaultPortCanonicalization(line?.target) ? 1 : 0);
-        }, 0)
-      : topLevelPort
-        ? 0
-        : String(rawNode.target || "")
-            .split(",")
-            .map((item) => item.trim())
-            .filter(Boolean)
-            .reduce(
-              (count, target) => count + (targetNeedsDefaultPortCanonicalization(target) ? 1 : 0),
-              0,
-            );
-  for (const key of NODE_LEGACY_DIRECT_MODE_KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(rawNode, key)) continue;
-    legacyKeysPresent.push(key);
-    const normalizedMode = String(rawNode[key] || "")
-      .trim()
-      .toLowerCase();
-    if (["direct", "source-direct", "origin-direct", "node-direct"].includes(normalizedMode))
-      shouldAddToSourceDirectNodes = true;
-  }
-  for (const key of NODE_LEGACY_DIRECT_BOOLEAN_KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(rawNode, key)) continue;
-    legacyKeysPresent.push(key);
-    if (rawNode[key] === true) shouldAddToSourceDirectNodes = true;
-  }
-  for (const key of NODE_LEGACY_METADATA_KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(rawNode, key)) continue;
-    legacyKeysPresent.push(key);
-  }
-  return {
-    legacyKeysPresent: normalizeDistinctConfigKeyList(legacyKeysPresent),
-    shouldAddToSourceDirectNodes,
-    topLevelPortPresent: topLevelPort !== null && topLevelPort !== "",
-    linePortCount,
-    defaultPortNodePresent: defaultPortLineCount > 0,
-    defaultPortLineCount,
-  };
-}
-function resolveNodeVideoStreamPolicy(node, currentConfig = {}) {
-  const mode = readNodeMainVideoStreamMode(node);
-  return {
-    mode,
-    forceVideoDirect: mode === "direct",
-    forceVideoProxy: mode === "proxy",
-  };
-}
-function resolveDefaultNodeMediaAuthMode(currentConfig = {}) {
-  return normalizeDefaultMediaAuthMode(currentConfig?.defaultMediaAuthMode);
-}
-function resolveDefaultPlaybackInfoModeFromLegacyConfig(config = {}) {
-  if (hasOwnConfigKey(config, "defaultPlaybackInfoMode"))
-    return normalizeDefaultPlaybackInfoMode(config?.defaultPlaybackInfoMode);
-  if (Reflect.get(config, "playbackInfoAutoProxy") !== void 0)
-    return Reflect.get(config, "playbackInfoAutoProxy") !== false ? "rewrite" : "passthrough";
-  if (Reflect.get(config, "playbackInfoBlockWangpanProxy") !== void 0) return "rewrite";
-  return Config.Defaults.DefaultPlaybackInfoMode;
-}
-function resolveDefaultNodePlaybackInfoMode(currentConfig = {}) {
-  return normalizeDefaultPlaybackInfoMode(
-    resolveDefaultPlaybackInfoModeFromLegacyConfig(currentConfig),
-  );
-}
-function resolveDefaultNodeRealClientIpMode(currentConfig = {}) {
-  return normalizeDefaultRealClientIpMode(currentConfig?.defaultRealClientIpMode);
-}
-function resolveEffectiveNodeMediaAuthMode(node = {}, currentConfig = {}) {
-  const typedNode = node || {};
-  const nodeMode =
-    !!node &&
-    typeof node === "object" &&
-    Object.prototype.hasOwnProperty.call(node, "mediaAuthMode")
-      ? normalizeNodeMediaAuthMode(typedNode.mediaAuthMode)
-      : "auto";
-  return nodeMode === "inherit" ? resolveDefaultNodeMediaAuthMode(currentConfig) : nodeMode;
-}
-function resolveEffectiveNodePlaybackInfoMode(node = {}, currentConfig = {}) {
-  const typedNode = node || {};
-  const nodeMode =
-    !!node &&
-    typeof node === "object" &&
-    Object.prototype.hasOwnProperty.call(node, "playbackInfoMode")
-      ? normalizeNodePlaybackInfoMode(typedNode.playbackInfoMode)
-      : "inherit";
-  return nodeMode === "inherit" ? resolveDefaultNodePlaybackInfoMode(currentConfig) : nodeMode;
-}
-function resolveEffectiveNodeRealClientIpMode(node = {}, currentConfig = {}) {
-  const typedNode = node || {};
-  const nodeMode =
-    !!node &&
-    typeof node === "object" &&
-    Object.prototype.hasOwnProperty.call(node, "realClientIpMode")
-      ? normalizeNodeRealClientIpMode(typedNode.realClientIpMode)
-      : "forward";
-  return nodeMode === "inherit" ? resolveDefaultNodeRealClientIpMode(currentConfig) : nodeMode;
-}
-function resolveEffectiveNodeHedgeProbePath(node = {}, currentConfig = {}) {
-  const typedNode = node || {};
-  return (
-    (!!node &&
-    typeof node === "object" &&
-    Object.prototype.hasOwnProperty.call(node, "hedgeProbePath")
-      ? normalizeNodeHedgeProbePath(typedNode.hedgeProbePath)
-      : "") ||
-    normalizeHedgeProbePath(currentConfig?.hedgeProbePath, Config.Defaults.HedgeProbePath)
-  );
-}
-function getRealClientIpHeaderMode(modeOrNode) {
-  const nodeMode = normalizeDefaultRealClientIpMode(
-    typeof modeOrNode === "string" ? modeOrNode : modeOrNode?.realClientIpMode,
-  );
-  if (nodeMode === "forward") return "full";
-  if (nodeMode === "strip") return "real-ip-only";
-  if (nodeMode === "disable") return "none";
-  return "full";
-}
-function normalizeProxyLinkVariant(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "proxy_a" || normalized === "__proxy-a") return "proxy_a";
-  if (normalized === "proxy_b" || normalized === "__proxy-b") return "proxy_b";
-  return "main";
-}
-function getProxyLinkVariantSegment(linkVariant = "main") {
-  return PROXY_LINK_VARIANT_SEGMENTS[normalizeProxyLinkVariant(linkVariant)] || "";
-}
-function parseProxyLinkVariantSegment(segment = "") {
-  const normalized = String(segment || "")
-    .trim()
-    .toLowerCase();
-  if (!normalized) return "main";
-  if (normalized === PROXY_LINK_VARIANT_SEGMENTS.proxy_a) return "proxy_a";
-  if (normalized === PROXY_LINK_VARIANT_SEGMENTS.proxy_b) return "proxy_b";
-  return "main";
-}
-function consumeProxyLinkVariantPrefix(rawPath = "") {
-  const text = String(rawPath || "");
-  if (!text)
-    return {
-      linkVariant: "main",
-      remaining: "",
-      needsTrailingSlashRedirect: false,
-    };
-  const withLeadingSlash = text.startsWith("/") ? text : "/" + text;
-  const pathParts = withLeadingSlash.split("/");
-  const linkVariant = parseProxyLinkVariantSegment(safeDecodeSegment(pathParts[1] || ""));
-  if (linkVariant === "main")
-    return {
-      linkVariant,
-      remaining: sanitizeProxyPath(withLeadingSlash),
-      needsTrailingSlashRedirect: false,
-    };
-  return {
-    linkVariant,
-    remaining: sanitizeProxyPath("/" + pathParts.slice(2).join("/")),
-    needsTrailingSlashRedirect: pathParts.length === 2 && !withLeadingSlash.endsWith("/"),
-  };
-}
-//#endregion
 //#region worker/kernel/bindings.js
 function getKvBinding(env = {}) {
   return env.ENI_KV || env.KV || env.EMBY_KV || env.EMBY_PROXY || null;
@@ -6326,6 +2269,181 @@ async function signHmac(secret, data) {
     .replace(/\//g, "_")
     .replace(/=+$/, "");
 }
+function createTidyPlanTokenError(label) {
+  return (reason, details) => {
+    if (reason === "expired")
+      return createStructuredConfigError("TIDY_PLAN_STALE", `${label} tidy plan has expired`, 409, {
+        reason: "expired",
+        expiresAt: details?.expiresAt || 0,
+      });
+    const detail =
+      reason === "invalid_signature"
+        ? "signature is invalid"
+        : reason === "invalid_payload"
+          ? "payload is invalid"
+          : "is invalid";
+    return createStructuredConfigError(
+      "TIDY_PLAN_INVALID",
+      `${label} tidy plan token ${detail}`,
+      409,
+    );
+  };
+}
+async function signSignedPayloadToken(env, payload = {}, options = {}) {
+  const secret = String(env?.JWT_SECRET || "").trim();
+  if (!secret)
+    throw createStructuredConfigError(
+      "SERVER_MISCONFIGURED",
+      options.missingSecretMessage || "JWT_SECRET is required",
+      503,
+    );
+  const issuedAt = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
+  const ttlSeconds = Number.isFinite(Number(options.ttlSeconds))
+    ? Number(options.ttlSeconds)
+    : Math.max(60, Math.floor(Number(options.ttlMs) || 6e5) / 1e3);
+  const expiresAt = issuedAt + ttlSeconds;
+  const payloadPart = encodeBase64UrlUtf8(JSON.stringify({ ...payload, issuedAt, expiresAt }));
+  return {
+    token: `${payloadPart}.${await signHmac(secret, payloadPart)}`,
+    issuedAt,
+    expiresAt,
+  };
+}
+async function verifySignedPayloadToken(env, token = "", options = {}) {
+  const secret = String(env?.JWT_SECRET || "").trim();
+  const rawToken = String(token || "").trim();
+  if (!secret)
+    throw createStructuredConfigError(
+      "SERVER_MISCONFIGURED",
+      options.missingSecretMessage || "JWT_SECRET is required",
+      503,
+    );
+  const fail = (reason, details) => {
+    throw options.createError(reason, details);
+  };
+  const dotIndex = rawToken.indexOf(".");
+  if (dotIndex <= 0 || dotIndex === rawToken.length - 1) fail("invalid_token");
+  const payloadPart = rawToken.slice(0, dotIndex);
+  if (rawToken.slice(dotIndex + 1) !== (await signHmac(secret, payloadPart)))
+    fail("invalid_signature");
+  let payload = null;
+  try {
+    payload = JSON.parse(decodeBase64UrlUtf8(payloadPart));
+  } catch {
+    payload = null;
+  }
+  if (!isPlainObject(payload) || (options.isValidPayload && !options.isValidPayload(payload)))
+    fail("invalid_payload");
+  const nowSeconds = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
+  if (Number(payload.expiresAt) <= nowSeconds)
+    fail("expired", { expiresAt: Number(payload.expiresAt) || 0 });
+  return payload;
+}
+async function buildLegacyProxyContextCookieValue(
+  nodeName = "",
+  requestHost = "",
+  env = null,
+  options = {},
+) {
+  const normalizedNodeName = String(nodeName || "")
+    .trim()
+    .toLowerCase();
+  const normalizedRequestHost = normalizeHostnameText(requestHost);
+  const jwtSecret = String(env?.JWT_SECRET || "").trim();
+  if (!normalizedNodeName || !normalizedRequestHost || !jwtSecret) return "";
+  const issuedAt = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
+  const maxAgeSec = Math.max(1, Math.trunc(Number(options.maxAgeSec) || 86400));
+  const payloadPart = encodeBase64UrlUtf8(
+    JSON.stringify({
+      v: 1,
+      node: normalizedNodeName,
+      host: normalizedRequestHost,
+      iat: issuedAt,
+      exp: issuedAt + maxAgeSec,
+    }),
+  );
+  if (!payloadPart) return "";
+  const signature = await signHmac(jwtSecret, payloadPart);
+  if (!signature) return "";
+  return `${payloadPart}.${signature}`;
+}
+async function parseLegacyProxyContextCookieValue(cookieValue = "", env = null, options = {}) {
+  const rawCookieValue = String(cookieValue || "").trim();
+  const jwtSecret = String(env?.JWT_SECRET || "").trim();
+  if (!rawCookieValue)
+    return {
+      ok: false,
+      reason: "missing_cookie",
+    };
+  if (!jwtSecret)
+    return {
+      ok: false,
+      reason: "missing_secret",
+    };
+  const dotIndex = rawCookieValue.indexOf(".");
+  if (dotIndex <= 0 || dotIndex === rawCookieValue.length - 1)
+    return {
+      ok: false,
+      reason: "malformed_cookie",
+    };
+  const payloadPart = rawCookieValue.slice(0, dotIndex);
+  const signaturePart = rawCookieValue.slice(dotIndex + 1);
+  const expectedSignature = await signHmac(jwtSecret, payloadPart);
+  if (!expectedSignature || signaturePart !== expectedSignature)
+    return {
+      ok: false,
+      reason: "bad_signature",
+    };
+  let parsedPayload = null;
+  try {
+    parsedPayload = JSON.parse(decodeBase64UrlUtf8(payloadPart));
+  } catch {
+    return {
+      ok: false,
+      reason: "malformed_payload",
+    };
+  }
+  const payload = {
+    v: Number(parsedPayload?.v) || 0,
+    node: String(parsedPayload?.node || "")
+      .trim()
+      .toLowerCase(),
+    host: normalizeHostnameText(parsedPayload?.host || ""),
+    iat: Math.max(0, Math.floor(Number(parsedPayload?.iat) || 0)),
+    exp: Math.max(0, Math.floor(Number(parsedPayload?.exp) || 0)),
+  };
+  if (
+    payload.v !== 1 ||
+    !payload.node ||
+    !payload.host ||
+    !payload.iat ||
+    !payload.exp ||
+    payload.exp <= payload.iat
+  )
+    return {
+      ok: false,
+      reason: "invalid_payload",
+      payload,
+    };
+  const requestHost = normalizeHostnameText(options.requestHost || "");
+  if (requestHost && payload.host !== requestHost)
+    return {
+      ok: false,
+      reason: "host_mismatch",
+      payload,
+    };
+  const nowSeconds = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
+  if (payload.exp <= nowSeconds)
+    return {
+      ok: false,
+      reason: "expired",
+      payload,
+    };
+  return {
+    ok: true,
+    payload,
+  };
+}
 var AdminConsoleFacade = class {
   constructor({
     actionHandlers,
@@ -6349,29 +2467,18 @@ var AdminConsoleFacade = class {
   }
 
   async handle(request, env, ctx) {
-    const routeContext = this.#buildFetchRouteContext(request, env);
-    const { requestHost, configuredHost, configuredLegacyHost } = routeContext;
+    const cached = resolvedFetchRoutingByRequest.get(request);
+    const matchedCached = cached?.env === env ? cached : null;
+    const routeContext = matchedCached?.routeContext || buildNodeRouteContext(request, env);
     const requestMethod = request.method;
     const isGetOrHead = requestMethod === "GET" || requestMethod === "HEAD";
     if (isGetOrHead && routeContext.pathnameLower === "/favicon.ico")
       return this.#renderFavicon(requestMethod);
-    const runtimeConfig = await this.configReader.getRuntimeConfig(env);
-    const isLegacyHostRequest = !!(
-      configuredLegacyHost &&
-      configuredLegacyHost !== configuredHost &&
-      requestHost === configuredLegacyHost
-    );
-    const hostPrefixProxyActive =
-      runtimeConfig.enableHostPrefixProxy === true && !!configuredHost && !isLegacyHostRequest;
-    const hostPrefixMatch = hostPrefixProxyActive
-      ? resolveHostPrefixMatch(requestHost, configuredHost)
-      : null;
-    const isConfiguredHostSubdomain = !!(
-      hostPrefixProxyActive &&
-      requestHost !== configuredHost &&
-      requestHost.endsWith(`.${configuredHost}`)
-    );
-    if (hostPrefixMatch || isConfiguredHostSubdomain) return null;
+    const runtimeConfig =
+      matchedCached?.runtimeConfig || (await this.configReader.getRuntimeConfig(env));
+    const hostRouting =
+      matchedCached?.hostRouting || resolveHostRoutingState(routeContext, runtimeConfig);
+    if (hostRouting.hostPrefixMatch || hostRouting.isConfiguredHostSubdomain) return null;
     if (requestMethod === "GET" && routeContext.normalizedPathname === "/")
       return this.#renderLandingPage(env, routeContext.initHealth);
     const adminReleaseVendorRoute = isGetOrHead
@@ -6541,40 +2648,6 @@ var AdminConsoleFacade = class {
       status,
       { mergeOriginVary: true },
     );
-  }
-
-  #buildFetchRouteContext(request, env) {
-    const requestUrl = new URL(request.url);
-    const requestHost = normalizeHostnameText(requestUrl.hostname);
-    const normalizedPathname = sanitizeProxyPath(requestUrl.pathname);
-    const pathnameLower = normalizedPathname.toLowerCase();
-    const adminPath = getAdminPath(env);
-    const adminPathLower = adminPath.toLowerCase();
-    const adminLoginPath = buildAdminLoginPath(adminPath);
-    const adminLoginPathLower = adminLoginPath.toLowerCase();
-    const initHealth = warnInitHealthOnce(env, {
-      adminPath,
-      loginPath: adminLoginPath,
-    });
-    const segments = normalizedPathname.split("/").filter(Boolean);
-    const rootRaw = segments[0] || "";
-    const root = safeDecodeSegment(rootRaw).toLowerCase();
-    return {
-      initHealth,
-      requestUrl,
-      requestHost,
-      configuredHost: resolveConfiguredHost(env),
-      configuredLegacyHost: resolveConfiguredLegacyHost(env),
-      normalizedPathname,
-      pathnameLower,
-      adminPath,
-      adminPathLower,
-      adminLoginPath,
-      adminLoginPathLower,
-      segments,
-      rootRaw,
-      root,
-    };
   }
 
   async #handleLogin(request, env) {
@@ -6749,1167 +2822,6 @@ var AdminConsoleFacade = class {
   }
 };
 //#endregion
-//#region worker/features/observability/log-model.js
-function classifyLogResourceScope(requestPath = "", category = "") {
-  const path = String(requestPath || "")
-    .trim()
-    .toLowerCase();
-  const normalizedCategory = String(category || "")
-    .trim()
-    .toLowerCase();
-  if (
-    normalizedCategory === "image" ||
-    path.includes("/images/") ||
-    path.includes("/emby/covers/") ||
-    /\.(jpe?g|png|webp|gif)(?:$|[?#])/.test(path)
-  )
-    return "image_poster";
-  if (path.includes("/sessions/playing") || path.includes("/playbackinfo")) return "playback_info";
-  if (path.includes("/users/authenticate")) return "auth";
-  if (
-    path.includes("/items/") ||
-    path.includes("/shows/") ||
-    path.includes("/movies/") ||
-    path.includes("/users/")
-  )
-    return "media_metadata";
-  return normalizedCategory || "api";
-}
-// 访问日志是否会被真正写入。Logger.record 与调用方前置判定共用这一处条件，
-// 避免调用方先构造 detailJson 再被 record 丢弃。logEnabled 的队列清理副作用留在 record 里。
-// statusFinal=false 用于响应体托管（流式）的调用点：那里状态码可能在流结束后才变成错误，
-// 只按与状态无关的资源类别过滤，避免漏掉流中途变错误的日志。
-function shouldWriteAccessLog(runtimeConfig = {}, logMeta = {}, options = {}) {
-  if (logMeta.requestMethod === "OPTIONS") return false;
-  const resourceScope = classifyLogResourceScope(logMeta.requestPath, logMeta.category);
-  if (resourceScope === "image_poster" && runtimeConfig?.logWriteImagePoster !== true) return false;
-  if (resourceScope === "media_metadata" && runtimeConfig?.logWriteMediaMetadata !== true)
-    return false;
-  if (options.statusFinal === false) return true;
-  const statusCode = Number(logMeta.statusCode) || 0;
-  if (normalizeLogWriteMode(runtimeConfig?.logWriteMode) === "error")
-    if (statusCode < 400 || statusCode >= 600) return false;
-  return true;
-}
-function isPlaybackInfoLogRequest(requestPath = "", category = "") {
-  return classifyLogResourceScope(requestPath, category) === "playback_info";
-}
-function isVideoStreamLogRequest(requestPath = "", category = "") {
-  const path = String(requestPath || "")
-    .trim()
-    .toLowerCase();
-  const normalizedCategory = String(category || "")
-    .trim()
-    .toLowerCase();
-  if (
-    normalizedCategory === "stream" ||
-    normalizedCategory === "segment" ||
-    normalizedCategory === "manifest"
-  )
-    return true;
-  return (
-    /\/stream(?:$|[/?])/.test(path) ||
-    path.includes("/master.m3u8") ||
-    /\/videos\/[^/]+\/(?:original|download|file)(?:$|[/?])/.test(path) ||
-    /\/items\/[^/]+\/download(?:$|[/?])/.test(path) ||
-    path.includes("static=true") ||
-    path.includes("download=true")
-  );
-}
-function normalizePrewarmDepth(value) {
-  return String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_") === "poster_manifest"
-    ? "poster_manifest"
-    : "poster";
-}
-function normalizeLogSearchMode(value) {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized === "fts") return "fts";
-  if (normalized === "like") return "like";
-  return Config.Defaults.LogSearchMode;
-}
-function normalizeLogWriteMode(value) {
-  if (
-    String(value || "")
-      .trim()
-      .toLowerCase() === "error"
-  )
-    return "error";
-  return Config.Defaults.LogWriteMode;
-}
-function normalizeLogRequestGroupFilter(value) {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
-  if (normalized === "playback" || normalized === "playback_info") return "playback_info";
-  if (normalized === "image") return "image";
-  if (normalized === "api") return "api";
-  if (normalized === "auth") return "auth";
-  return "";
-}
-function normalizeLogStatusGroupFilter(value) {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
-  if (normalized === "4xx" || normalized === "status_4xx") return "4xx";
-  if (normalized === "5xx" || normalized === "status_5xx") return "5xx";
-  return "";
-}
-function normalizeLogDeliveryModeFilter(value) {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
-  if (normalized === "direct") return "direct";
-  if (normalized === "proxy" || normalized === "proxied") return "proxy";
-  return "";
-}
-function normalizeProtocolFailureReason(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
-  if (normalized === "connect_timeout") return "connect_timeout";
-  if (normalized === "idle_timeout") return "idle_timeout";
-  if (normalized === "tls_handshake_failed") return "tls_handshake_failed";
-  if (normalized === "http_version_fallback") return "http_version_fallback";
-  if (normalized === "redirect_loop") return "redirect_loop";
-  if (normalized === "redirect_limit_exceeded") return "redirect_limit_exceeded";
-  if (normalized === "range_unsatisfied") return "range_unsatisfied";
-  if (normalized === "upstream_4xx") return "upstream_4xx";
-  if (normalized === "upstream_5xx") return "upstream_5xx";
-  if (normalized === "unknown_fetch_error") return "unknown_fetch_error";
-  return "";
-}
-var HTTP_STATUS_REASON_META = Object.freeze({
-  400: Object.freeze({
-    code: "bad_request",
-    text: "请求格式无效或参数不符合上游要求",
-  }),
-  401: Object.freeze({
-    code: "unauthorized",
-    text: "请求缺少有效身份凭证，或当前登录态已失效",
-  }),
-  403: Object.freeze({
-    code: "forbidden",
-    text: "请求已被识别，但当前账号、策略或源站规则拒绝访问",
-  }),
-  404: Object.freeze({
-    code: "not_found",
-    text: "请求路径或目标资源不存在",
-  }),
-  405: Object.freeze({
-    code: "method_not_allowed",
-    text: "当前请求方法不被目标接口允许",
-  }),
-  429: Object.freeze({
-    code: "too_many_requests",
-    text: "请求频率超过当前限流阈值，服务暂时拒绝继续处理",
-  }),
-  500: Object.freeze({
-    code: "internal_server_error",
-    text: "源站或代理在处理请求时发生内部错误",
-  }),
-  501: Object.freeze({
-    code: "not_implemented",
-    text: "源站或上游链路尚未实现当前请求所需能力",
-  }),
-  502: Object.freeze({
-    code: "bad_gateway",
-    text: "网关无法从上游获得有效响应，或源站当前不可达",
-  }),
-  503: Object.freeze({
-    code: "service_unavailable",
-    text: "源站暂时不可用，可能处于维护、重启或过载状态",
-  }),
-  504: Object.freeze({
-    code: "gateway_timeout",
-    text: "网关等待上游响应超时",
-  }),
-  505: Object.freeze({
-    code: "http_version_not_supported",
-    text: "目标链路不支持当前请求所使用的 HTTP 版本",
-  }),
-  520: Object.freeze({
-    code: "cf_unknown_origin_error",
-    text: "Cloudflare 已到达源站，但源站返回了无法归类的异常响应",
-  }),
-  521: Object.freeze({
-    code: "cf_web_server_down",
-    text: "Cloudflare 已到达源站网络，但源站拒绝连接或未监听目标端口",
-  }),
-  522: Object.freeze({
-    code: "cf_connection_timed_out",
-    text: "Cloudflare 与源站建立连接超时",
-  }),
-  523: Object.freeze({
-    code: "cf_origin_unreachable",
-    text: "Cloudflare 无法路由到源站网络，或源站 DNS/网络不可达",
-  }),
-  524: Object.freeze({
-    code: "cf_origin_timeout",
-    text: "Cloudflare 已与源站建立连接，但源站在超时窗口内未返回完整响应",
-  }),
-  525: Object.freeze({
-    code: "cf_ssl_handshake_failed",
-    text: "Cloudflare 与源站的 TLS 握手失败",
-  }),
-  526: Object.freeze({
-    code: "cf_invalid_ssl_certificate",
-    text: "Cloudflare 校验源站证书时判定该证书无效",
-  }),
-  530: Object.freeze({
-    code: "cf_origin_dns_error",
-    text: "源站 DNS 解析或 Cloudflare 到源站的访问链路存在致命错误",
-  }),
-});
-function resolveHttpStatusReasonMeta(statusCode) {
-  const normalizedStatus = Math.trunc(Number(statusCode) || 0);
-  if (!Number.isFinite(normalizedStatus) || normalizedStatus <= 0)
-    return {
-      code: null,
-      text: null,
-    };
-  const meta = HTTP_STATUS_REASON_META[normalizedStatus];
-  return meta
-    ? {
-        code: meta.code,
-        text: meta.text,
-      }
-    : {
-        code: null,
-        text: null,
-      };
-}
-function looksLikeFtsExpression(value) {
-  const text = String(value || "").trim();
-  if (!text) return false;
-  if (/\b(?:AND|OR|NOT|NEAR)\b/i.test(text)) return true;
-  if (/(?:^|\s)(?:node_name|request_path|user_agent|error_detail)\s*:/i.test(text)) return true;
-  if (/(?:^|\s)[^\s"]+\*/.test(text)) return true;
-  return /^"(?:[^"]|"")+"$/.test(text);
-}
-function quoteFtsTerm(term) {
-  return `"${String(term || "").replace(/"/g, '""')}"`;
-}
-function quoteFtsPrefixTerm(term) {
-  return `${quoteFtsTerm(term)}*`;
-}
-function normalizeFtsExpression(text) {
-  return String(text || "").replace(
-    /(^|\s)((?:node_name|request_path|user_agent|error_detail)\s*:\s*)([^"\s()]+)(?=\s|$)/gi,
-    (match, lead, prefix, value) => `${lead}${prefix}${quoteFtsTerm(value)}`,
-  );
-}
-function buildFtsMatchQuery(value) {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  if (looksLikeFtsExpression(text)) return normalizeFtsExpression(text);
-  return text
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((token) => quoteFtsPrefixTerm(token))
-    .join(" AND ");
-}
-function normalizeLogPageCursor(value = null) {
-  if (!value || typeof value !== "object") return null;
-  const timestamp = Math.floor(Number(value.timestamp));
-  const id = Math.floor(Number(value.id));
-  if (!Number.isFinite(timestamp) || !Number.isFinite(id) || timestamp < 0 || id < 0) return null;
-  return {
-    timestamp,
-    id,
-  };
-}
-function buildLogPageCursorFromRow(row = null) {
-  return normalizeLogPageCursor({
-    timestamp: Number(row?.timestamp),
-    id: Number(row?.id),
-  });
-}
-function quoteSqlIdentifier(name) {
-  return `"${String(name || "").replace(/"/g, '""')}"`;
-}
-function normalizeSqlIdentifierSearchText(sql) {
-  return String(sql || "")
-    .toLowerCase()
-    .replace(/["`[\]]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-//#endregion
-//#region worker/features/config/cloudflare-model.js
-function normalizeCloudflareQuotaPlanOverride(value = "") {
-  const normalizedValue = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalizedValue === "paid") return "paid";
-  if (normalizedValue === "free") return "free";
-  return "";
-}
-//#endregion
-//#region worker/features/config/dns-model.js
-function isEditableDnsRecordType(value = "") {
-  const upper = String(value || "")
-    .trim()
-    .toUpperCase();
-  return upper === "A" || upper === "AAAA" || upper === "CNAME";
-}
-function getDnsContentValidationError(type, content, options = {}) {
-  const nextType = String(type || "")
-    .trim()
-    .toUpperCase();
-  const nextContent = String(content || "").trim();
-  const allowCname = options.allowCname !== false;
-  if (!isEditableDnsRecordType(nextType)) return "Type 仅允许 A / AAAA / CNAME";
-  if (!allowCname && nextType === "CNAME") return "A 模式仅允许 A / AAAA";
-  if (!nextContent) return "Content 不能为空";
-  if (nextType === "A" && !isValidIpv4Address(nextContent))
-    return "A 记录 Content 必须是合法 IPv4 地址";
-  if (nextType === "AAAA" && !isValidIpv6Address(nextContent))
-    return "AAAA 记录 Content 必须是合法 IPv6 地址";
-  if (nextType === "CNAME") {
-    if (/\s/.test(nextContent)) return "CNAME 记录 Content 不能包含空格";
-    if (nextContent.length > 255) return "CNAME 记录 Content 过长";
-  }
-  return "";
-}
-function normalizeDnsFallbackCnameConfigValue(value = "") {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  return getDnsContentValidationError("CNAME", text) ? "" : text;
-}
-//#endregion
-//#region worker/features/config/schema.js
-var CONFIG_LEGACY_LOG_INCLUDE_FIELDS = ["logIncludeClientIp", "logIncludeColo", "logIncludeUa"];
-var CONFIG_RETIRED_FIELD_KEYS = [
-  "playbackInfoAutoProxy",
-  "playbackInfoBlockWangpanProxy",
-  "sameOriginRedirectProxy",
-  "externalRedirectProxy",
-  "clientVisibleSameOriginRedirects",
-  "clientVisibleExternalRedirects",
-  "clientVisibleRedirects",
-  "enableWangpanDirect",
-  "wangpandirect",
-  "tgDailyReportTime",
-];
-var CONFIG_SOURCE_DIRECT_NODE_ALIAS_FIELDS = ["directSourceNodes", "nodeDirectList"];
-var CONFIG_RETIRED_ALIAS_SOURCE_FIELDS = ["sourceSameOriginProxy", "forceExternalProxy"];
-var CONFIG_PROTOCOL_STRATEGY_LEGACY_FIELDS = ["enableH2", "enableH3", "peakDowngrade"];
-var CONFIG_LEGACY_MIGRATION_SOURCE_FIELDS = [
-  ...CONFIG_LEGACY_LOG_INCLUDE_FIELDS,
-  ...CONFIG_RETIRED_FIELD_KEYS,
-  ...CONFIG_SOURCE_DIRECT_NODE_ALIAS_FIELDS,
-  ...CONFIG_RETIRED_ALIAS_SOURCE_FIELDS,
-  ...CONFIG_PROTOCOL_STRATEGY_LEGACY_FIELDS,
-];
-var CONFIG_SANITIZE_RULES = {
-  allowedFields: [
-    "uiRadiusPx",
-    "adminUiSkin",
-    "settingsExperienceMode",
-    "indexUrl",
-    "cfQuotaPlanOverride",
-    "protocolStrategy",
-    "protocolFallback",
-    "enableHostPrefixProxy",
-    "enablePrewarm",
-    "prewarmDepth",
-    "prewarmCacheTtl",
-    "prewarmPrefetchBytes",
-    "disablePrewarmPrefetch",
-    "routingDecisionMode",
-    "playbackInfoCacheEnabled",
-    "playbackInfoCacheTtlSec",
-    "videoProgressForwardEnabled",
-    "videoProgressForwardIntervalSec",
-    "defaultPlaybackInfoMode",
-    "defaultRealClientIpMode",
-    "defaultMediaAuthMode",
-    "directStaticAssets",
-    "directHlsDash",
-    "multiLinkCopyPanelEnabled",
-    "dashboardShowD1WriteHotspot",
-    "dashboardShowKvD1Status",
-    "sourceDirectNodes",
-    "dnsDefaultFallbackCname",
-    "defaultHostPrefixCnameTarget",
-    "pingTimeout",
-    "pingCacheMinutes",
-    "hedgeFailoverEnabled",
-    "hedgeProbePreferGet",
-    "hedgeProbePath",
-    "hedgeProbeTimeoutMs",
-    "hedgeProbeParallelism",
-    "hedgeWaitTimeoutMs",
-    "hedgeLockTtlMs",
-    "hedgePreferredTtlSec",
-    "hedgeFailureCooldownSec",
-    "hedgeWakeJitterMs",
-    "upstreamTimeoutMs",
-    "upstreamRetryAttempts",
-    "geoAllowlist",
-    "geoBlocklist",
-    "ipBlacklist",
-    "rateLimitRpm",
-    "cacheTtlImages",
-    "corsOrigins",
-    "logEnabled",
-    "logSearchMode",
-    "logWriteMode",
-    "logWriteClientIp",
-    "logWriteColo",
-    "logWriteUa",
-    "logDisplayClientIp",
-    "logDisplayColo",
-    "logDisplayUa",
-    "logWriteImagePoster",
-    "logWriteMediaMetadata",
-    "logRetentionDays",
-    "logWriteDelayMinutes",
-    "logFlushCountThreshold",
-    "logBatchChunkSize",
-    "logBatchRetryCount",
-    "logBatchRetryBackoffMs",
-    "scheduledLeaseMs",
-    "scheduleUtcOffsetMinutes",
-    "tgDailyReportEnabled",
-    "tgDailyReportSummaryEnabled",
-    "tgDailyReportKvEnabled",
-    "tgDailyReportD1Enabled",
-    "tgDailyReportClockTimes",
-    "tgBotToken",
-    "tgChatId",
-    "tgAlertDroppedBatchThreshold",
-    "tgAlertFlushRetryThreshold",
-    "tgAlertOnScheduledFailure",
-    "tgAlertKvUsageEnabled",
-    "tgAlertKvUsageThresholdPercent",
-    "tgAlertD1UsageEnabled",
-    "tgAlertD1UsageThresholdPercent",
-    "tgAlertCooldownMinutes",
-    "jwtExpiryDays",
-    "cfAccountId",
-    "cfZoneId",
-    "cfApiToken",
-    "cfKvNamespaceId",
-    "cfD1DatabaseId",
-    "cfQuotaPlanCacheMinutes",
-    "tmdbApiReadToken",
-    "tmdbApiV3Key",
-    "tmdbLanguage",
-  ],
-  aliasFields: {},
-  trimFields: [
-    "tgBotToken",
-    "tgChatId",
-    "cfAccountId",
-    "cfZoneId",
-    "cfApiToken",
-    "cfKvNamespaceId",
-    "cfD1DatabaseId",
-    "tmdbApiReadToken",
-    "tmdbApiV3Key",
-    "tmdbLanguage",
-    "indexUrl",
-    "cfQuotaPlanOverride",
-    "corsOrigins",
-    "geoAllowlist",
-    "geoBlocklist",
-    "ipBlacklist",
-    "dnsDefaultFallbackCname",
-    "defaultHostPrefixCnameTarget",
-    "prewarmDepth",
-    "hedgeProbePath",
-    "logSearchMode",
-    "logWriteMode",
-    "routingDecisionMode",
-    "protocolStrategy",
-    "defaultPlaybackInfoMode",
-    "defaultRealClientIpMode",
-    "defaultMediaAuthMode",
-  ],
-  arrayNormalizers: {
-    sourceDirectNodes: "nodeNameList",
-  },
-  integerFields: {
-    logRetentionDays: {
-      fallback: Config.Defaults.LogRetentionDays,
-      min: 1,
-      max: Config.Defaults.LogRetentionDaysMax,
-    },
-    logFlushCountThreshold: {
-      fallback: Config.Defaults.LogFlushCountThreshold,
-      min: 1,
-      max: 5e3,
-    },
-    logBatchChunkSize: {
-      fallback: Config.Defaults.LogBatchChunkSize,
-      min: 1,
-      max: 100,
-    },
-    logBatchRetryCount: {
-      fallback: Config.Defaults.LogBatchRetryCount,
-      min: 0,
-      max: 5,
-    },
-    logBatchRetryBackoffMs: {
-      fallback: Config.Defaults.LogBatchRetryBackoffMs,
-      min: 0,
-      max: 5e3,
-    },
-    scheduledLeaseMs: {
-      fallback: Config.Defaults.ScheduledLeaseMs,
-      min: Config.Defaults.ScheduledLeaseMinMs,
-      max: 900 * 1e3,
-    },
-    uiRadiusPx: {
-      fallback: Config.Defaults.UiRadiusPx,
-      min: 0,
-      max: 48,
-    },
-    tgAlertDroppedBatchThreshold: {
-      fallback: Config.Defaults.TgAlertDroppedBatchThreshold,
-      min: 0,
-      max: 5e3,
-    },
-    tgAlertFlushRetryThreshold: {
-      fallback: Config.Defaults.TgAlertFlushRetryThreshold,
-      min: 0,
-      max: 10,
-    },
-    tgAlertKvUsageThresholdPercent: {
-      fallback: Config.Defaults.TgAlertKvUsageThresholdPercent,
-      min: 1,
-      max: 100,
-    },
-    tgAlertD1UsageThresholdPercent: {
-      fallback: Config.Defaults.TgAlertD1UsageThresholdPercent,
-      min: 1,
-      max: 100,
-    },
-    tgAlertCooldownMinutes: {
-      fallback: Config.Defaults.TgAlertCooldownMinutes,
-      min: 1,
-      max: 1440,
-    },
-    cacheTtlImages: {
-      fallback: Config.Defaults.CacheTtlImagesDays,
-      min: 0,
-      max: 365,
-    },
-    pingTimeout: {
-      fallback: Config.Defaults.PingTimeoutMs,
-      min: 1e3,
-      max: 18e4,
-    },
-    pingCacheMinutes: {
-      fallback: Config.Defaults.PingCacheMinutes,
-      min: 0,
-      max: 1440,
-    },
-    hedgeProbeTimeoutMs: {
-      fallback: Config.Defaults.HedgeProbeTimeoutMs,
-      min: 250,
-      max: 1e4,
-    },
-    hedgeProbeParallelism: {
-      fallback: Config.Defaults.HedgeProbeParallelism,
-      min: 1,
-      max: 2,
-    },
-    hedgeWaitTimeoutMs: {
-      fallback: Config.Defaults.HedgeWaitTimeoutMs,
-      min: 250,
-      max: 1e4,
-    },
-    hedgeLockTtlMs: {
-      fallback: Config.Defaults.HedgeLockTtlMs,
-      min: 1e3,
-      max: 1e4,
-    },
-    hedgePreferredTtlSec: {
-      fallback: Config.Defaults.HedgePreferredTtlSec,
-      min: 30,
-      max: 3600,
-    },
-    hedgeFailureCooldownSec: {
-      fallback: Config.Defaults.HedgeFailureCooldownSec,
-      min: 1,
-      max: 300,
-    },
-    hedgeWakeJitterMs: {
-      fallback: Config.Defaults.HedgeWakeJitterMs,
-      min: 0,
-      max: 1e3,
-    },
-    cfQuotaPlanCacheMinutes: {
-      fallback: Config.Defaults.CfQuotaPlanCacheMinutes,
-      min: 1,
-      max: 1440,
-    },
-    upstreamTimeoutMs: {
-      fallback: Config.Defaults.UpstreamTimeoutMs,
-      min: 0,
-      max: 18e4,
-    },
-    upstreamRetryAttempts: {
-      fallback: Config.Defaults.UpstreamRetryAttempts,
-      min: 0,
-      max: 3,
-    },
-    prewarmCacheTtl: {
-      fallback: Config.Defaults.PrewarmCacheTtl,
-      min: 0,
-      max: 3600,
-    },
-    prewarmPrefetchBytes: {
-      fallback: Config.Defaults.PrewarmPrefetchBytes,
-      min: 0,
-      max: METADATA_PREWARM_MAX_PREFETCH_BYTES,
-    },
-    playbackInfoCacheTtlSec: {
-      fallback: Config.Defaults.PlaybackInfoCacheTtlSec,
-      min: 0,
-      max: 60,
-    },
-    videoProgressForwardIntervalSec: {
-      fallback: Config.Defaults.VideoProgressForwardIntervalSec,
-      min: 0,
-      max: 60,
-    },
-    scheduleUtcOffsetMinutes: {
-      fallback: Config.Defaults.ScheduleUtcOffsetMinutes,
-      min: -720,
-      max: 840,
-    },
-  },
-  numberFields: {
-    logWriteDelayMinutes: {
-      fallback: Config.Defaults.LogFlushDelayMinutes,
-      min: 0,
-      max: 1440,
-    },
-  },
-  booleanTrueFields: [
-    "protocolFallback",
-    "enablePrewarm",
-    "playbackInfoCacheEnabled",
-    "videoProgressForwardEnabled",
-    "hedgeProbePreferGet",
-    "logEnabled",
-    "logWriteClientIp",
-    "logWriteColo",
-    "logWriteUa",
-    "logDisplayClientIp",
-    "logDisplayColo",
-    "logDisplayUa",
-  ],
-  booleanFalseFields: [
-    "tgAlertOnScheduledFailure",
-    "tgAlertKvUsageEnabled",
-    "tgAlertD1UsageEnabled",
-    "tgDailyReportEnabled",
-    "tgDailyReportSummaryEnabled",
-    "tgDailyReportKvEnabled",
-    "tgDailyReportD1Enabled",
-    "directStaticAssets",
-    "directHlsDash",
-    "multiLinkCopyPanelEnabled",
-    "dashboardShowD1WriteHotspot",
-    "dashboardShowKvD1Status",
-    "enableHostPrefixProxy",
-    "hedgeFailoverEnabled",
-    "disablePrewarmPrefetch",
-    "logWriteImagePoster",
-    "logWriteMediaMetadata",
-  ],
-};
-function applyConfigRuleAliases(config = {}, rules = {}) {
-  for (const [targetKey, sourceKeys] of Object.entries(rules.aliasFields || {})) {
-    if (config[targetKey] !== void 0 && config[targetKey] !== null) continue;
-    if (!Array.isArray(sourceKeys)) continue;
-    for (const sourceKey of sourceKeys) {
-      if (config[sourceKey] === void 0 || config[sourceKey] === null) continue;
-      config[targetKey] = config[sourceKey];
-      break;
-    }
-  }
-  return config;
-}
-function filterConfigAllowedFields(config = {}, rules = {}) {
-  const allowedFields = Array.isArray(rules.allowedFields) ? rules.allowedFields : [];
-  if (!allowedFields.length) return config;
-  const filtered = {};
-  for (const key of allowedFields) {
-    if (!Object.prototype.hasOwnProperty.call(config, key)) continue;
-    filtered[key] = config[key];
-  }
-  return filtered;
-}
-function sanitizeConfigWithRules(input = {}, rules = CONFIG_SANITIZE_RULES, helpers = {}) {
-  let config = input && typeof input === "object" && !Array.isArray(input) ? { ...input } : {};
-  config = applyConfigRuleAliases(config, rules);
-  for (const key of rules.trimFields || []) {
-    if (config[key] === void 0 || config[key] === null) continue;
-    config[key] = String(config[key]).trim();
-  }
-  for (const [key, normalizerName] of Object.entries(rules.arrayNormalizers || {})) {
-    if (!Array.isArray(config[key])) continue;
-    if (normalizerName === "nodeNameList" && typeof helpers.normalizeNodeNameList === "function")
-      config[key] = helpers.normalizeNodeNameList(config[key]);
-  }
-  for (const [key, rule] of Object.entries(rules.integerFields || {}))
-    config[key] = clampIntegerConfig(config[key], rule.fallback, rule.min, rule.max);
-  for (const [key, rule] of Object.entries(rules.numberFields || {}))
-    config[key] = clampNumberConfig(config[key], rule.fallback, rule.min, rule.max);
-  for (const key of rules.booleanTrueFields || []) config[key] = config[key] !== false;
-  for (const key of rules.booleanFalseFields || []) config[key] = config[key] === true;
-  return filterConfigAllowedFields(config, rules);
-}
-//#endregion
-//#region worker/features/config/model.js
-function migrateRuntimeConfigLegacyAliases(input = {}) {
-  const rawConfig = input && typeof input === "object" && !Array.isArray(input) ? input : {};
-  const migratedConfig = { ...rawConfig };
-  let migrated = false;
-  const legacyKeysPresent = [];
-  const migratedConfigKeys = [];
-  const migratedKeyMap = {};
-  for (const legacyKey of CONFIG_LEGACY_MIGRATION_SOURCE_FIELDS) {
-    if (!Object.prototype.hasOwnProperty.call(rawConfig, legacyKey)) continue;
-    legacyKeysPresent.push(legacyKey);
-  }
-  const pushMigratedKey = (sourceKey, targetKey) => {
-    const normalizedSource = String(sourceKey || "").trim();
-    const normalizedTarget = String(targetKey || "").trim();
-    if (!normalizedSource || !normalizedTarget) return;
-    migratedConfigKeys.push(normalizedTarget);
-    if (!migratedKeyMap[normalizedSource]) migratedKeyMap[normalizedSource] = [];
-    migratedKeyMap[normalizedSource].push(normalizedTarget);
-  };
-  if (!Object.prototype.hasOwnProperty.call(migratedConfig, "sourceDirectNodes"))
-    for (const sourceKey of CONFIG_SOURCE_DIRECT_NODE_ALIAS_FIELDS) {
-      if (!Object.prototype.hasOwnProperty.call(rawConfig, sourceKey)) continue;
-      migratedConfig.sourceDirectNodes = normalizeNodeNameList(rawConfig[sourceKey]);
-      migrated = true;
-      pushMigratedKey(sourceKey, "sourceDirectNodes");
-      break;
-    }
-  if (
-    !Object.prototype.hasOwnProperty.call(migratedConfig, "logWriteClientIp") &&
-    Reflect.get(rawConfig, "logIncludeClientIp") !== void 0
-  ) {
-    migratedConfig.logWriteClientIp = rawConfig.logIncludeClientIp !== false;
-    migrated = true;
-    pushMigratedKey("logIncludeClientIp", "logWriteClientIp");
-  }
-  if (
-    !Object.prototype.hasOwnProperty.call(migratedConfig, "logDisplayClientIp") &&
-    Reflect.get(rawConfig, "logIncludeClientIp") !== void 0
-  ) {
-    migratedConfig.logDisplayClientIp = rawConfig.logIncludeClientIp !== false;
-    migrated = true;
-    pushMigratedKey("logIncludeClientIp", "logDisplayClientIp");
-  }
-  if (
-    !Object.prototype.hasOwnProperty.call(migratedConfig, "logWriteColo") &&
-    Reflect.get(rawConfig, "logIncludeColo") !== void 0
-  ) {
-    migratedConfig.logWriteColo = rawConfig.logIncludeColo !== false;
-    migrated = true;
-    pushMigratedKey("logIncludeColo", "logWriteColo");
-  }
-  if (
-    !Object.prototype.hasOwnProperty.call(migratedConfig, "logDisplayColo") &&
-    Reflect.get(rawConfig, "logIncludeColo") !== void 0
-  ) {
-    migratedConfig.logDisplayColo = rawConfig.logIncludeColo !== false;
-    migrated = true;
-    pushMigratedKey("logIncludeColo", "logDisplayColo");
-  }
-  if (
-    !Object.prototype.hasOwnProperty.call(migratedConfig, "logWriteUa") &&
-    Reflect.get(rawConfig, "logIncludeUa") !== void 0
-  ) {
-    migratedConfig.logWriteUa = rawConfig.logIncludeUa !== false;
-    migrated = true;
-    pushMigratedKey("logIncludeUa", "logWriteUa");
-  }
-  if (
-    !Object.prototype.hasOwnProperty.call(migratedConfig, "logDisplayUa") &&
-    Reflect.get(rawConfig, "logIncludeUa") !== void 0
-  ) {
-    migratedConfig.logDisplayUa = rawConfig.logIncludeUa !== false;
-    migrated = true;
-    pushMigratedKey("logIncludeUa", "logDisplayUa");
-  }
-  if (!Object.prototype.hasOwnProperty.call(migratedConfig, "protocolStrategy")) {
-    let usedLegacyProtocolStrategy = false;
-    for (const sourceKey of CONFIG_PROTOCOL_STRATEGY_LEGACY_FIELDS) {
-      if (!Object.prototype.hasOwnProperty.call(rawConfig, sourceKey)) continue;
-      pushMigratedKey(sourceKey, "protocolStrategy");
-      usedLegacyProtocolStrategy = true;
-    }
-    if (usedLegacyProtocolStrategy) {
-      migratedConfig.protocolStrategy = resolveProtocolStrategyFromLegacyConfig(rawConfig);
-      migrated = true;
-    }
-  }
-  if (!Object.prototype.hasOwnProperty.call(migratedConfig, "defaultPlaybackInfoMode")) {
-    if (Reflect.get(rawConfig, "playbackInfoAutoProxy") !== void 0) {
-      migratedConfig.defaultPlaybackInfoMode =
-        resolveDefaultPlaybackInfoModeFromLegacyConfig(rawConfig);
-      migrated = true;
-      pushMigratedKey("playbackInfoAutoProxy", "defaultPlaybackInfoMode");
-    } else if (Reflect.get(rawConfig, "playbackInfoBlockWangpanProxy") !== void 0) {
-      migratedConfig.defaultPlaybackInfoMode =
-        resolveDefaultPlaybackInfoModeFromLegacyConfig(rawConfig);
-      migrated = true;
-      pushMigratedKey("playbackInfoBlockWangpanProxy", "defaultPlaybackInfoMode");
-    }
-  }
-  if (!Object.prototype.hasOwnProperty.call(migratedConfig, "tgDailyReportClockTimes")) {
-    migratedConfig.tgDailyReportClockTimes = normalizeScheduleClockTimeList(
-      Object.prototype.hasOwnProperty.call(rawConfig, "tgDailyReportTime")
-        ? rawConfig.tgDailyReportTime
-        : rawConfig.tgDailyReportClockTimes,
-      Config.Defaults.TgDailyReportClockTimes,
-    );
-    if (Object.prototype.hasOwnProperty.call(rawConfig, "tgDailyReportTime")) {
-      migrated = true;
-      pushMigratedKey("tgDailyReportTime", "tgDailyReportClockTimes");
-    }
-  }
-  for (const legacyKey of CONFIG_LEGACY_MIGRATION_SOURCE_FIELDS) {
-    if (!Object.prototype.hasOwnProperty.call(migratedConfig, legacyKey)) continue;
-    delete migratedConfig[legacyKey];
-    migrated = true;
-  }
-  return {
-    config: migratedConfig,
-    migrated,
-    legacyKeysPresent: normalizeDistinctConfigKeyList(legacyKeysPresent),
-    deletedLegacyFieldCount: normalizeDistinctConfigKeyList(legacyKeysPresent).length,
-    migratedConfigKeys: normalizeDistinctConfigKeyList(migratedConfigKeys),
-    migratedKeyMap: Object.fromEntries(
-      Object.entries(migratedKeyMap).map(([key, targets]) => [
-        key,
-        normalizeDistinctConfigKeyList(targets),
-      ]),
-    ),
-  };
-}
-function normalizeAdminUiSkin(value = "") {
-  return String(value || "")
-    .trim()
-    .toLowerCase() === "claude"
-    ? "claude"
-    : Config.Defaults.AdminUiSkin;
-}
-function sanitizeRuntimeConfig(input = {}) {
-  const { config: migratedRawConfig } = migrateRuntimeConfigLegacyAliases(
-    input && typeof input === "object" && !Array.isArray(input) ? input : {},
-  );
-  return sanitizeMigratedRuntimeConfig(migratedRawConfig);
-}
-function sanitizeMigratedRuntimeConfig(migratedRawConfig = {}) {
-  const sanitized = sanitizeConfigWithRules(
-    {
-      ...migratedRawConfig,
-      defaultPlaybackInfoMode: hasOwnConfigKey(migratedRawConfig, "defaultPlaybackInfoMode")
-        ? Reflect.get(migratedRawConfig, "defaultPlaybackInfoMode")
-        : resolveDefaultPlaybackInfoModeFromLegacyConfig(migratedRawConfig),
-      protocolStrategy: hasOwnConfigKey(migratedRawConfig, "protocolStrategy")
-        ? Reflect.get(migratedRawConfig, "protocolStrategy")
-        : resolveProtocolStrategyFromLegacyConfig(migratedRawConfig),
-    },
-    CONFIG_SANITIZE_RULES,
-    { normalizeNodeNameList },
-  );
-  sanitized.prewarmDepth = normalizePrewarmDepth(sanitized.prewarmDepth);
-  sanitized.hedgeProbePath = normalizeHedgeProbePath(
-    sanitized.hedgeProbePath,
-    Config.Defaults.HedgeProbePath,
-  );
-  sanitized.dnsDefaultFallbackCname = normalizeDnsFallbackCnameConfigValue(
-    sanitized.dnsDefaultFallbackCname,
-  );
-  sanitized.defaultHostPrefixCnameTarget = normalizeHostPrefixCnameTarget(
-    sanitized.defaultHostPrefixCnameTarget,
-  );
-  sanitized.settingsExperienceMode =
-    String(sanitized.settingsExperienceMode || "")
-      .trim()
-      .toLowerCase() === "expert"
-      ? "expert"
-      : "novice";
-  if (Object.prototype.hasOwnProperty.call(sanitized, "adminUiSkin"))
-    sanitized.adminUiSkin = normalizeAdminUiSkin(sanitized.adminUiSkin);
-  sanitized.cfQuotaPlanOverride = normalizeCloudflareQuotaPlanOverride(
-    sanitized.cfQuotaPlanOverride,
-  );
-  sanitized.logSearchMode = normalizeLogSearchMode(sanitized.logSearchMode);
-  sanitized.logWriteMode = normalizeLogWriteMode(sanitized.logWriteMode);
-  sanitized.routingDecisionMode = normalizeRoutingDecisionMode(sanitized.routingDecisionMode);
-  sanitized.protocolStrategy = normalizeProtocolStrategy(sanitized.protocolStrategy);
-  sanitized.defaultPlaybackInfoMode = normalizeDefaultPlaybackInfoMode(
-    sanitized.defaultPlaybackInfoMode,
-  );
-  sanitized.defaultRealClientIpMode = normalizeDefaultRealClientIpMode(
-    sanitized.defaultRealClientIpMode,
-  );
-  sanitized.defaultMediaAuthMode = normalizeDefaultMediaAuthMode(sanitized.defaultMediaAuthMode);
-  sanitized.scheduleUtcOffsetMinutes = normalizeScheduleUtcOffsetMinutes(
-    sanitized.scheduleUtcOffsetMinutes,
-  );
-  sanitized.tgDailyReportClockTimes = normalizeScheduleClockTimeList(
-    sanitized.tgDailyReportClockTimes,
-    Config.Defaults.TgDailyReportClockTimes,
-  );
-  const localIndexRevision = parseAdminLocalIndexSourceUrl(sanitized.indexUrl);
-  sanitized.indexUrl = localIndexRevision ? buildAdminLocalIndexSourceUrl(localIndexRevision) : "";
-  applyDailyTelegramReportKindCompat(sanitized, migratedRawConfig);
-  return sanitized;
-}
-var CONFIG_SECRET_FIELDS = ["cfApiToken", "tgBotToken", "tmdbApiReadToken", "tmdbApiV3Key"];
-function redactRuntimeConfigSecrets(input = {}) {
-  const config = sanitizeRuntimeConfig(input);
-  for (const field of CONFIG_SECRET_FIELDS) delete config[field];
-  return config;
-}
-function redactAdminRuntimeConfig(input = {}) {
-  const redacted = sanitizeRuntimeConfig(input);
-  return redacted;
-}
-// 备份与局部保存里缺失这些字段时沿用现有值：密钥不能被清空，皮肤也不该被旧备份重置。
-function mergeMissingConfigFields(input = {}, currentConfig = {}) {
-  const importedConfig = isPlainObject(input) ? { ...input } : {};
-  const current = sanitizeRuntimeConfig(currentConfig);
-  for (const field of CONFIG_SECRET_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(importedConfig, field)) continue;
-    if (String(current[field] || "").length > 0) importedConfig[field] = current[field];
-  }
-  if (!Object.prototype.hasOwnProperty.call(importedConfig, "adminUiSkin") && current.adminUiSkin)
-    importedConfig.adminUiSkin = current.adminUiSkin;
-  return importedConfig;
-}
-function mergeAdminSettingsRuntimeConfig(input = {}, currentConfig = {}) {
-  const merged = mergeMissingConfigFields(input, currentConfig);
-  const currentIndexRevision = parseAdminLocalIndexSourceUrl(
-    sanitizeRuntimeConfig(currentConfig).indexUrl,
-  );
-  merged.indexUrl = currentIndexRevision ? buildAdminLocalIndexSourceUrl(currentIndexRevision) : "";
-  return merged;
-}
-function assertExpectedRuntimeConfigRevision(expectedRevision = "", currentConfig = {}) {
-  const normalizedExpectedRevision = String(expectedRevision || "").trim();
-  if (!normalizedExpectedRevision) return;
-  const expectedHash = normalizedExpectedRevision.split(".").pop() || "";
-  const currentHash = hashStableText(serializeConfigValue(sanitizeRuntimeConfig(currentConfig)));
-  if (expectedHash === currentHash) return;
-  throw createStructuredConfigError(
-    "CONFIG_REVISION_CONFLICT",
-    "配置版本已变化，请刷新设置后重新提交",
-    409,
-    {
-      expectedRevision: normalizedExpectedRevision,
-      currentHash,
-    },
-  );
-}
-// 事故（2026-11-04）：管理端 bootstrap 还没结束时保存皮肤，payload 只带 adminUiSkin；
-// mergeMissingConfigFields 只回填密钥与皮肤，其余 80 余个字段被默认值补齐 —— 整份配置静默重置。
-// 下面按「当前非默认值 → 写入后默认值」统计这次写入会抹掉的字段，超过预算就拒绝，由调用方二次确认。
-var CONFIG_MASS_RESET_FIELD_BUDGET = 8;
-
-function collectConfigMassResetFields(currentConfig = {}, nextConfig = {}) {
-  const defaults = sanitizeRuntimeConfig({});
-  const current = sanitizeRuntimeConfig(currentConfig);
-  const resetFields = [];
-  for (const entry of getConfigDiffEntries(current, nextConfig)) {
-    const key = String(entry?.key || "");
-    if (!key) continue;
-    if (serializeConfigValue(entry.nextValue) !== serializeConfigValue(defaults[key])) continue;
-    if (serializeConfigValue(current[key]) === serializeConfigValue(defaults[key])) continue;
-    resetFields.push(key);
-  }
-  return resetFields.sort();
-}
-
-// 只返回字段名：重置清单会原样回给管理端让用户确认，不能带值（密钥就在同一份配置里）。
-function assertNoUnconfirmedConfigMassReset(payload = {}, currentConfig = {}, nextConfig = {}) {
-  const resetFields = collectConfigMassResetFields(currentConfig, nextConfig);
-  if (resetFields.length === 0) return resetFields;
-  if (payload?.confirmMassReset === true) return resetFields;
-  if (resetFields.length <= CONFIG_MASS_RESET_FIELD_BUDGET) return resetFields;
-  // 只记字段名与数量，值一个都不落——这几个字段里就有密钥。
-  logAdminEvent(
-    "config.write.rejected",
-    {
-      resetCount: resetFields.length,
-      budget: CONFIG_MASS_RESET_FIELD_BUDGET,
-      resetFields: resetFields.slice(0, 20),
-      mutationId: String(payload?.mutationId || ""),
-    },
-    "warn",
-  );
-  throw createStructuredConfigError(
-    "CONFIG_MASS_RESET_BLOCKED",
-    `本次保存会把 ${resetFields.length} 项设置恢复为默认值，已拦截：确认要重置请再次确认后提交`,
-    409,
-    {
-      resetCount: resetFields.length,
-      resetFields,
-      budget: CONFIG_MASS_RESET_FIELD_BUDGET,
-    },
-  );
-}
-function migrateLegacyRuntimeConfig(input = {}) {
-  const migrationState = migrateRuntimeConfigLegacyAliases(input);
-  return {
-    cleanedConfig: sanitizeMigratedRuntimeConfig(migrationState.config),
-    legacyKeysPresent: migrationState.legacyKeysPresent,
-    deletedLegacyFieldCount: migrationState.deletedLegacyFieldCount,
-    migratedConfigKeys: migrationState.migratedConfigKeys,
-    migratedKeyMap: migrationState.migratedKeyMap,
-  };
-}
-function buildRevisionValue(hash = "", updatedAt = "") {
-  const safeHash = String(hash || "").trim() || "empty";
-  return `${String(updatedAt || "").trim() || /* @__PURE__ */ new Date().toISOString()}.${safeHash}`;
-}
-function buildHashedMetaPayload(payload, extra = {}) {
-  const hash = hashStableText(serializeConfigValue(payload));
-  const updatedAt =
-    String(extra.updatedAt || "").trim() || /* @__PURE__ */ new Date().toISOString();
-  return {
-    ...extra,
-    hash,
-    updatedAt,
-    revision: buildRevisionValue(hash, updatedAt),
-  };
-}
-function getConfigDiffEntries(prevConfig = {}, nextConfig = {}) {
-  const prev = sanitizeRuntimeConfig(prevConfig);
-  const next = sanitizeRuntimeConfig(nextConfig);
-  const keys = [.../* @__PURE__ */ new Set([...Object.keys(prev), ...Object.keys(next)])].sort();
-  const entries = [];
-  for (const key of keys) {
-    if (serializeConfigValue(prev[key]) === serializeConfigValue(next[key])) continue;
-    entries.push({
-      key,
-      previousValue: prev[key],
-      nextValue: next[key],
-    });
-  }
-  return entries;
-}
-function collectPreviewSampleStrings(values = [], limit = 20) {
-  const maxItems = Math.max(1, Number(limit) || 20);
-  return [
-    ...new Set(
-      (Array.isArray(values) ? values : [values])
-        .map((value) => String(value ?? "").trim())
-        .filter(Boolean),
-    ),
-  ].slice(0, maxItems);
-}
-function createTidyPreviewGroup(key = "", label = "", values = [], options = {}) {
-  const samples = collectPreviewSampleStrings(values, options.limit);
-  const rawCount = Number(options.count);
-  const count = Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount)) : samples.length;
-  const note = String(options.note || "").trim();
-  return {
-    key: String(key || "").trim(),
-    label: String(label || "").trim(),
-    count,
-    countIsLowerBound: options.countIsLowerBound === true,
-    samples,
-    truncated: count > samples.length,
-    note,
-  };
-}
-function pushTidyPreviewGroup(
-  groups,
-  enabled,
-  key = "",
-  label = "",
-  values = [],
-  count = 0,
-  note = "",
-) {
-  if (!enabled) return groups;
-  groups.push(
-    createTidyPreviewGroup(key, label, values, {
-      count,
-      note,
-    }),
-  );
-  return groups;
-}
-function buildKvTidyFieldGroups(payload = {}) {
-  const fieldGroups = [];
-  const configFieldTargets = normalizeDistinctConfigKeyList(payload.configFieldTargets || []);
-  if (configFieldTargets.length > 0) {
-    const configNoteParts = [];
-    if (payload.sourceDirectNodesFromLegacyNodes === true)
-      configNoteParts.push("包含节点遗留直连标记折叠进 sourceDirectNodes");
-    fieldGroups.push(
-      createTidyPreviewGroup("config_current_fields", "全局设置当前字段", configFieldTargets, {
-        count: configFieldTargets.length,
-        note: configNoteParts.join("；") || "会把旧版配置别名收敛到当前 schema。",
-      }),
-    );
-  }
-  const migratedTopLevelPortNodeCount = Math.max(
-    0,
-    Math.floor(Number(payload.migratedTopLevelPortNodeCount) || 0),
-  );
-  const migratedLinePortCount = Math.max(0, Math.floor(Number(payload.migratedLinePortCount) || 0));
-  const migratedDefaultPortNodeCount = Math.max(
-    0,
-    Math.floor(Number(payload.migratedDefaultPortNodeCount) || 0),
-  );
-  const migratedDefaultPortLineCount = Math.max(
-    0,
-    Math.floor(Number(payload.migratedDefaultPortLineCount) || 0),
-  );
-  if (
-    migratedTopLevelPortNodeCount > 0 ||
-    migratedLinePortCount > 0 ||
-    migratedDefaultPortNodeCount > 0 ||
-    migratedDefaultPortLineCount > 0
-  ) {
-    const nodeNoteParts = [];
-    if (migratedTopLevelPortNodeCount > 0)
-      nodeNoteParts.push(`旧版顶层 node.port 节点 ${migratedTopLevelPortNodeCount} 个`);
-    if (migratedLinePortCount > 0)
-      nodeNoteParts.push(`旧版 lines[].port 线路 ${migratedLinePortCount} 条`);
-    if (migratedDefaultPortNodeCount > 0)
-      nodeNoteParts.push(`隐式默认端口节点 ${migratedDefaultPortNodeCount} 个`);
-    if (migratedDefaultPortLineCount > 0)
-      nodeNoteParts.push(`按协议补齐默认端口线路 ${migratedDefaultPortLineCount} 条`);
-    fieldGroups.push(
-      createTidyPreviewGroup("node_current_fields", "节点当前字段", ["lines[].target"], {
-        count: 1,
-        note: `会把端口统一收敛到当前字段。${nodeNoteParts.join("，")}。`,
-      }),
-    );
-  }
-  return fieldGroups;
-}
-function collectTidyPreviewNames(values = []) {
-  return (Array.isArray(values) ? values : []).map((value) => value?.name || value?.id);
-}
-//#endregion
 //#region worker/kernel/kv.js
 async function kvGetStrict(kv, key, options = {}) {
   if (!kv) return null;
@@ -8067,9 +2979,72 @@ async function getRuntimeConfigStrict(env) {
   return await readRuntimeConfigFromKv(kv);
 }
 //#endregion
-//#region worker/features/admin/shell-views.js
-function defineAdminShellViews(dependencies = {}, shell = {}) {
-  const { indexRepository } = dependencies;
+//#region worker/features/admin/shell.js
+function defineAdminShell(dependencies = {}) {
+  const { indexRepository, statusPort } = dependencies;
+  async function patchAdminShellRuntimeStatus(envOrStore, options = {}, ctx = null) {
+    const shellState = isPlainObject(options.shellState)
+      ? options.shellState
+      : buildAdminShellState(envOrStore, options.initHealth, options.config || {});
+    const statusPatch = normalizeAdminShellRuntimeStatus({
+      ...options,
+      shellState,
+    });
+    const db = statusPort.resolveOpsStatusStores(envOrStore).db;
+    const { updatedAt: _updatedAt, ...stableStatusPatch } = statusPatch;
+    const fingerprint = hashStableText(serializeConfigValue(stableStatusPatch));
+    const previousState = db ? databaseReadinessState.AdminShellStatusWriteState.get(db) : null;
+    const stableWriteIntervalMs = Math.max(
+      1e3,
+      Number(Config.Defaults.AdminShellStatusStableWriteIntervalMs) || 1e3,
+    );
+    if (options.throttleStableWrites === true && previousState?.fingerprint === fingerprint) {
+      if (previousState.writePromise) return previousState.writePromise;
+      if (nowMs() - (Number(previousState.writtenAt) || 0) < stableWriteIntervalMs) return null;
+    }
+    const trackedWritePromise = withNonCriticalFallback(
+      Promise.resolve(statusPort.patchOpsStatus(envOrStore, { adminShell: statusPatch }, ctx)).then(
+        (result) => ({
+          ok: true,
+          result,
+        }),
+      ),
+      "admin.shell_status_patch",
+      {
+        requestPath: statusPatch.requestPath,
+        mode: statusPatch.mode,
+        sourceType: statusPatch.sourceType,
+      },
+      {
+        ok: false,
+        result: null,
+      },
+    ).then((outcome) => {
+      if (!db) return outcome?.result ?? null;
+      if (
+        databaseReadinessState.AdminShellStatusWriteState.get(db)?.writePromise !==
+        trackedWritePromise
+      )
+        return outcome?.result ?? null;
+      if (outcome?.ok === true)
+        databaseReadinessState.AdminShellStatusWriteState.set(db, {
+          fingerprint,
+          writtenAt: nowMs(),
+          writePromise: null,
+        });
+      else if (previousState)
+        databaseReadinessState.AdminShellStatusWriteState.set(db, previousState);
+      else databaseReadinessState.AdminShellStatusWriteState.delete(db);
+      return outcome?.result ?? null;
+    });
+    if (db)
+      databaseReadinessState.AdminShellStatusWriteState.set(db, {
+        fingerprint,
+        writtenAt: 0,
+        writePromise: trackedWritePromise,
+      });
+    return trackedWritePromise;
+  }
   async function renderAdminPage(
     request,
     env,
@@ -8186,16 +3161,6 @@ function defineAdminShellViews(dependencies = {}, shell = {}) {
       ),
     );
     return responses;
-  }
-  function buildAdminWarmSubrequest(url) {
-    return new Request(url, {
-      method: "HEAD",
-      headers: { Accept: "*/*" },
-      cache: "no-store",
-    });
-  }
-  function isAdminWarmResponseSuccessful(response) {
-    return response?.ok === true || Number(response?.status) === 304;
   }
   async function renderAdminWarmResponse(
     request,
@@ -8324,332 +3289,47 @@ function defineAdminShellViews(dependencies = {}, shell = {}) {
       headers,
     });
   }
-  function renderLandingPage(env, initHealth = buildInitHealth(env)) {
-    const adminPath = getAdminPath(env);
-    const initBanner = initHealth.ok
-      ? ""
-      : `<div class="landing-banner"><div class="landing-banner-title">系统未初始化</div><div class="landing-banner-text">缺少关键环境变量：${initHealth.missing.map((item) => escapeHtml(item)).join("、")}</div></div>`;
-    const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico" sizes="any"><title>Emby Proxy V${APP_VERSION}</title>${shell.LANDING_PAGE_STYLE_HTML}</head><body><main class="landing-shell"><section class="landing-card"><div class="landing-grid"><div class="landing-primary">${initBanner}<div class="landing-pill">Headless Edge Relay</div><h1 class="landing-title">Emby Proxy V${APP_VERSION}</h1><p class="landing-text">为了极致优化视频代理性能，根路径默认只保留无头中继与说明壳；真正的管理台入口固定收口到 <span class="landing-highlight">${escapeHtml(adminPath)}</span>，并由 Worker 读取随部署发布或已上传的 <code>index.html</code> 返回。</p><div class="landing-actions"><a href="${escapeHtml(adminPath)}" class="landing-btn landing-btn-primary">访问 ${escapeHtml(adminPath)}</a><a href="https://github.com/axuitomo/CF-EMBY-PROXY-UI" target="_blank" rel="noopener noreferrer" class="landing-btn landing-btn-secondary">查看项目说明</a></div></div><div class="landing-side"><div class="landing-notes"><div class="landing-notes-title">Routing Notes</div><ul class="landing-note-list"><li>根路径仅提供静态说明页，不承载实时配置数据。</li><li><code>${escapeHtml(adminPath)}</code> 只负责返回管理台壳与 bootstrap，动态数据继续走 <code>POST ${escapeHtml(adminPath)}</code> API。</li><li>正式真相源固定为 <code>frontend/</code>、<code>worker.js</code> 与 <code>worker.md</code>。</li><li>媒体代理、日志与 KV / D1 逻辑保持原 Worker 主链路不变。</li></ul></div></div></div></section></main></body></html>`;
-    const headers = new Headers({
-      "Content-Type": "text/html;charset=UTF-8",
-      "Cache-Control": "public, max-age=3600, s-maxage=86400",
-    });
-    applySecurityHeaders(headers);
-    headers.set("X-Frame-Options", "DENY");
-    return new Response(html, { headers });
-  }
-  function buildRequestPathRedirectResponse(request, targetPath = "/", status = 302) {
-    const redirectUrl = new URL(request.url);
-    redirectUrl.pathname = sanitizeProxyPath(targetPath || "/");
-    redirectUrl.search = "";
-    redirectUrl.hash = "";
-    const headers = new Headers({
-      Location: redirectUrl.toString(),
-      "Cache-Control": "no-store, max-age=0",
-    });
-    applySecurityHeaders(headers);
-    return new Response(null, {
-      status,
-      headers,
-    });
-  }
-  async function renderAdminLoginPage(request, env, initHealth = buildInitHealth(env)) {
-    const adminPath = getAdminPath(env);
-    const loginPath = getAdminLoginPath(env);
-    const initHealthBannerHtml = buildInitHealthBannerHtml(initHealth);
-    const runtimeJson = serializeInlineJson({
-      adminPath,
-      loginPath,
-      initHealth,
-      contract: shell.buildAdminUiContract(),
-    });
-    const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico" sizes="any"><title>Worker 管理台登录</title><style>
-        :root {
-          color-scheme: light;
-          font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-          --bg-a: #091428;
-          --bg-b: #123055;
-          --panel: rgba(8, 20, 38, 0.88);
-          --panel-border: rgba(148, 163, 184, 0.24);
-          --text-main: #e5eefc;
-          --text-muted: rgba(226, 232, 240, 0.8);
-          --accent: #6ee7f9;
-          --accent-strong: #2dd4bf;
-          --danger-bg: rgba(248, 113, 113, 0.14);
-          --danger-border: rgba(248, 113, 113, 0.3);
-          --danger-text: #fecaca;
-          --success-bg: rgba(74, 222, 128, 0.12);
-          --success-border: rgba(74, 222, 128, 0.28);
-          --success-text: #bbf7d0;
-        }
-        * { box-sizing: border-box; }
-        body {
-          margin: 0;
-          min-height: 100vh;
-          color: var(--text-main);
-          background:
-            radial-gradient(circle at top left, rgba(96, 165, 250, 0.32), transparent 38%),
-            radial-gradient(circle at 85% 15%, rgba(45, 212, 191, 0.2), transparent 22%),
-            linear-gradient(135deg, var(--bg-a), var(--bg-b));
-        }
-        a { color: inherit; }
-        .login-shell {
-          min-height: 100vh;
-          display: grid;
-          place-items: center;
-          padding: 32px 20px;
-        }
-        .login-card {
-          width: min(100%, 960px);
-          border-radius: 28px;
-          overflow: hidden;
-          border: 1px solid var(--panel-border);
-          background: var(--panel);
-          box-shadow: 0 28px 120px rgba(15, 23, 42, 0.45);
-          backdrop-filter: blur(22px);
-        }
-        .login-grid {
-          display: grid;
-          grid-template-columns: minmax(0, 1.12fr) minmax(320px, 420px);
-        }
-        .login-hero {
-          padding: 42px 42px 36px;
-          border-right: 1px solid rgba(148, 163, 184, 0.18);
-        }
-        .login-form {
-          padding: 42px 32px 36px;
-          background: rgba(2, 6, 23, 0.18);
-        }
-        .eyebrow {
-          display: inline-flex;
-          align-items: center;
-          gap: 8px;
-          padding: 8px 14px;
-          border-radius: 999px;
-          font-size: 12px;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-          color: rgba(229, 238, 252, 0.78);
-          background: rgba(15, 23, 42, 0.36);
-          border: 1px solid rgba(148, 163, 184, 0.18);
-        }
-        .title {
-          margin: 18px 0 12px;
-          font-size: clamp(32px, 5vw, 52px);
-          line-height: 1.05;
-        }
-        .subtitle, .hint, .meta-item, .status {
-          color: var(--text-muted);
-          line-height: 1.7;
-        }
-        .meta-grid {
-          margin-top: 26px;
-          display: grid;
-          gap: 14px;
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-        .meta-card {
-          padding: 16px 18px;
-          border-radius: 20px;
-          background: rgba(15, 23, 42, 0.32);
-          border: 1px solid rgba(148, 163, 184, 0.14);
-        }
-        .meta-label {
-          font-size: 12px;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-          color: rgba(148, 163, 184, 0.88);
-        }
-        .meta-value {
-          margin-top: 8px;
-          font-size: 15px;
-          color: var(--text-main);
-          word-break: break-all;
-        }
-        .actions {
-          margin-top: 26px;
-          display: flex;
-          flex-wrap: wrap;
-          gap: 12px;
-        }
-        .action-link, .submit-btn {
-          border-radius: 999px;
-          border: 1px solid rgba(148, 163, 184, 0.22);
-          text-decoration: none;
-          padding: 12px 18px;
-          font-size: 14px;
-          font-weight: 600;
-          transition: transform 120ms ease, background 120ms ease, border-color 120ms ease;
-        }
-        .action-link:hover, .submit-btn:hover { transform: translateY(-1px); }
-        .action-link.primary, .submit-btn {
-          background: linear-gradient(135deg, var(--accent-strong), var(--accent));
-          color: #082032;
-          border-color: transparent;
-        }
-        .action-link.secondary {
-          background: rgba(15, 23, 42, 0.38);
-          color: var(--text-main);
-        }
-        .form-panel {
-          display: grid;
-          gap: 18px;
-        }
-        .form-title {
-          margin: 0;
-          font-size: 24px;
-          line-height: 1.2;
-        }
-        .field {
-          display: grid;
-          gap: 10px;
-        }
-        .field-label {
-          font-size: 13px;
-          color: rgba(226, 232, 240, 0.82);
-        }
-        .field-input {
-          width: 100%;
-          padding: 14px 16px;
-          border-radius: 16px;
-          border: 1px solid rgba(148, 163, 184, 0.2);
-          background: rgba(15, 23, 42, 0.58);
-          color: var(--text-main);
-          font-size: 15px;
-          outline: none;
-        }
-        .field-input:focus {
-          border-color: rgba(110, 231, 249, 0.72);
-          box-shadow: 0 0 0 4px rgba(110, 231, 249, 0.14);
-        }
-        .submit-btn {
-          width: 100%;
-          cursor: pointer;
-        }
-        .submit-btn[disabled] {
-          cursor: wait;
-          opacity: 0.72;
-          transform: none;
-        }
-        .status {
-          min-height: 48px;
-          padding: 12px 14px;
-          border-radius: 16px;
-          border: 1px solid rgba(148, 163, 184, 0.14);
-          background: rgba(15, 23, 42, 0.36);
-          font-size: 14px;
-        }
-        .status.is-error {
-          color: var(--danger-text);
-          background: var(--danger-bg);
-          border-color: var(--danger-border);
-        }
-        .status.is-success {
-          color: var(--success-text);
-          background: var(--success-bg);
-          border-color: var(--success-border);
-        }
-        .hint {
-          font-size: 13px;
-          margin: 0;
-        }
-        .noscript {
-          margin-top: 18px;
-          padding: 14px 16px;
-          border-radius: 16px;
-          border: 1px solid var(--danger-border);
-          background: var(--danger-bg);
-          color: var(--danger-text);
-          font-size: 13px;
-          line-height: 1.7;
-        }
-        @media (max-width: 860px) {
-          .login-grid { grid-template-columns: 1fr; }
-          .login-hero { border-right: none; border-bottom: 1px solid rgba(148, 163, 184, 0.18); padding: 34px 24px 24px; }
-          .login-form { padding: 28px 24px 30px; }
-          .meta-grid { grid-template-columns: 1fr; }
-        }
-      </style></head><body><main class="login-shell"><section class="login-card"><div>${initHealthBannerHtml}</div><div class="login-grid"><section class="login-hero"><div class="eyebrow">Worker Admin Access</div><h1 class="title">登录管理台壳层</h1><p class="subtitle">这个入口只负责建立 Worker 的同源登录态。登录成功后会直接返回主控制台，后续的节点治理、日志诊断、DNS/IP 池与发布操作继续复用同一份 Cookie。</p><div class="meta-grid"><article class="meta-card"><div class="meta-label">Admin Path</div><div class="meta-value">${escapeHtml(adminPath)}</div></article><article class="meta-card"><div class="meta-label">Login Endpoint</div><div class="meta-value">POST ${escapeHtml(loginPath)}</div></article><article class="meta-card"><div class="meta-label">Init Health</div><div class="meta-value">${initHealth.ok ? "已通过" : `未通过：${escapeHtml((Array.isArray(initHealth.missing) ? initHealth.missing : []).join(" / ") || "请检查环境变量")}`}</div></article><article class="meta-card"><div class="meta-label">Current Mode</div><div class="meta-value">独立登录壳，不再复用 /admin 远端 shell</div></article></div><div class="actions"><a href="${escapeHtml(adminPath)}" class="action-link secondary">返回管理台</a><a href="/" class="action-link primary">回到根路径说明页</a></div></section><section class="login-form"><form id="admin-login-form" class="form-panel" action="${escapeHtml(loginPath)}" method="post" novalidate><div><p class="form-title">输入管理密码</p><p class="hint">页面会继续调用已有的 <code>POST ${escapeHtml(loginPath)}</code> JSON 登录接口，不会新增第二套鉴权协议。</p></div><label class="field" for="admin-login-password"><span class="field-label">管理密码</span><input id="admin-login-password" name="password" type="password" class="field-input" autocomplete="current-password" placeholder="请输入 ADMIN_PASS" required /></label><button id="admin-login-submit" type="submit" class="submit-btn">登录并进入控制台</button><div id="admin-login-status" class="status" role="status" aria-live="polite">等待输入密码。登录成功后会跳转到 ${escapeHtml(adminPath)}。</div></form><noscript><div class="noscript">当前登录壳需要浏览器启用 JavaScript，因为 Worker 现阶段继续复用原有 JSON 登录接口来写入 Cookie。</div></noscript></section></div></section></main><script>
-        const ADMIN_LOGIN_RUNTIME = ${runtimeJson};
-        const form = document.getElementById("admin-login-form");
-        const passwordInput = document.getElementById("admin-login-password");
-        const submitButton = document.getElementById("admin-login-submit");
-        const statusNode = document.getElementById("admin-login-status");
-
-        function updateStatus(message, tone) {
-          if (!statusNode) return;
-          statusNode.textContent = message || "";
-          statusNode.classList.remove("is-error", "is-success");
-          if (tone === "error") statusNode.classList.add("is-error");
-          if (tone === "success") statusNode.classList.add("is-success");
-        }
-
-        form?.addEventListener("submit", async (event) => {
-          event.preventDefault();
-          const password = String(passwordInput?.value || "");
-          if (!password) {
-            updateStatus("请输入管理密码。", "error");
-            passwordInput?.focus();
-            return;
-          }
-          if (submitButton) submitButton.disabled = true;
-          updateStatus("正在验证密码并建立 Cookie 会话...", "");
-          try {
-            const response = await fetch(ADMIN_LOGIN_RUNTIME.loginPath, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "Accept": "application/json"
-              },
-              credentials: "same-origin",
-              body: JSON.stringify({ password })
-            });
-            const payload = await response.json().catch(() => ({}));
-            if (response.ok && payload && payload.ok === true) {
-              updateStatus("登录成功，正在进入控制台...", "success");
-              void fetch((ADMIN_LOGIN_RUNTIME.adminPath || "/admin").replace(/\\/+$/, "") + "/__warm", {
-                method: "HEAD",
-                credentials: "same-origin",
-                cache: "no-store",
-                keepalive: true
-              }).catch(() => null);
-              window.location.assign(ADMIN_LOGIN_RUNTIME.adminPath || "/admin");
-              return;
-            }
-            const baseErrorMessage = payload?.error?.message || payload?.message || (response.status ? ("登录失败（HTTP " + response.status + "）") : "登录失败");
-            const remainingAttempts = Number.isFinite(Number(payload?.remain))
-              ? Math.max(0, Number(payload.remain))
-              : null;
-            const errorMessage = remainingAttempts === null
-              ? baseErrorMessage
-              : remainingAttempts > 0
-                ? baseErrorMessage + "，还可尝试 " + remainingAttempts + " 次。"
-                : baseErrorMessage + "，已达到失败次数上限，请稍后重试。";
-            updateStatus(errorMessage, "error");
-          } catch (error) {
-            updateStatus(error?.message ? ("登录请求失败：" + error.message) : "登录请求失败，请稍后重试。", "error");
-          } finally {
-            if (submitButton) submitButton.disabled = false;
-          }
-        });
-
-        passwordInput?.focus();
-      </script></body></html>`;
-    return new Response(request?.method === "HEAD" ? null : html, {
-      headers: shell.buildAdminHtmlResponseHeaders("", "no-store, max-age=0"),
-    });
-  }
-  function buildEdgeCorsResponse(dynamicCors, body, status = 200, options = {}) {
-    const headers = new Headers(dynamicCors);
-    applySecurityHeaders(headers);
-    if (options.mergeOriginVary === true && headers.get("Access-Control-Allow-Origin") !== "*")
-      mergeVaryHeader(headers, "Origin");
-    return new Response(body, {
-      status,
-      headers,
-    });
-  }
-  return {
+  const shell = {
+    ADMIN_REMOTE_SHELL_BROWSER_CACHE_CONTROL,
+    ADMIN_REMOTE_SHELL_EDGE_CACHE_CONTROL,
+    ADMIN_REMOTE_SHELL_REVALIDATE_MS,
+    ADMIN_REMOTE_SHELL_MAX_BYTES,
+    ADMIN_REMOTE_SHELL_CACHED_AT_HEADER,
+    ADMIN_REMOTE_SHELL_SOURCE_ETAG_HEADER,
+    ADMIN_REMOTE_SHELL_SOURCE_LAST_MODIFIED_HEADER,
+    ADMIN_REMOTE_SHELL_SOURCE_HASH_HEADER,
+    ADMIN_RELEASE_PROXY_PATH_SEGMENT,
+    ADMIN_RELEASE_VENDOR_PATH_SEGMENT,
+    ADMIN_BUNDLED_INDEX_ASSET_REVISION,
+    ADMIN_WARM_PATH_SEGMENT,
+    ADMIN_RELEASE_VENDOR_CACHE_KEY_ORIGIN,
+    ADMIN_RELEASE_VENDOR_MANIFEST_CACHE_KEY_ORIGIN,
+    ADMIN_RELEASE_VENDOR_CACHE_CONTROL,
+    ADMIN_RELEASE_VENDOR_MUTABLE_CACHE_CONTROL,
+    ADMIN_RELEASE_VENDOR_MAX_BYTES,
+    ADMIN_WARM_VENDOR_CONCURRENCY,
+    ADMIN_RELEASE_VENDOR_CACHED_AT_HEADER,
+    ADMIN_RELEASE_VENDOR_SOURCE_HASH_HEADER,
+    renderFaviconResponse,
+    buildAdminUiContract,
+    buildAdminBootstrapPayload,
+    buildAdminShellState,
+    resolveAdminShellIndexUrl,
+    normalizeAdminShellRuntimeStatus,
+    patchAdminShellRuntimeStatus,
+    withAdminShellRuntimeStatus,
+    buildAdminRemoteShellErrorContent,
+    buildAdminIndexSetupContent,
+    renderAdminHtmlShell,
+    buildAdminHtmlVariantEtag,
+    formatAdminHtmlEtag,
+    normalizeEtagToken,
+    buildAdminRemoteShellLegacyCacheKeyRequest,
+    buildAdminRemoteShellCacheKeyRequest,
+    buildAdminHtmlResponseHeaders,
+    normalizeAdminHttpDateHeader,
+    requestMatchesAdminHtmlResponse,
+    buildConditionalNotModifiedResponseFromStoredResponse,
     renderAdminPage,
     warmAdminReleaseVendorEntries,
     buildAdminWarmSubrequest,
@@ -8659,104 +3339,18 @@ function defineAdminShellViews(dependencies = {}, shell = {}) {
     buildRequestPathRedirectResponse,
     renderAdminLoginPage,
     buildEdgeCorsResponse,
+    isPlaybackCriticalSegments,
   };
-}
-//#endregion
-//#region worker/features/proxy/routing/path-classification.js
-function isSmartStrmMediaProxyPath(proxyPath = "") {
-  return /(?:^|\/)smartstrm(?:$|[/?])/i.test(String(proxyPath || ""));
-}
-function isPlaybackInfoMediaProxyPath(proxyPath = "") {
-  return (
-    isPlaybackCriticalProxyPath(proxyPath) ||
-    /\/audio\/[^/]+(?:\/|$)/i.test(String(proxyPath || "")) ||
-    /\/livetv\/[^/]+(?:\/|$)/i.test(String(proxyPath || "")) ||
-    isSmartStrmMediaProxyPath(proxyPath)
-  );
-}
-function isAbsoluteHttpLikeUrl(value = "") {
-  const text = String(value || "").trim();
-  return /^[a-z][a-z0-9+.-]*:/i.test(text) || text.startsWith("//");
-}
-function isPlaybackInfoPath(proxyPath = "") {
-  return /\/playbackinfo(?:$|[/?])/i.test(String(proxyPath || ""));
-}
-function isPlaybackCriticalProxyPath(proxyPath = "") {
-  const normalizedPath = sanitizeProxyPath(proxyPath);
-  if (isPlaybackInfoPath(normalizedPath)) return true;
-  if (isSmartStrmMediaProxyPath(normalizedPath)) return true;
-  if (
-    STREAM_MANIFEST_EXTENSION_REGEX.test(normalizedPath) ||
-    STREAM_SEGMENT_EXTENSION_REGEX.test(normalizedPath)
-  )
-    return true;
-  return (
-    VIDEO_STREAM_ROUTE_REGEX.test(normalizedPath) ||
-    AUDIO_STREAM_ROUTE_REGEX.test(normalizedPath) ||
-    /\/items\/[^/]+\/download\b/i.test(normalizedPath)
-  );
-}
-function isPlaybackSessionProgressPath(proxyPath = "") {
-  return /\/sessions\/playing\/progress(?:$|[/?])/i.test(String(proxyPath || ""));
-}
-function isPlaybackSessionStoppedPath(proxyPath = "") {
-  return /\/sessions\/playing\/stopped(?:$|[/?])/i.test(String(proxyPath || ""));
-}
-function isPlaybackSessionPingPath(proxyPath = "") {
-  return /\/sessions\/playing\/ping(?:$|[/?])/i.test(String(proxyPath || ""));
-}
-function isPlaybackSessionStartedPath(proxyPath = "") {
-  const text = String(proxyPath || "");
-  if (
-    isPlaybackSessionProgressPath(text) ||
-    isPlaybackSessionStoppedPath(text) ||
-    isPlaybackSessionPingPath(text)
-  )
-    return false;
-  return /\/sessions\/playing(?:\/started)?(?:$|[/?])/i.test(text);
-}
-//#endregion
-//#region worker/features/admin/shell-routing.js
-function defineAdminShellRouting(dependencies = {}, shell = {}) {
-  function isPlaybackCriticalSegments(segments, startIndex) {
-    let segmentIndex = startIndex;
-    const firstSegment = safeDecodeSegment(segments[segmentIndex]);
-    let candidatePath =
-      parseProxyLinkVariantSegment(firstSegment) === "main" ? "/" + firstSegment : "";
-    segmentIndex += 1;
-    for (; segmentIndex < segments.length; segmentIndex += 1)
-      candidatePath += "/" + safeDecodeSegment(segments[segmentIndex]);
-    return isPlaybackCriticalProxyPath(candidatePath || "/");
-  }
-  return { isPlaybackCriticalSegments };
-}
-//#endregion
-//#region worker/features/admin/shell.js
-function defineAdminShell(dependencies = {}) {
-  const shell = {};
-  for (const [name, value] of Object.entries(defineAdminShellTemplate(dependencies, shell)))
-    shell[name] = value;
   for (const [name, value] of Object.entries(defineAdminShellAssets(dependencies, shell)))
     shell[name] = value;
   for (const [name, value] of Object.entries(defineAdminShellCache(dependencies, shell)))
     shell[name] = value;
   for (const [name, value] of Object.entries(defineAdminShellDelivery(dependencies, shell)))
     shell[name] = value;
-  for (const [name, value] of Object.entries(defineAdminShellViews(dependencies, shell)))
-    shell[name] = value;
-  for (const [name, value] of Object.entries(defineAdminShellRouting(dependencies, shell)))
-    shell[name] = value;
   return shell;
 }
 //#endregion
 //#region worker/features/observability/cloudflare-client.js
-function formatBytes(bytes) {
-  if (!bytes || bytes === 0) return "0 B";
-  const k = 1024,
-    sizes = ["B", "KB", "MB", "GB", "TB"],
-    i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-}
 var CLOUDFLARE_KV_INCLUDED_STORAGE_BYTES = 1024 * 1024 * 1024;
 var CLOUDFLARE_D1_FREE_STORAGE_BYTES = 500 * 1024 * 1024;
 var CLOUDFLARE_D1_PAID_STORAGE_BYTES = 10 * 1024 * 1024 * 1024;
@@ -8798,11 +3392,7 @@ var CLOUDFLARE_RUNTIME_PLAN_LIMITS_BY_CLASS = Object.freeze({
   free: CLOUDFLARE_FREE_PLAN_LIMIT_PROFILE,
   paid: CLOUDFLARE_PAID_PLAN_LIMIT_PROFILE,
 });
-function formatCount(value) {
-  const numericValue = Number(value);
-  if (!Number.isFinite(numericValue)) return "0";
-  return Math.max(0, Math.round(numericValue)).toLocaleString("en-US");
-}
+
 function clampCloudflareQuotaPercent(value) {
   const numericValue = Number(value);
   if (!Number.isFinite(numericValue) || numericValue <= 0) return 0;
@@ -8960,14 +3550,6 @@ function getCloudflareQuotaPeriodContext(planClass = "free", now = /* @__PURE__ 
     resetAtIso: nextDate.toISOString(),
     cacheBucketKey: startDate.toISOString().slice(0, 10),
   };
-}
-function trimCloudflareRuntimeErrorMessage(error, fallbackText = "cloudflare_runtime_error") {
-  return (
-    String(error?.message || error || fallbackText)
-      .trim()
-      .replace(/\s+/g, " ")
-      .slice(0, 240) || fallbackText
-  );
 }
 function formatCloudflareQuotaValue(value, kind = "count") {
   if (kind === "bytes") return formatBytes(Math.max(0, Number(value) || 0));
@@ -9327,15 +3909,26 @@ async function fetchCloudflareZoneDetailsRequired(zoneId, apiToken, options = {}
   const zone = await fetchCloudflareZoneDetails(zoneId, apiToken);
   const zoneName = String(zone?.name || "").trim();
   if (zone && zoneName) return zone;
-  /** @type {AppError} */
-  const error = /* @__PURE__ */ new Error("cf_zone_context_missing");
-  error.code = "CF_ZONE_CONTEXT_MISSING";
-  error.status = 400;
-  error.details = {
+  throw createStructuredConfigError("CF_ZONE_CONTEXT_MISSING", "cf_zone_context_missing", 400, {
     zoneId: String(zoneId || "").trim(),
     scope: String(options?.scope || "").trim(),
-  };
-  throw error;
+  });
+}
+function buildCloudflareAccountApiUrl(accountId, path = "") {
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(String(accountId || "").trim())}/${String(path || "").replace(/^\/+/, "")}`;
+}
+async function fetchCloudflareWorkerApiJson(accountId, apiToken, path, options = {}) {
+  const { onForbidden, ...fetchOptions } = options;
+  try {
+    return await fetchCloudflareApiJson(
+      buildCloudflareAccountApiUrl(accountId, path),
+      String(apiToken || "").trim(),
+      Object.keys(fetchOptions).length ? fetchOptions : undefined,
+    );
+  } catch (error) {
+    if (Number(error?.status) === 403 && typeof onForbidden === "function") throw onForbidden();
+    throw error;
+  }
 }
 async function fetchCloudflareAccountUsageModel(accountId, apiToken) {
   const normalizedAccountId = String(accountId || "").trim();
@@ -9343,9 +3936,10 @@ async function fetchCloudflareAccountUsageModel(accountId, apiToken) {
   if (!normalizedAccountId || !normalizedApiToken) return "";
   return normalizeCloudflareUsageModel(
     (
-      await fetchCloudflareApiJson(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(normalizedAccountId)}/workers/account-settings`,
+      await fetchCloudflareWorkerApiJson(
+        normalizedAccountId,
         normalizedApiToken,
+        "workers/account-settings",
       )
     )?.result?.default_usage_model,
   );
@@ -9357,9 +3951,10 @@ async function fetchCloudflareKvNamespaceDetails(accountId, namespaceId, apiToke
   if (!normalizedAccountId || !normalizedNamespaceId || !normalizedApiToken) return null;
   return (
     (
-      await fetchCloudflareApiJson(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(normalizedAccountId)}/storage/kv/namespaces/${encodeURIComponent(normalizedNamespaceId)}`,
+      await fetchCloudflareWorkerApiJson(
+        normalizedAccountId,
         normalizedApiToken,
+        `storage/kv/namespaces/${encodeURIComponent(normalizedNamespaceId)}`,
       )
     )?.result || null
   );
@@ -9371,9 +3966,10 @@ async function fetchCloudflareD1DatabaseDetails(accountId, databaseId, apiToken)
   if (!normalizedAccountId || !normalizedDatabaseId || !normalizedApiToken) return null;
   return (
     (
-      await fetchCloudflareApiJson(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(normalizedAccountId)}/d1/database/${encodeURIComponent(normalizedDatabaseId)}`,
+      await fetchCloudflareWorkerApiJson(
+        normalizedAccountId,
         normalizedApiToken,
+        `d1/database/${encodeURIComponent(normalizedDatabaseId)}`,
       )
     )?.result || null
   );
@@ -9548,7 +4144,7 @@ async function fetchCloudflareD1WriteHotspotMetrics({
     if (!rawHour) continue;
     const timestamp = Date.parse(rawHour);
     if (!Number.isFinite(timestamp)) continue;
-    const parts = buildOffsetClockParts(new Date(timestamp), utcOffsetMinutes);
+    const parts = buildScheduleLocalContext(new Date(timestamp), utcOffsetMinutes);
     const bucketKey = `${parts.dateKey}:${parts.hour}`;
     const current = bucketMap.get(bucketKey) || {
       dateKey: parts.dateKey,
@@ -9566,8 +4162,6 @@ async function fetchCloudflareD1WriteHotspotMetrics({
     return Number(left.hour) - Number(right.hour);
   });
 }
-//#endregion
-//#region worker/features/admin/worker-placement-model.js
 async function fetchCloudflareWorkerUsageMetrics({
   cfAccountId,
   cfZoneId,
@@ -9607,7 +4201,7 @@ async function fetchCloudflareWorkerUsageMetrics({
     if (!dtRaw) continue;
     const dt = new Date(dtRaw);
     if (Number.isNaN(dt.getTime())) continue;
-    const hour = buildOffsetClockParts(dt, utcOffsetMinutes).hour;
+    const hour = buildScheduleLocalContext(dt, utcOffsetMinutes).hour;
     if (hourlySeries[hour]) hourlySeries[hour].total += req;
   }
   return {
@@ -9638,36 +4232,24 @@ async function resolveCloudflareBoundHostname({
   };
   if (cfAccountId && cfZoneId)
     try {
-      const payload = await fetchCloudflareApiJson(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(String(cfAccountId).trim())}/workers/domains?zone_id=${encodeURIComponent(String(cfZoneId).trim())}`,
-        cfApiToken,
-      );
-      for (const item of payload?.result || []) pushCandidate(item?.hostname);
+      const items = await listCloudflareWorkerDomains(cfAccountId, cfApiToken, {
+        zoneId: cfZoneId,
+      });
+      for (const item of items) pushCandidate(item?.hostname);
     } catch (e) {
       console.log("CF Workers domains lookup failed, will try routes", e);
     }
   if (!candidates.length && cfZoneId)
     try {
-      let page = 1;
-      let totalPages = 1;
-      do {
-        const payload = await fetchCloudflareApiJson(
-          `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(String(cfZoneId).trim())}/workers/routes?page=${page}&per_page=100`,
-          cfApiToken,
-        );
-        totalPages = Number(
-          payload?.result_info?.total_pages || payload?.result_info?.totalPages || 1,
-        );
-        for (const item of payload?.result || []) {
-          const info = extractRouteHostnameInfo(item?.pattern);
-          if (!info) continue;
-          pushCandidate(info.hostname, {
-            wildcard: info.wildcard,
-            path: info.path,
-          });
-        }
-        page += 1;
-      } while (page <= totalPages && page <= 5);
+      const routes = await listCloudflareWorkerRoutes(cfZoneId, cfApiToken, { maxPages: 5 });
+      for (const item of routes) {
+        const info = extractRouteHostnameInfo(item?.pattern);
+        if (!info) continue;
+        pushCandidate(info.hostname, {
+          wildcard: info.wildcard,
+          path: info.path,
+        });
+      }
     } catch (e) {
       console.log("CF Workers routes lookup failed", e);
     }
@@ -9682,481 +4264,52 @@ async function resolveCloudflareBoundHostname({
   }
   return zoneNameFallback || "未知域名 (请配置 CF 联动)";
 }
-function normalizeCloudflareWorkerScriptName(value = "") {
-  const scriptName = String(value || "").trim();
-  return /^[a-z0-9_][a-z0-9-_]*$/i.test(scriptName) ? scriptName : "";
-}
-function cloneJsonCompatibleValue(value) {
-  if (value === void 0) return void 0;
-  try {
-    return JSON.parse(JSON.stringify(value));
-  } catch {
-    return null;
-  }
-}
-function readCloudflareWorkerPlacementString(value, keys = [], options = {}) {
-  if (typeof value === "string") return String(value).trim();
-  if (!value || typeof value !== "object") return "";
-  const normalizedKeys = Array.isArray(keys) ? keys : [];
-  const fallbackKeys = [
-    "id",
-    "value",
-    "name",
-    "region",
-    "provider",
-    "providerId",
-    "hostname",
-    "host",
-  ];
-  const exactKeys = normalizedKeys.length ? normalizedKeys : fallbackKeys;
-  const allowFallback = options?.allowFallback !== false;
-  const keyGroups = [exactKeys];
-  if (allowFallback && normalizedKeys.length) keyGroups.push(fallbackKeys);
-  const triedKeys = /* @__PURE__ */ new Set();
-  for (const group of keyGroups)
-    for (const key of group) {
-      if (triedKeys.has(key)) continue;
-      triedKeys.add(key);
-      const candidate = value?.[key];
-      if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
-      if (!candidate || typeof candidate !== "object") continue;
-      for (const nestedKey of group) {
-        const nestedValue = candidate?.[nestedKey];
-        if (typeof nestedValue === "string" && nestedValue.trim()) return nestedValue.trim();
-      }
-    }
-  return "";
-}
-function formatCloudflareWorkerPlacementProviderLabel(providerId = "") {
-  const normalizedProviderId = String(providerId || "")
-    .trim()
-    .toLowerCase();
-  if (!normalizedProviderId) return "";
-  if (normalizedProviderId === "aws") return "AWS";
-  if (normalizedProviderId === "gcp" || normalizedProviderId === "google") return "GCP";
-  if (normalizedProviderId === "azure") return "Azure";
-  return normalizedProviderId.toUpperCase();
-}
-function inferCloudflareWorkerPlacementGeoMeta(regionId = "", providerId = "") {
-  const normalizedRegionId = String(regionId || "")
-    .trim()
-    .toLowerCase()
-    .replace(/_/g, "-");
-  const normalizedProviderId = String(providerId || "")
-    .trim()
-    .toLowerCase();
-  const composite = `${normalizedProviderId}:${normalizedRegionId}`;
-  if (!normalizedRegionId && !normalizedProviderId)
-    return {
-      key: "other",
-      label: "其他",
-      sortOrder: 9,
-    };
-  const includesAny = (candidates = []) =>
-    candidates.some((candidate) =>
-      composite.includes(
-        String(candidate || "")
-          .trim()
-          .toLowerCase(),
-      ),
-    );
-  if (
-    includesAny([
-      "wnam",
-      "enam",
-      "americas",
-      "latam",
-      "northamerica",
-      "southamerica",
-      "canada",
-      "brazil",
-      "mexico",
-      "chile",
-      "argentina",
-      "eastus",
-      "westus",
-      "centralus",
-      "northcentralus",
-      "southcentralus",
-      "us-east",
-      "us-west",
-      "us-central",
-      "us-south",
-      "ca-central",
-      "ca-east",
-      "sa-east",
-      "na-",
-      "sa-",
-      "us-",
-      "ca-",
-    ])
-  )
-    return {
-      key: "americas",
-      label: "美洲",
-      sortOrder: 0,
-    };
-  if (
-    includesAny([
-      "apac",
-      "asia",
-      "ap-",
-      "australia",
-      "japan",
-      "korea",
-      "singapore",
-      "taiwan",
-      "hongkong",
-      "india",
-      "jakarta",
-      "sydney",
-      "melbourne",
-      "tokyo",
-      "osaka",
-      "seoul",
-      "mumbai",
-      "delhi",
-      "perth",
-      "newzealand",
-    ])
-  )
-    return {
-      key: "asia-pacific",
-      label: "亚太",
-      sortOrder: 1,
-    };
-  if (
-    includesAny([
-      "weur",
-      "eeur",
-      "europe",
-      "eu-",
-      "france",
-      "germany",
-      "italy",
-      "spain",
-      "poland",
-      "sweden",
-      "norway",
-      "switzerland",
-      "netherlands",
-      "belgium",
-      "ireland",
-      "westeurope",
-      "northeurope",
-      "finland",
-      "uk",
-      "london",
-    ])
-  )
-    return {
-      key: "europe",
-      label: "欧洲",
-      sortOrder: 2,
-    };
-  if (
-    includesAny([
-      "mea",
-      "middleeast",
-      "me-",
-      "af-",
-      "africa",
-      "uae",
-      "qatar",
-      "saudi",
-      "israel",
-      "bahrain",
-      "kuwait",
-      "southafrica",
-      "johannesburg",
-      "capetown",
-      "doha",
-      "telaviv",
-    ])
-  )
-    return {
-      key: "middle-east-africa",
-      label: "中东与非洲",
-      sortOrder: 3,
-    };
-  return {
-    key: "other",
-    label: "其他",
-    sortOrder: 9,
-  };
-}
-function normalizeCloudflareWorkerPlacementTargetEntries(value) {
-  if (Array.isArray(value)) return value;
-  if (value && typeof value === "object") return [value];
-  if (typeof value === "string" && value.trim()) return [{ value }];
-  return [];
-}
-function normalizeCloudflareWorkerPlacementRegionOptions(providers = []) {
-  const options = [];
-  const seenValues = /* @__PURE__ */ new Set();
-  for (const provider of Array.isArray(providers) ? providers : []) {
-    const providerId = String(provider?.id || provider?.provider || provider?.providerId || "")
-      .trim()
-      .toLowerCase();
-    if (!providerId) continue;
-    const providerLabel = formatCloudflareWorkerPlacementProviderLabel(providerId);
-    for (const region of Array.isArray(provider?.regions) ? provider.regions : []) {
-      const regionId = String(region?.id || region?.region || region?.value || "").trim();
-      if (!regionId) continue;
-      const value = `${providerId}:${regionId}`;
-      if (seenValues.has(value)) continue;
-      seenValues.add(value);
-      const geoMeta = inferCloudflareWorkerPlacementGeoMeta(regionId, providerId);
-      options.push({
-        provider: providerId,
-        region: regionId,
-        value,
-        providerLabel,
-        regionLabel: regionId,
-        geoKey: geoMeta.key,
-        geoLabel: geoMeta.label,
-        geoSortOrder: geoMeta.sortOrder,
-      });
-    }
-  }
-  return options.sort(
-    (left, right) =>
-      String(left.providerLabel || left.provider || "").localeCompare(
-        String(right.providerLabel || right.provider || ""),
-      ) ||
-      Number(left.geoSortOrder || 0) - Number(right.geoSortOrder || 0) ||
-      String(left.regionLabel || left.region || "").localeCompare(
-        String(right.regionLabel || right.region || ""),
-      ) ||
-      String(left.value || "").localeCompare(String(right.value || "")),
-  );
-}
-function normalizeCloudflareWorkerPlacementRegionValue(value, provider = "", options = []) {
-  const rawValue = readCloudflareWorkerPlacementString(value, ["region", "value", "id"]);
-  if (!rawValue) return "";
-  if (rawValue.includes(":")) return rawValue;
-  const providerId = readCloudflareWorkerPlacementString(provider, [
-    "provider",
-    "providerId",
-    "id",
-    "value",
-  ]).toLowerCase();
-  if (providerId) return `${providerId}:${rawValue}`;
-  const matches = (Array.isArray(options) ? options : []).filter(
-    (option) =>
-      String(option?.region || "").trim() === rawValue ||
-      String(option?.value || "").trim() === rawValue,
-  );
-  if (matches.length === 1) return String(matches[0]?.value || "").trim();
-  return rawValue;
-}
-function normalizeCloudflareWorkerPlacementState(placement = {}, regionOptions = []) {
-  const normalizedPlacement = placement && typeof placement === "object" ? placement : {};
-  const mode = String(normalizedPlacement?.mode || "")
-    .trim()
-    .toLowerCase();
-  const targetEntries = normalizeCloudflareWorkerPlacementTargetEntries(
-    normalizedPlacement?.target,
-  );
-  const regionValue = normalizeCloudflareWorkerPlacementRegionValue(
-    normalizedPlacement?.region,
-    normalizedPlacement?.provider || normalizedPlacement?.providerId || "",
-    regionOptions,
-  );
-  const targetedRegionEntry = targetEntries.find(
-    (entry) =>
-      !!normalizeCloudflareWorkerPlacementRegionValue(
-        readCloudflareWorkerPlacementString(entry, ["region", "value", "id"]),
-        readCloudflareWorkerPlacementString(entry, ["provider", "providerId"]),
-        regionOptions,
-      ),
-  );
-  const targetedRegionValue = targetedRegionEntry
-    ? normalizeCloudflareWorkerPlacementRegionValue(
-        readCloudflareWorkerPlacementString(targetedRegionEntry, ["region", "value", "id"]),
-        readCloudflareWorkerPlacementString(targetedRegionEntry, ["provider", "providerId"]),
-        regionOptions,
-      )
-    : "";
-  const hostnameValue =
-    readCloudflareWorkerPlacementString(normalizedPlacement?.hostname, ["hostname"], {
-      allowFallback: false,
-    }) ||
-    readCloudflareWorkerPlacementString(normalizedPlacement, ["hostname"], {
-      allowFallback: false,
-    });
-  const targetedHostnameValue = readCloudflareWorkerPlacementString(
-    targetEntries.find((entry) =>
-      readCloudflareWorkerPlacementString(entry, ["hostname"], { allowFallback: false }),
-    ),
-    ["hostname"],
-    { allowFallback: false },
-  );
-  const hostValue =
-    readCloudflareWorkerPlacementString(normalizedPlacement?.host, ["host"], {
-      allowFallback: false,
-    }) ||
-    readCloudflareWorkerPlacementString(normalizedPlacement, ["host"], { allowFallback: false });
-  const targetedHostValue = readCloudflareWorkerPlacementString(
-    targetEntries.find((entry) =>
-      readCloudflareWorkerPlacementString(entry, ["host"], { allowFallback: false }),
-    ),
-    ["host"],
-    { allowFallback: false },
-  );
-  const targetedRawValue = readCloudflareWorkerPlacementString(targetEntries[0], ["value", "id"]);
-  let currentMode = "default";
-  let currentValue = "__default__";
-  let currentTarget = "";
-  let selectedMode = "default";
-  let selectedRegion = "";
-  if (mode === "smart") {
-    currentMode = "smart";
-    currentValue = "__smart__";
-    selectedMode = "smart";
-  } else if (mode === "targeted")
-    if (hostnameValue || targetedHostnameValue) {
-      currentMode = "hostname";
-      currentValue = "";
-      currentTarget = hostnameValue || targetedHostnameValue;
-      selectedMode = "";
-    } else if (hostValue || targetedHostValue) {
-      currentMode = "host";
-      currentValue = "";
-      currentTarget = hostValue || targetedHostValue;
-      selectedMode = "";
-    } else {
-      currentMode = "targeted";
-      currentValue = targetedRegionValue || regionValue || "";
-      currentTarget = currentValue || targetedRawValue || "";
-      selectedMode = "";
-    }
-  else if (regionValue) {
-    currentMode = "region";
-    currentValue = regionValue;
-    selectedMode = "region";
-    selectedRegion = regionValue;
-  } else if (hostnameValue) {
-    currentMode = "hostname";
-    currentValue = "";
-    currentTarget = hostnameValue;
-    selectedMode = "";
-  } else if (hostValue) {
-    currentMode = "host";
-    currentValue = "";
-    currentTarget = hostValue;
-    selectedMode = "";
-  } else if (targetedRegionValue || targetEntries.length > 0) {
-    currentMode = "targeted";
-    currentValue = targetedRegionValue || "";
-    currentTarget = currentValue || targetedRawValue || "";
-    selectedMode = "";
-  }
-  return {
-    currentMode,
-    currentValue,
-    currentTarget,
-    selectedMode,
-    selectedRegion,
-    isTargetedOverride:
-      currentMode === "hostname" || currentMode === "host" || currentMode === "targeted",
-  };
-}
-function formatCloudflareWorkerPlacementPermissionHintEntries(entries = []) {
-  return (Array.isArray(entries) ? entries : [])
-    .filter((entry) => entry && typeof entry === "object")
-    .map((entry) => {
-      const scope = String(entry.scope || "").trim();
-      const permission = String(entry.permission || "").trim();
-      const alternative = String(entry.alternative || "").trim();
-      const note = String(entry.note || "").trim();
-      const parts = [];
-      if (scope) parts.push(`${scope}级`);
-      if (permission) parts.push(`"${permission}"`);
-      if (alternative) parts.push(`（若当前令牌仅授予写权限，可改用 "${alternative}"）`);
-      if (note) parts.push(`：${note}`);
-      return parts.join("");
-    })
-    .filter(Boolean);
-}
-function getCloudflareWorkerPlacementPermissionEntries(kind = "", options = {}) {
-  const normalizedKind = String(kind || "")
-    .trim()
-    .toLowerCase();
-  if (normalizedKind === "discovery") {
-    const routeFallbackEnabled = options?.includeRouteFallback !== false;
-    const entries = [
-      {
-        scope: "账号",
-        permission: "Workers Scripts Read",
-        alternative: "Workers Scripts Write",
-        note: "用于读取 Workers Domains，按当前 host 自动识别脚本",
-      },
-    ];
-    if (routeFallbackEnabled)
-      entries.push({
-        scope: "Zone",
-        permission: "Workers Routes Read",
-        alternative: "Workers Routes Write",
-        note: "当 Domains 未命中时，允许继续从 Workers Routes 回退识别脚本",
-      });
-    return entries;
-  }
-  if (normalizedKind === "settings_read")
-    return [
-      {
-        scope: "账号",
-        permission: "Workers Scripts Read",
-        alternative: "Workers Scripts Write",
-        note: "用于读取 Worker Settings",
-      },
-    ];
-  if (normalizedKind === "regions_read")
-    return [
-      {
-        scope: "账号",
-        permission: "Workers Scripts Read",
-        alternative: "Workers Scripts Write",
-        note: "用于读取 Placement 区域列表",
-      },
-    ];
-  if (normalizedKind === "settings_write")
-    return [
-      {
-        scope: "账号",
-        permission: "Workers Scripts Write",
-        alternative: "",
-        note: "用于写入 Worker Settings / Placement",
-      },
-    ];
-  return [];
-}
-function buildCloudflareWorkerPlacementPermissionMessage(
-  kind = "",
-  operation = "读取",
+async function updateCloudflareWorkerScriptContent(
+  accountId,
+  scriptName,
+  apiToken,
+  scriptContent,
   options = {},
 ) {
-  const entries = formatCloudflareWorkerPlacementPermissionHintEntries(
-    getCloudflareWorkerPlacementPermissionEntries(kind, options),
+  const normalizedAccountId = String(accountId || "").trim();
+  const normalizedScriptName = normalizeCloudflareWorkerScriptName(scriptName);
+  const normalizedApiToken = String(apiToken || "").trim();
+  const normalizedFileName =
+    normalizeCloudflareWorkerScriptUploadFileName(options?.fileName) || "worker.js";
+  const normalizedScriptContent = String(scriptContent || "");
+  const syntax = detectCloudflareWorkerScriptUploadSyntax(normalizedScriptContent);
+  const formData = new FormData();
+  formData.append(
+    "metadata",
+    new Blob(
+      [JSON.stringify(buildCloudflareWorkerScriptUploadMetadata(normalizedFileName, syntax))],
+      { type: "application/json" },
+    ),
+    "metadata.json",
   );
-  if (entries.length <= 0) return `Cloudflare Worker 放置${operation}失败：API Token 权限不足`;
-  return `Cloudflare Worker 放置${operation}失败：API Token 权限不足。至少需要：${entries.join("；")}`;
-}
-function createCloudflareWorkerPlacementPermissionError(
-  code = "WORKER_PLACEMENT_FORBIDDEN",
-  kind = "",
-  operation = "读取",
-  options = {},
-) {
-  return createStructuredConfigError(
-    code,
-    buildCloudflareWorkerPlacementPermissionMessage(kind, operation, options),
-    403,
+  formData.append(
+    syntax === "module" ? "files" : normalizedFileName,
+    new Blob([normalizedScriptContent], {
+      type: buildCloudflareWorkerScriptUploadContentType(syntax),
+    }),
+    normalizedFileName,
+  );
+  const payload = await fetchCloudflareWorkerApiJson(
+    normalizedAccountId,
+    normalizedApiToken,
+    `workers/scripts/${encodeURIComponent(normalizedScriptName)}/content`,
     {
-      permissionKind: String(kind || "").trim(),
-      requiredPermissions: getCloudflareWorkerPlacementPermissionEntries(kind, options),
+      method: "PUT",
+      body: formData,
+      onForbidden: () =>
+        createCloudflareWorkerScriptUpdatePermissionError("WORKER_SCRIPT_UPDATE_FORBIDDEN", "更新"),
     },
   );
+  return {
+    syntax,
+    fileName: normalizedFileName,
+    result: isPlainObject(payload?.result) ? payload.result : {},
+  };
 }
 //#endregion
 //#region worker/features/admin/worker-placement.js
@@ -10286,30 +4439,26 @@ async function listCloudflareWorkerPlacementRegions(accountId, apiToken) {
   const normalizedAccountId = String(accountId || "").trim();
   const normalizedApiToken = String(apiToken || "").trim();
   if (!normalizedAccountId || !normalizedApiToken) return [];
-  let payload = null;
-  try {
-    payload = await fetchCloudflareApiJson(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(normalizedAccountId)}/workers/placement/regions`,
-      normalizedApiToken,
-    );
-  } catch (error) {
-    if (Number(error?.status) === 403)
-      throw createCloudflareWorkerPlacementPermissionError(
-        "WORKER_PLACEMENT_REGIONS_FORBIDDEN",
-        "regions_read",
-        "读取",
-      );
-    throw error;
-  }
+  const payload = await fetchCloudflareWorkerApiJson(
+    normalizedAccountId,
+    normalizedApiToken,
+    "workers/placement/regions",
+    {
+      onForbidden: () =>
+        createCloudflareWorkerPlacementPermissionError(
+          "WORKER_PLACEMENT_REGIONS_FORBIDDEN",
+          "regions_read",
+          "读取",
+        ),
+    },
+  );
   return normalizeCloudflareWorkerPlacementRegionOptions(payload?.result?.providers);
 }
 async function listCloudflareWorkerDomains(accountId, apiToken, options = {}) {
   const normalizedAccountId = String(accountId || "").trim();
   const normalizedApiToken = String(apiToken || "").trim();
   if (!normalizedAccountId || !normalizedApiToken) return [];
-  const url = new URL(
-    `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(normalizedAccountId)}/workers/domains`,
-  );
+  const url = new URL(buildCloudflareAccountApiUrl(normalizedAccountId, "workers/domains"));
   const zoneId = String(options?.zoneId || "").trim();
   const hostname = normalizeHostnameText(options?.hostname || "");
   const service = normalizeCloudflareWorkerScriptName(options?.service || "");
@@ -10319,10 +4468,11 @@ async function listCloudflareWorkerDomains(accountId, apiToken, options = {}) {
   const payload = await fetchCloudflareApiJson(url.toString(), normalizedApiToken);
   return Array.isArray(payload?.result) ? payload.result : [];
 }
-async function listCloudflareWorkerRoutes(zoneId, apiToken) {
+async function listCloudflareWorkerRoutes(zoneId, apiToken, options = {}) {
   const normalizedZoneId = String(zoneId || "").trim();
   const normalizedApiToken = String(apiToken || "").trim();
   if (!normalizedZoneId || !normalizedApiToken) return [];
+  const maxPages = Math.max(1, Number(options?.maxPages) || 10);
   const routes = [];
   let page = 1;
   let totalPages = 1;
@@ -10334,7 +4484,7 @@ async function listCloudflareWorkerRoutes(zoneId, apiToken) {
     if (Array.isArray(payload?.result)) routes.push(...payload.result);
     totalPages = Number(payload?.result_info?.total_pages || payload?.result_info?.totalPages || 1);
     page += 1;
-  } while (page <= totalPages && page <= 10);
+  } while (page <= totalPages && page <= maxPages);
   return routes;
 }
 async function resolveCloudflareWorkerScriptContext({
@@ -10444,21 +4594,19 @@ async function resolveCloudflareWorkerScriptContext({
   );
 }
 async function fetchCloudflareWorkerSettings(accountId, scriptName, apiToken) {
-  let payload = null;
-  try {
-    payload = await fetchCloudflareApiJson(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(String(accountId || "").trim())}/workers/scripts/${encodeURIComponent(String(scriptName || "").trim())}/settings`,
-      String(apiToken || "").trim(),
-    );
-  } catch (error) {
-    if (Number(error?.status) === 403)
-      throw createCloudflareWorkerPlacementPermissionError(
-        "WORKER_PLACEMENT_SETTINGS_READ_FORBIDDEN",
-        "settings_read",
-        "读取",
-      );
-    throw error;
-  }
+  const payload = await fetchCloudflareWorkerApiJson(
+    accountId,
+    apiToken,
+    `workers/scripts/${encodeURIComponent(String(scriptName || "").trim())}/settings`,
+    {
+      onForbidden: () =>
+        createCloudflareWorkerPlacementPermissionError(
+          "WORKER_PLACEMENT_SETTINGS_READ_FORBIDDEN",
+          "settings_read",
+          "读取",
+        ),
+    },
+  );
   return isPlainObject(payload?.result) ? payload.result : {};
 }
 async function patchCloudflareWorkerSettings(accountId, scriptName, apiToken, settingsPatch = {}) {
@@ -10471,25 +4619,21 @@ async function patchCloudflareWorkerSettings(accountId, scriptName, apiToken, se
     ),
     "settings.json",
   );
-  let payload = null;
-  try {
-    payload = await fetchCloudflareApiJson(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(String(accountId || "").trim())}/workers/scripts/${encodeURIComponent(String(scriptName || "").trim())}/settings`,
-      String(apiToken || "").trim(),
-      {
-        method: "PATCH",
-        body: formData,
-      },
-    );
-  } catch (error) {
-    if (Number(error?.status) === 403)
-      throw createCloudflareWorkerPlacementPermissionError(
-        "WORKER_PLACEMENT_SETTINGS_WRITE_FORBIDDEN",
-        "settings_write",
-        "保存",
-      );
-    throw error;
-  }
+  const payload = await fetchCloudflareWorkerApiJson(
+    accountId,
+    apiToken,
+    `workers/scripts/${encodeURIComponent(String(scriptName || "").trim())}/settings`,
+    {
+      method: "PATCH",
+      body: formData,
+      onForbidden: () =>
+        createCloudflareWorkerPlacementPermissionError(
+          "WORKER_PLACEMENT_SETTINGS_WRITE_FORBIDDEN",
+          "settings_write",
+          "保存",
+        ),
+    },
+  );
   return isPlainObject(payload?.result) ? payload.result : {};
 }
 function normalizeCloudflareWorkerPlacementErrorMessage(error, operation = "read") {
@@ -11007,7 +5151,7 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
           adminPath: getAdminPath(env),
           loginPath: getAdminLoginPath(env),
           initHealth,
-          config: redactAdminRuntimeConfig(config),
+          config: sanitizeRuntimeConfig(config),
           hostDomain: resolveConfiguredHost(env),
           legacyHost: resolveConfiguredLegacyHost(env),
           contract: buildAdminUiContract(),
@@ -11089,7 +5233,7 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
         console.warn("[settings_bootstrap.revisions_degraded]", getErrorMessage(error));
       }
       return jsonResponse({
-        config: redactAdminRuntimeConfig(config),
+        config: sanitizeRuntimeConfig(config),
         hostDomain: resolveConfiguredHost(env),
         legacyHost: resolveConfiguredLegacyHost(env),
         contract: buildAdminUiContract(),
@@ -11309,185 +5453,6 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
   };
 }
 //#endregion
-//#region worker/features/maintenance/constants.js
-var KV_TIDY_PLAN_TOKEN_TTL_MS = 600 * 1e3;
-var D1_TIDY_PLAN_TOKEN_TTL_MS = KV_TIDY_PLAN_TOKEN_TTL_MS;
-//#endregion
-//#region worker/features/maintenance/tidy-model.js
-function normalizeTidyMaintenanceMode(value = "", mode = "manual") {
-  const normalizedMode =
-    String(mode || "manual")
-      .trim()
-      .toLowerCase() === "scheduled"
-      ? "scheduled"
-      : "manual";
-  const normalizedValue = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalizedMode !== "manual") return "smart";
-  return normalizedValue === "full" ? "full" : "smart";
-}
-function isFullTidyMaintenanceMode(value = "", mode = "manual") {
-  return normalizeTidyMaintenanceMode(value, mode) === "full";
-}
-//#endregion
-//#region worker/features/admin/worker-upload.js
-function normalizeCloudflareWorkerScriptUploadFileName(fileName = "worker.js") {
-  const basename =
-    String(fileName || "")
-      .trim()
-      .split(/[\\/]+/)
-      .pop() || "";
-  return basename && /\.js$/i.test(basename) ? basename : "";
-}
-function detectCloudflareWorkerScriptUploadSyntax(scriptContent = "") {
-  const text = String(scriptContent || "");
-  if (!text) return "service-worker";
-  if (/(^|\n)\s*export\s+/m.test(text)) return "module";
-  if (/(^|\n)\s*import\s+(?:[\w*{]|["'])/m.test(text)) return "module";
-  return "service-worker";
-}
-function validateUploadedWorkerScriptSource(scriptContent = "", fileName = "worker.js") {
-  // 上传文件名只用于展示：任意 .js 名字都收，缺省落成 worker.js，不再要求必须叫 worker.js。
-  const normalizedFileName = normalizeCloudflareWorkerScriptUploadFileName(fileName) || "worker.js";
-  const normalizedScriptContent = String(scriptContent || "");
-  const contentLength = new TextEncoder().encode(normalizedScriptContent).length;
-  if (!normalizedScriptContent.trim())
-    throw createStructuredConfigError("WORKER_UPLOAD_EMPTY", "Worker 脚本不能为空", 400);
-  if (contentLength > 3145728)
-    throw createStructuredConfigError(
-      "WORKER_UPLOAD_TOO_LARGE",
-      `Worker 脚本体积超过限制（${contentLength} bytes）`,
-      400,
-      {
-        contentLength,
-        maxBytes: ADMIN_WORKER_UPLOAD_MAX_BYTES,
-      },
-    );
-  return {
-    fileName: normalizedFileName,
-    scriptContent: normalizedScriptContent,
-    contentLength,
-    syntax: detectCloudflareWorkerScriptUploadSyntax(normalizedScriptContent),
-  };
-}
-function buildCloudflareWorkerScriptUploadMetadata(fileName = "", syntax = "module") {
-  const normalizedFileName = normalizeCloudflareWorkerScriptUploadFileName(fileName) || "worker.js";
-  return syntax === "module"
-    ? { main_module: normalizedFileName }
-    : { body_part: normalizedFileName };
-}
-function buildCloudflareWorkerScriptUploadContentType(syntax = "module") {
-  return syntax === "module" ? "application/javascript+module" : "application/javascript";
-}
-function getCloudflareWorkerScriptUpdatePermissionEntries() {
-  return [
-    {
-      scope: "账号",
-      permission: "Workers Scripts Write",
-      alternative: "",
-      note: "这是账号级 Worker 脚本编辑权限，用于上传 .js 文件并仅更新脚本代码，不修改 bindings 或 settings",
-    },
-  ];
-}
-function buildCloudflareWorkerScriptUpdatePermissionMessage(operation = "更新") {
-  const entries = formatCloudflareWorkerPlacementPermissionHintEntries(
-    getCloudflareWorkerScriptUpdatePermissionEntries(),
-  );
-  return entries.length > 0
-    ? `Cloudflare Worker 脚本${operation}失败：API Token 权限不足。至少需要：${entries.join("；")}`
-    : `Cloudflare Worker 脚本${operation}失败：API Token 权限不足`;
-}
-function createCloudflareWorkerScriptUpdatePermissionError(
-  code = "WORKER_SCRIPT_UPDATE_FORBIDDEN",
-  operation = "更新",
-) {
-  return createStructuredConfigError(
-    code,
-    buildCloudflareWorkerScriptUpdatePermissionMessage(operation),
-    403,
-    { requiredPermissions: getCloudflareWorkerScriptUpdatePermissionEntries() },
-  );
-}
-async function updateCloudflareWorkerScriptContent(
-  accountId,
-  scriptName,
-  apiToken,
-  scriptContent,
-  options = {},
-) {
-  const normalizedAccountId = String(accountId || "").trim();
-  const normalizedScriptName = normalizeCloudflareWorkerScriptName(scriptName);
-  const normalizedApiToken = String(apiToken || "").trim();
-  const normalizedFileName =
-    normalizeCloudflareWorkerScriptUploadFileName(options?.fileName) || "worker.js";
-  const normalizedScriptContent = String(scriptContent || "");
-  const syntax = detectCloudflareWorkerScriptUploadSyntax(normalizedScriptContent);
-  const formData = new FormData();
-  formData.append(
-    "metadata",
-    new Blob(
-      [JSON.stringify(buildCloudflareWorkerScriptUploadMetadata(normalizedFileName, syntax))],
-      { type: "application/json" },
-    ),
-    "metadata.json",
-  );
-  formData.append(
-    "files",
-    new Blob([normalizedScriptContent], {
-      type: buildCloudflareWorkerScriptUploadContentType(syntax),
-    }),
-    normalizedFileName,
-  );
-  let payload = null;
-  try {
-    payload = await fetchCloudflareApiJson(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(normalizedAccountId)}/workers/scripts/${encodeURIComponent(normalizedScriptName)}/content`,
-      normalizedApiToken,
-      {
-        method: "PUT",
-        body: formData,
-      },
-    );
-  } catch (error) {
-    if (Number(error?.status) === 403)
-      throw createCloudflareWorkerScriptUpdatePermissionError(
-        "WORKER_SCRIPT_UPDATE_FORBIDDEN",
-        "更新",
-      );
-    throw error;
-  }
-  return {
-    syntax,
-    fileName: normalizedFileName,
-    result: isPlainObject(payload?.result) ? payload.result : {},
-  };
-}
-function normalizeCloudflareWorkerScriptUpdateErrorMessage(error) {
-  const message = String(error?.message || error || "").trim() || "Worker 脚本更新失败";
-  const status = Number(error?.status) || Number(/cf_api_http_(\d+)/i.exec(message)?.[1] || 0);
-  const errorCode = String(error?.code || "")
-    .trim()
-    .toUpperCase();
-  if (errorCode === "WORKER_SCRIPT_UPDATE_FORBIDDEN" && String(error?.message || "").trim())
-    return error.message;
-  if (errorCode === "WORKER_PLACEMENT_SCRIPT_DISCOVERY_FORBIDDEN")
-    return String(error?.message || "")
-      .replace("Cloudflare Worker 放置读取失败", "Cloudflare Worker 脚本定位失败")
-      .trim();
-  if (
-    errorCode === "WORKER_PLACEMENT_SCRIPT_UNRESOLVED" ||
-    errorCode === "WORKER_PLACEMENT_HOST_INVALID" ||
-    errorCode === "WORKER_PLACEMENT_CONFIG_REQUIRED"
-  )
-    return message;
-  if (status === 401) return "Cloudflare Worker 和 HTML 更新失败：API Token 无效";
-  if (status === 403) return buildCloudflareWorkerScriptUpdatePermissionMessage("更新");
-  if (status === 404) return "Cloudflare Worker 和 HTML 更新失败：未找到目标 Worker 脚本";
-  return message;
-}
-var ADMIN_WORKER_UPLOAD_MAX_BYTES = 3 * 1024 * 1024;
-//#endregion
 //#region worker/features/admin/actions/config.js
 function defineConfigActions(dependencies = {}, actions = {}) {
   const { kernel } = dependencies;
@@ -11508,7 +5473,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
           },
         );
         return jsonResponse({
-          config: redactAdminRuntimeConfig(config),
+          config: sanitizeRuntimeConfig(config),
           revisions,
         });
       } catch (error) {
@@ -11536,7 +5501,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
         },
       );
       return jsonResponse({
-        config: redactAdminRuntimeConfig(prepared.nextConfig),
+        config: sanitizeRuntimeConfig(prepared.nextConfig),
         hostPrefixDnsSyncCount: prepared.dnsPlans.length,
       });
     },
@@ -11743,7 +5708,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
           revision: persistedIndex.record.revision,
           uploadedAt: persistedIndex.record.uploadedAt,
         },
-        config: redactAdminRuntimeConfig(persistedIndex.config),
+        config: sanitizeRuntimeConfig(persistedIndex.config),
         revisions: await kernel.getAdminRevisions(env, {
           ctx,
           config: persistedIndex.config,
@@ -11777,7 +5742,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
       return jsonResponse({
         success: true,
         committed: true,
-        config: redactAdminRuntimeConfig(savedConfig),
+        config: sanitizeRuntimeConfig(savedConfig),
         revision: String(revisions.configRevision || ""),
         revisions,
       });
@@ -11805,7 +5770,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
           fileName: persisted.record.fileName,
           bytes: persisted.record.bytes,
           uploadedAt: persisted.record.uploadedAt,
-          config: redactAdminRuntimeConfig(persisted.config),
+          config: sanitizeRuntimeConfig(persisted.config),
           revisions: await kernel.getAdminRevisions(env, {
             ctx,
             config: persisted.config,
@@ -11936,7 +5901,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
       });
       return jsonResponse({
         success: true,
-        config: redactAdminRuntimeConfig(savedConfig),
+        config: sanitizeRuntimeConfig(savedConfig),
         revisions,
         generatedAt: /* @__PURE__ */ new Date().toISOString(),
       });
@@ -11973,7 +5938,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
       });
       return jsonResponse({
         success: true,
-        config: redactAdminRuntimeConfig(savedConfig),
+        config: sanitizeRuntimeConfig(savedConfig),
         revisions: await kernel.getAdminRevisionsForRead(env, {
           ctx,
           config: savedConfig,
@@ -12145,198 +6110,6 @@ function defineBackupActions(dependencies = {}, actions = {}) {
         ),
       });
     },
-  };
-}
-//#endregion
-//#region worker/features/proxy/routing/policy-model.js
-function reconcileNamedNodeSelection(currentSelection = [], options = {}) {
-  const renameMapInput =
-    options.renameMap instanceof Map
-      ? options.renameMap
-      : new Map(
-          Object.entries(
-            options.renameMap && typeof options.renameMap === "object" ? options.renameMap : {},
-          ),
-        );
-  const renameMap = /* @__PURE__ */ new Map();
-  for (const [fromName, toName] of renameMapInput.entries()) {
-    const fromKey = String(fromName || "")
-      .trim()
-      .toLowerCase();
-    const nextName = String(toName || "").trim();
-    if (!fromKey || !nextName) continue;
-    renameMap.set(fromKey, nextName);
-  }
-  const removedKeys = new Set(
-    normalizeNodeNameList(options.removedNames || [])
-      .map((name) =>
-        String(name || "")
-          .trim()
-          .toLowerCase(),
-      )
-      .filter(Boolean),
-  );
-  /** @type {[string, string][] | null} */
-  const allowedNameEntries =
-    options.allowedNames === void 0
-      ? null
-      : normalizeNodeNameList(options.allowedNames || [])
-          .map((name) => {
-            return [
-              String(name || "")
-                .trim()
-                .toLowerCase(),
-              String(name || "").trim(),
-            ];
-          })
-          .filter(([key, value]) => key && value);
-  const allowedNameMap = allowedNameEntries ? new Map(allowedNameEntries) : null;
-  const nextSelection = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const rawName of normalizeNodeNameList(currentSelection)) {
-    const currentKey = String(rawName || "")
-      .trim()
-      .toLowerCase();
-    if (!currentKey || removedKeys.has(currentKey)) continue;
-    const renamedName = renameMap.get(currentKey) || String(rawName || "").trim();
-    const nextKey = renamedName.toLowerCase();
-    if (!nextKey || removedKeys.has(nextKey)) continue;
-    if (allowedNameMap && !allowedNameMap.has(nextKey)) continue;
-    if (seen.has(nextKey)) continue;
-    seen.add(nextKey);
-    nextSelection.push(allowedNameMap?.get(nextKey) || renamedName);
-  }
-  return nextSelection;
-}
-function isNodeDirectSourceEnabled(node, currentConfig = null, nodeNameHint = "") {
-  const proxyMode = String(node?.proxyMode || node?.mode || "")
-    .trim()
-    .toLowerCase();
-  if (["direct", "source-direct", "origin-direct", "node-direct"].includes(proxyMode)) return true;
-  if (
-    node?.direct === true ||
-    node?.sourceDirect === true ||
-    node?.directSource === true ||
-    node?.direct2xx === true
-  )
-    return true;
-  const explicitText = `${normalizeNodeTags(node?.tags, node?.tag).join(" ")} ${node?.remark || ""}`;
-  return /(?:^|[\s[(【])(?:直连|source-direct|origin-direct|node-direct)(?:$|[\s\])】])/i.test(
-    explicitText,
-  );
-}
-function isNodeVideoStreamDirectEnabled(node, currentConfig = null, nodeNameHint = "") {
-  const mode = readNodeMainVideoStreamMode(node);
-  if (mode === "direct") return true;
-  if (mode === "proxy") return false;
-  return isNodeDirectSourceEnabled(node, currentConfig, nodeNameHint);
-}
-function resolveRedirectTarget(location, baseUrl) {
-  if (!location) return null;
-  try {
-    const resolved = new URL(location, baseUrl instanceof URL ? baseUrl : String(baseUrl || ""));
-    // 只放行 http/https：上游 Location 里的 javascript:/data: 等 scheme 不能下发给客户端。
-    return ["http:", "https:"].includes(resolved.protocol) ? resolved : null;
-  } catch {
-    return null;
-  }
-}
-function isClientFollowableRedirectStatus(status) {
-  // 304 没有 Location 语义；300/305/306 不作为可跟随重定向处理。
-  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
-}
-function isExternalClientRedirectLocation(location, workerOrigin) {
-  if (!location || !/^https?:\/\//i.test(location)) return false;
-  try {
-    const url = new URL(location);
-    return !workerOrigin || url.origin !== workerOrigin;
-  } catch {
-    return false;
-  }
-}
-function stripClientRedirectCredentials(location, trustedBase = null) {
-  // 上游 Location 里的 userinfo 会随客户端跳转暴露给浏览器与 Referer，下发前清掉；
-  // 节点基址里配置的凭据属于运营方自己的信任边界，只有与基址完全一致时才保留。
-  if (!/^https?:\/\//i.test(location)) return location;
-  const base = trustedBase instanceof URL ? trustedBase : null;
-  try {
-    const url = new URL(location);
-    if (!url.username && !url.password) return location;
-    if (
-      base &&
-      url.origin === base.origin &&
-      url.username === base.username &&
-      url.password === base.password
-    )
-      return location;
-    url.username = "";
-    url.password = "";
-    return url.toString();
-  } catch {
-    return location;
-  }
-}
-function resolveExternalRedirectAuth(execution, transport) {
-  // 只有媒体请求、且客户端仅用查询参数鉴权时，才把 token 补到外部跳转 URL：
-  // 头与 Cookie 无法经浏览器跳转携带，也不能把凭据写到外部主机。
-  const traits = execution?.requestTraits || {};
-  if (
-    traits.isPlaybackCriticalRequest !== true &&
-    traits.isImage !== true &&
-    traits.isSubtitle !== true
-  )
-    return null;
-  const policy =
-    transport?.clientRedirectAuthPolicy ||
-    evaluateMediaClientRedirectAuthPolicy(transport?.newHeaders || execution.request.headers);
-  if (transport && typeof transport === "object") transport.clientRedirectAuthPolicy = policy;
-  return {
-    policy,
-    mode: execution.effectiveMediaAuthMode,
-    canDirect: policy.canDirect === true,
-  };
-}
-function normalizeRedirectMethod(status, method = "GET") {
-  const upperMethod = String(method || "GET").toUpperCase();
-  if (status === 303 && upperMethod !== "GET" && upperMethod !== "HEAD") return "GET";
-  if ((status === 301 || status === 302) && upperMethod === "POST") return "GET";
-  return upperMethod;
-}
-function resolveProtocolRuntimeProfile(config = {}, options = {}) {
-  const strategy = normalizeProtocolStrategy(
-    hasOwnConfigKey(config, "protocolStrategy")
-      ? config?.protocolStrategy
-      : resolveProtocolStrategyFromLegacyConfig(config),
-  );
-  const hourUtc8 = Number.isFinite(Number(options.hourUtc8))
-    ? Number(options.hourUtc8)
-    : (new Date().getUTCHours() + 8) % 24;
-  const isPeakHour = hourUtc8 >= 20 && hourUtc8 < 24;
-  if (strategy === "aggressive")
-    return {
-      strategy,
-      enableH2: true,
-      enableH3: true,
-      peakDowngrade: false,
-      forceH1: false,
-      isPeakHour,
-    };
-  if (strategy === "balanced")
-    return {
-      strategy,
-      enableH2: true,
-      enableH3: true,
-      peakDowngrade: true,
-      forceH1: isPeakHour,
-      isPeakHour,
-    };
-  return {
-    strategy: "compat",
-    enableH2: false,
-    enableH3: false,
-    peakDowngrade: true,
-    forceH1: true,
-    isPeakHour,
   };
 }
 //#endregion
@@ -12700,7 +6473,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           success: true,
           selectedNodeNames,
           updatedNodeCount,
-          config: redactAdminRuntimeConfig(savedConfig),
+          config: sanitizeRuntimeConfig(savedConfig),
           nodes: summaryNodes,
           revisions: await kernel.getAdminRevisions(env, {
             ctx,
@@ -13223,28 +6996,7 @@ function defineMaintenanceActions(dependencies = {}, actions = {}) {
   };
 }
 //#endregion
-//#region worker/features/dns/record-model.js
-function normalizeDnsEditModeValue(value = "") {
-  return String(value || "")
-    .trim()
-    .toLowerCase() === "a"
-    ? "a"
-    : "cname";
-}
-function normalizeEditableDnsRecord(record = {}) {
-  return {
-    id: String(record?.id || "").trim(),
-    type: String(record?.type || "")
-      .trim()
-      .toUpperCase(),
-    name: normalizeHostnameText(record?.name),
-    content: String(record?.content || "").trim(),
-    ttl: Number(record?.ttl) || 1,
-    proxied: record?.proxied === true,
-    comment: typeof record?.comment === "string" ? record.comment : void 0,
-    tags: Array.isArray(record?.tags) ? record.tags.map((tag) => String(tag)) : void 0,
-  };
-}
+//#region worker/features/dns/persistence.js
 async function listCloudflareDnsRecords(zoneId, apiToken, options = {}) {
   const records = [];
   let page = 1;
@@ -13270,121 +7022,6 @@ async function listCloudflareDnsRecords(zoneId, apiToken, options = {}) {
   } while (page <= totalPages && page <= 20);
   return records;
 }
-function buildCloudflareDnsRecordBody(baseRecord = {}, options = {}) {
-  const body = {
-    type: String(options.type || baseRecord?.type || "A")
-      .trim()
-      .toUpperCase(),
-    name: normalizeHostnameText(options.host || baseRecord?.name),
-    content: String(options.content || "").trim(),
-    ttl: Number(baseRecord?.ttl) || 1,
-    proxied: baseRecord?.proxied === true,
-  };
-  if (typeof baseRecord?.comment === "string") body.comment = baseRecord.comment;
-  if (Array.isArray(baseRecord?.tags)) body.tags = baseRecord.tags.map((tag) => String(tag));
-  return body;
-}
-function normalizeComparableDnsRecordContent(type = "", content = "") {
-  const normalizedType = String(type || "")
-    .trim()
-    .toUpperCase();
-  const text = String(content || "").trim();
-  if (!text) return "";
-  if (normalizedType === "A") return text;
-  return text.toLowerCase();
-}
-function buildComparableDnsRecordKey(type = "", content = "") {
-  const normalizedType = String(type || "")
-    .trim()
-    .toUpperCase();
-  const normalizedContent = normalizeComparableDnsRecordContent(normalizedType, content);
-  if (!normalizedType || !normalizedContent) return "";
-  return `${normalizedType}|${normalizedContent}`;
-}
-function dedupeEditableDnsRecordSpecs(records = []) {
-  const dedupedRecords = [];
-  const seen = /* @__PURE__ */ new Set();
-  let duplicateCount = 0;
-  for (const record of Array.isArray(records) ? records : []) {
-    const type = String(record?.type || "")
-      .trim()
-      .toUpperCase();
-    const content = String(record?.content || "").trim();
-    const key = buildComparableDnsRecordKey(type, content);
-    if (!key) continue;
-    if (seen.has(key)) {
-      duplicateCount += 1;
-      continue;
-    }
-    seen.add(key);
-    dedupedRecords.push({
-      type,
-      content,
-      ttl: Number(record?.ttl) || 1,
-      proxied: record?.proxied === true,
-      comment: typeof record?.comment === "string" ? record.comment : void 0,
-      tags: Array.isArray(record?.tags) ? record.tags.map((tag) => String(tag)) : void 0,
-    });
-  }
-  return {
-    records: dedupedRecords,
-    duplicateCount,
-  };
-}
-function createDnsRecordSyncFamilySummary(type = "", desiredCount = 0) {
-  return {
-    type: String(type || "")
-      .trim()
-      .toUpperCase(),
-    desiredCount: Math.max(0, Number(desiredCount) || 0),
-    identicalCount: 0,
-    updatedCount: 0,
-    createdCount: 0,
-    deletedCount: 0,
-  };
-}
-function finalizeDnsRecordSyncSummary(mode = "a", summaryByType = {}, options = {}) {
-  const familySummaries = {};
-  let desiredCount = 0;
-  let identicalCount = 0;
-  let updatedCount = 0;
-  let createdCount = 0;
-  let deletedCount = 0;
-  for (const type of ["A", "AAAA", "CNAME"]) {
-    const summary = summaryByType?.[type];
-    if (!summary || typeof summary !== "object") continue;
-    familySummaries[type] = {
-      type,
-      desiredCount: Math.max(0, Number(summary.desiredCount) || 0),
-      identicalCount: Math.max(0, Number(summary.identicalCount) || 0),
-      updatedCount: Math.max(0, Number(summary.updatedCount) || 0),
-      createdCount: Math.max(0, Number(summary.createdCount) || 0),
-      deletedCount: Math.max(0, Number(summary.deletedCount) || 0),
-    };
-    desiredCount += familySummaries[type].desiredCount;
-    identicalCount += familySummaries[type].identicalCount;
-    updatedCount += familySummaries[type].updatedCount;
-    createdCount += familySummaries[type].createdCount;
-    deletedCount += familySummaries[type].deletedCount;
-  }
-  const changedCount = updatedCount + createdCount + deletedCount;
-  return {
-    mode: String(mode || "a")
-      .trim()
-      .toLowerCase(),
-    desiredCount,
-    identicalCount,
-    updatedCount,
-    createdCount,
-    deletedCount,
-    changedCount,
-    dedupedDesiredCount: Math.max(0, Number(options?.dedupedDesiredCount) || 0),
-    familySummaries,
-    unchangedOnly: changedCount === 0 && identicalCount > 0,
-  };
-}
-//#endregion
-//#region worker/features/dns/persistence.js
 async function resolveAdminDnsContext(config = {}, request) {
   const cfZoneId = String(config?.cfZoneId || "").trim();
   const cfApiToken = String(config?.cfApiToken || "").trim();
@@ -13429,12 +7066,12 @@ function buildDnsPersistAuthContext(config = {}) {
   const safeConfig = sanitizeRuntimeConfig(config);
   const cfZoneId = String(safeConfig.cfZoneId || "").trim();
   const cfApiToken = String(safeConfig.cfApiToken || "").trim();
-  if (!cfZoneId || !cfApiToken) {
-    const error = /* @__PURE__ */ new Error("请在账号设置中完善 Zone ID 和 API 令牌");
-    error.code = "CF_API_ERROR";
-    error.status = 400;
-    throw error;
-  }
+  if (!cfZoneId || !cfApiToken)
+    throw createStructuredConfigError(
+      "CF_API_ERROR",
+      "请在账号设置中完善 Zone ID 和 API 令牌",
+      400,
+    );
   return {
     cfZoneId,
     cfApiToken,
@@ -13634,12 +7271,8 @@ async function persistCloudflareDnsRecordsForHost({
       scope: "dns.persist_records.zone_lookup",
     });
     const zoneName = String(zone?.name || "").trim() || "";
-    if (zoneName && !isHostnameInsideZone(host, zoneName)) {
-      const error = /* @__PURE__ */ new Error("当前站点不在该 Zone 下");
-      error.code = "INVALID_HOST";
-      error.status = 400;
-      throw error;
-    }
+    if (zoneName && !isHostnameInsideZone(host, zoneName))
+      throw createStructuredConfigError("INVALID_HOST", "当前站点不在该 Zone 下", 400);
     const hostRecords = (
       await listCloudflareDnsRecords(cfZoneId, cfApiToken, { nameExact: host })
     ).filter(
@@ -14123,31 +7756,6 @@ function defineDnsRecordActions(dependencies = {}, actions = {}) {
   };
 }
 //#endregion
-//#region worker/core/concurrency.js
-async function runWithConcurrency(items, limit, worker) {
-  const queue = Array.isArray(items) ? items : [];
-  if (queue.length === 0) return [];
-  if (typeof worker !== "function") throw new TypeError("worker must be a function");
-  const parsedLimit = Number(limit);
-  const concurrency =
-    Number.isFinite(parsedLimit) && parsedLimit > 0
-      ? Math.min(queue.length, Math.max(1, Math.floor(parsedLimit)))
-      : 1;
-  const results = Array.from({ length: queue.length });
-  let nextIndex = 0;
-  const runners = Array.from({ length: concurrency }, async () => {
-    while (nextIndex < queue.length) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      const task = Promise.resolve().then(() => worker(queue[currentIndex]));
-      results[currentIndex] = task;
-      await task.catch(() => {});
-    }
-  });
-  await Promise.all(runners);
-  return Promise.all(results);
-}
-//#endregion
 //#region worker/features/dns/refresh.js
 var DNS_JSON_RESOLVERS = Object.freeze([
   {
@@ -14211,11 +7819,7 @@ async function fetchDnsIpItemsFromUrlSource(
     return (
       builtinId === "all"
         ? extractStructuredDnsIpCandidatesFromCarrierHtml(text)
-        : builtinId === "preferred"
-          ? extractDnsIpCandidatesFromTopListText(text, {
-              limit: normalizeDnsIpSourceIpLimit(source?.ipLimit),
-            })
-          : extractIpListFromText(text, { limit: normalizeDnsIpSourceIpLimit(source?.ipLimit) })
+        : extractIpListFromText(text, { limit: normalizeDnsIpSourceIpLimit(source?.ipLimit) })
     ).map((item) => ({
       ...item,
       sourceKind: "api",
@@ -15908,39 +9512,6 @@ function defineDatabaseAdminMethods(dependencies = {}) {
   };
 }
 //#endregion
-//#region worker/core/objects.js
-function mergeStatusPatch(base, patch) {
-  const source = isPlainObject(base) ? base : {};
-  const delta = isPlainObject(patch) ? patch : {};
-  const merged = { ...source };
-  for (const [key, value] of Object.entries(delta)) {
-    if (value === void 0) continue;
-    if (isPlainObject(value) && isPlainObject(source[key]))
-      merged[key] = mergeStatusPatch(source[key], value);
-    else if (isPlainObject(value)) merged[key] = mergeStatusPatch({}, value);
-    else merged[key] = value;
-  }
-  return merged;
-}
-function setBoundedMapEntry(map, key, value, maxSize) {
-  if (map.has(key)) map.delete(key);
-  map.set(key, value);
-  const limit = Math.floor(Number(maxSize));
-  if (!Number.isFinite(limit) || limit < 1) return;
-  while (map.size > limit) {
-    const oldestKey = map.keys().next().value;
-    if (oldestKey === void 0) break;
-    map.delete(oldestKey);
-  }
-}
-function touchMapEntry(map, key) {
-  if (!map.has(key)) return void 0;
-  const value = map.get(key);
-  map.delete(key);
-  map.set(key, value);
-  return value;
-}
-//#endregion
 //#region worker/features/nodes/cache-state.js
 function invalidateNodesRevisionCache(kv = void 0) {
   const state = kv === void 0 ? nodeBindingCacheStates.current() : getNodeBindingCacheState(kv);
@@ -15992,137 +9563,6 @@ function resetNodeCacheTokens(state = nodeBindingCacheStates.current()) {
   state.NodeCacheResetGeneration += 1;
   state.NodeCacheGenerations.clear();
 }
-var utf8ByteLengthEncoder = new TextEncoder();
-function getUtf8ByteLength(value) {
-  return utf8ByteLengthEncoder.encode(String(value ?? "")).byteLength;
-}
-function createD1SerializedValueTooLargeError(field, value, options = {}) {
-  const actualBytes = getUtf8ByteLength(value);
-  const limitBytes = Math.max(1, Number(options.limitBytes) || D1_SAFE_SERIALIZED_VALUE_MAX_BYTES);
-  const error = /* @__PURE__ */ new Error(
-    `D1 value exceeds the ${limitBytes}-byte compatibility budget`,
-  );
-  error.code = "D1_VALUE_TOO_LARGE";
-  error.status = 400;
-  error.details = {
-    field: String(field || "value"),
-    actualBytes,
-    limitBytes,
-    platformLimitBytes: D1_TEXT_VALUE_MAX_BYTES,
-  };
-  return error;
-}
-function assertD1SerializedValueFits(field, value, options = {}) {
-  if (
-    getUtf8ByteLength(value) >
-    Math.max(1, Number(options.limitBytes) || D1_SAFE_SERIALIZED_VALUE_MAX_BYTES)
-  )
-    throw createD1SerializedValueTooLargeError(field, value, options);
-  return value;
-}
-var nodeResourceLimitViolationMemo = new WeakMap();
-function getNodeResourceLimitViolation(nodeName, nodeData = {}) {
-  const name = String(nodeName || "")
-    .trim()
-    .toLowerCase();
-  const cacheable = nodeData !== null && typeof nodeData === "object";
-  if (cacheable) {
-    const cached = nodeResourceLimitViolationMemo.get(nodeData);
-    if (cached && cached.name === name) return cached.violation;
-  }
-  const violation = computeNodeResourceLimitViolation(nodeName, nodeData);
-  if (cacheable) nodeResourceLimitViolationMemo.set(nodeData, { name, violation });
-  return violation;
-}
-function computeNodeResourceLimitViolation(nodeName, nodeData = {}) {
-  const name = String(nodeName || "")
-    .trim()
-    .toLowerCase();
-  const node = isPlainObject(nodeData) ? nodeData : {};
-  const lines = Array.isArray(node.lines) ? node.lines : [];
-  if (lines.length > NODE_LINE_MAX)
-    return { nodeName: name, field: "lines", actual: lines.length, limit: NODE_LINE_MAX };
-  const headers = isPlainObject(node.headers) ? node.headers : {};
-  const headerEntries = Object.entries(headers);
-  if (headerEntries.length > NODE_HEADER_MAX)
-    return {
-      nodeName: name,
-      field: "headers.count",
-      actual: headerEntries.length,
-      limit: NODE_HEADER_MAX,
-    };
-  let headerBytes = 0;
-  for (const [headerName, value] of headerEntries) {
-    const keyBytes = getUtf8ByteLength(headerName);
-    const valueBytes = getUtf8ByteLength(value);
-    if (keyBytes > NODE_HEADER_KEY_MAX_BYTES)
-      return {
-        nodeName: name,
-        field: `headers.${headerName}.keyBytes`,
-        actual: keyBytes,
-        limit: NODE_HEADER_KEY_MAX_BYTES,
-      };
-    if (valueBytes > NODE_HEADER_VALUE_MAX_BYTES)
-      return {
-        nodeName: name,
-        field: `headers.${headerName}.valueBytes`,
-        actual: valueBytes,
-        limit: NODE_HEADER_VALUE_MAX_BYTES,
-      };
-    headerBytes += keyBytes + valueBytes;
-  }
-  if (headerBytes > NODE_HEADER_TOTAL_MAX_BYTES)
-    return {
-      nodeName: name,
-      field: "headers.bytes",
-      actual: headerBytes,
-      limit: NODE_HEADER_TOTAL_MAX_BYTES,
-    };
-  for (const field of NODE_BOUNDED_TEXT_FIELDS) {
-    const bytes = getUtf8ByteLength(node[field]);
-    if (bytes > NODE_TEXT_FIELD_MAX_BYTES)
-      return { nodeName: name, field, actual: bytes, limit: NODE_TEXT_FIELD_MAX_BYTES };
-  }
-  for (let index = 0; index < (Array.isArray(node.tags) ? node.tags.length : 0); index += 1) {
-    const bytes = getUtf8ByteLength(node.tags[index]);
-    if (bytes > NODE_TEXT_FIELD_MAX_BYTES)
-      return {
-        nodeName: name,
-        field: `tags.${index}`,
-        actual: bytes,
-        limit: NODE_TEXT_FIELD_MAX_BYTES,
-      };
-  }
-  for (let index = 0; index < lines.length; index += 1)
-    for (const field of ["id", "name", "target"]) {
-      const bytes = getUtf8ByteLength(lines[index]?.[field]);
-      if (bytes > NODE_TEXT_FIELD_MAX_BYTES)
-        return {
-          nodeName: name,
-          field: `lines.${index}.${field}`,
-          actual: bytes,
-          limit: NODE_TEXT_FIELD_MAX_BYTES,
-        };
-    }
-  let serializedBytes = 0;
-  try {
-    serializedBytes = getUtf8ByteLength(JSON.stringify(node));
-  } catch {
-    return { nodeName: name, field: "record", actual: null, limit: NODE_RECORD_MAX_BYTES };
-  }
-  if (serializedBytes > NODE_RECORD_MAX_BYTES)
-    return {
-      nodeName: name,
-      field: "record.bytes",
-      actual: serializedBytes,
-      limit: NODE_RECORD_MAX_BYTES,
-    };
-  return null;
-}
-function buildNodeResourceWarning(nodeName, nodeData = {}) {
-  const violation = getNodeResourceLimitViolation(nodeName, nodeData);
-  return violation ? { code: "NODE_RESOURCE_LIMIT_EXCEEDED", ...violation } : null;
-}
 async function runNodeIndexMutation(mutation, kv = null) {
   const state = getNodeBindingCacheState(kv);
   const mutationTask = state.NodeIndexMutationChain.catch(() => null).then(async () => {
@@ -16140,355 +9580,6 @@ async function runNodeIndexMutation(mutation, kv = null) {
   });
   state.NodeIndexMutationChain = mutationTask.catch(() => null);
   return await mutationTask;
-}
-//#endregion
-//#region worker/features/observability/dashboard-model.js
-var CF_DASH_CACHE_DB_KEY_PREFIX = "cf_dashboard_cache:";
-var LEGACY_CF_DASH_CACHE_KV_KEY_PREFIX = "sys:cf_dash_cache";
-var DASHBOARD_MONTHLY_TRAFFIC_CACHE_TTL_MS = 1800 * 1e3;
-var DASHBOARD_MONTHLY_TRAFFIC_STALE_TTL_MS = 1440 * 60 * 1e3;
-var CF_DAILY_TRAFFIC_KV_KEY_PREFIX = "sys:cf_daily_traffic";
-var CF_ZONE_ANALYTICS_RETENTION_DAYS = 7;
-var CF_DAILY_TRAFFIC_ARCHIVE_TTL_SECONDS = 45 * 24 * 60 * 60;
-var CF_DAILY_TRAFFIC_SNAPSHOT_DAYS = CF_ZONE_ANALYTICS_RETENTION_DAYS;
-function makeCfDashCacheDbKey(zoneId, dateKey = "") {
-  return `${CF_DASH_CACHE_DB_KEY_PREFIX}${encodeURIComponent(String(zoneId || "default").trim() || "default")}:${encodeURIComponent(String(dateKey || "current").trim() || "current")}`;
-}
-function makeLegacyCfDashCacheKvKey(zoneId, dateKey = "") {
-  return `${LEGACY_CF_DASH_CACHE_KV_KEY_PREFIX}:${encodeURIComponent(String(zoneId || "default").trim() || "default")}:${encodeURIComponent(String(dateKey || "current").trim() || "current")}`;
-}
-function buildOffsetMonthWindow(
-  now = /* @__PURE__ */ new Date(),
-  utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
-) {
-  const context = buildScheduleLocalContext(now, utcOffsetMinutes);
-  const year = context.shiftedDate.getUTCFullYear();
-  const monthIndex = context.shiftedDate.getUTCMonth();
-  const startTs = Date.UTC(year, monthIndex, 1) - context.utcOffsetMinutes * 60 * 1e3;
-  const nextMonthTs = Date.UTC(year, monthIndex + 1, 1) - context.utcOffsetMinutes * 60 * 1e3;
-  const nowTimestamp = context.now.getTime();
-  return {
-    ...context,
-    monthKey: `${year}-${String(monthIndex + 1).padStart(2, "0")}`,
-    periodLabel: `${year}年${monthIndex + 1}月`,
-    startTs,
-    endTs: Math.min(Math.max(startTs, nowTimestamp), nextMonthTs - 1),
-    nextMonthTs,
-  };
-}
-function makeDashboardMonthlyTrafficCacheKey(zoneId = "", monthKey = "", utcOffsetMinutes = 0) {
-  return [
-    "dashboard_monthly_traffic",
-    1,
-    encodeURIComponent(String(zoneId || "default").trim() || "default"),
-    encodeURIComponent(String(monthKey || "current").trim() || "current"),
-    normalizeScheduleUtcOffsetMinutes(utcOffsetMinutes),
-  ].join(":");
-}
-function makeDashboardMonthlyTrafficCacheRequest(cacheKey = "") {
-  const normalizedKey = String(cacheKey || "").trim();
-  if (!normalizedKey) return null;
-  return new Request(
-    `https://dashboard-monthly-traffic-cache.invalid/${encodeURIComponent(normalizedKey)}`,
-  );
-}
-function makeCfDailyTrafficKvKey(zoneId = "", dateKey = "") {
-  return `${CF_DAILY_TRAFFIC_KV_KEY_PREFIX}:${encodeURIComponent(String(zoneId || "default").trim() || "default")}:${encodeURIComponent(String(dateKey || "current").trim() || "current")}`;
-}
-async function readCfDailyTrafficArchiveBytes(kv, zoneId, dateKey) {
-  if (!kv || typeof kv.get !== "function" || !dateKey) return null;
-  const cacheKey = makeCfDailyTrafficKvKey(zoneId, dateKey);
-  try {
-    const raw = await kv.get(cacheKey, { type: "json" });
-    const bytes = Number(raw?.bytes);
-    return Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
-  } catch (error) {
-    logRuntimeFailure("dashboard.daily_traffic_archive_read_failed", error, { cacheKey });
-    return null;
-  }
-}
-async function writeCfDailyTrafficArchiveBytes(
-  kv,
-  zoneId,
-  { dateKey = "", bytes = 0, dayEndTs = 0 } = {},
-) {
-  if (!kv || typeof kv.put !== "function" || !dateKey) return false;
-  const cacheKey = makeCfDailyTrafficKvKey(zoneId, dateKey);
-  try {
-    await kv.put(
-      cacheKey,
-      JSON.stringify({
-        bytes: Math.max(0, Number(bytes) || 0),
-        dateKey,
-        dayEndTs: Math.max(0, Number(dayEndTs) || 0),
-      }),
-      { expirationTtl: CF_DAILY_TRAFFIC_ARCHIVE_TTL_SECONDS },
-    );
-    return true;
-  } catch (error) {
-    logRuntimeFailure("dashboard.daily_traffic_archive_write_failed", error, { cacheKey });
-    return false;
-  }
-}
-function normalizeDashboardMonthlyTrafficPayload(raw = {}) {
-  const data = raw && typeof raw === "object" ? { ...raw } : {};
-  return {
-    period: "month",
-    periodKey: String(data.periodKey || "").trim(),
-    periodLabel: String(data.periodLabel || "本月").trim() || "本月",
-    traffic: String(data.traffic || "0 B").trim() || "0 B",
-    totalBytes: Math.max(0, Number(data.totalBytes) || 0),
-    cfAnalyticsLoaded: data.cfAnalyticsLoaded === true,
-    cfAnalyticsStatus: String(data.cfAnalyticsStatus || "").trim(),
-    cfAnalyticsError: String(data.cfAnalyticsError || "").trim(),
-    cfAnalyticsDetail: String(data.cfAnalyticsDetail || "").trim(),
-    trafficSourceText: String(
-      data.trafficSourceText || "本月视频流量口径：CF Zone 总流量（edgeResponseBytes）",
-    ).trim(),
-    generatedAt: String(data.generatedAt || "").trim(),
-    cacheStatus:
-      String(data.cacheStatus || "live")
-        .trim()
-        .toLowerCase() || "live",
-    warning: String(data.warning || "").trim(),
-  };
-}
-function sanitizeDashboardRequestSourceText(value = "", requestSource = "") {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  if (
-    String(requestSource || "")
-      .trim()
-      .toLowerCase() === "workers_usage" &&
-    text.includes("Cloudflare Workers Usage")
-  )
-    return "今日请求量口径：Cloudflare Workers Usage";
-  return text;
-}
-function sanitizeDashboardCfAnalyticsStatus(value = "") {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  if (text.includes("请求数已对齐 Workers Usage")) return "Cloudflare 统计正常";
-  return text;
-}
-function sanitizeDashboardCfAnalyticsDetail(value = "", requestSource = "") {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  const normalizedSource = String(requestSource || "")
-    .trim()
-    .toLowerCase();
-  if (text.includes("已对齐脚本")) return "";
-  if (normalizedSource === "workers_usage" && text.includes("脚本:")) return "";
-  return text;
-}
-var DASHBOARD_D1_WRITE_HOTSPOT_WEEKDAY_LABELS = [
-  "周日",
-  "周一",
-  "周二",
-  "周三",
-  "周四",
-  "周五",
-  "周六",
-];
-function buildDashboardD1WriteHotspotHourLabels() {
-  return Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, "0"));
-}
-function formatDashboardD1WriteHotspotDayLabel(dateKey = "") {
-  const matched = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || "").trim());
-  if (!matched) return String(dateKey || "").trim() || "-";
-  const weekday =
-    DASHBOARD_D1_WRITE_HOTSPOT_WEEKDAY_LABELS[
-      new Date(Date.UTC(Number(matched[1]), Number(matched[2]) - 1, Number(matched[3]))).getUTCDay()
-    ] || "";
-  return `${matched[2]}-${matched[3]}${weekday ? ` ${weekday}` : ""}`;
-}
-function buildDashboardD1WriteHotspotCell(
-  dateKey = "",
-  hour = 0,
-  rowsWritten = 0,
-  writeQueries = 0,
-  intensity = 0,
-) {
-  const safeHour = Math.max(0, Math.min(23, Number(hour) || 0));
-  const safeRowsWritten = Math.max(0, Number(rowsWritten) || 0);
-  const safeWriteQueries = Math.max(0, Number(writeQueries) || 0);
-  const safeIntensity = Math.max(0, Math.min(1, Number(intensity) || 0));
-  const hourLabel = `${String(safeHour).padStart(2, "0")}:00`;
-  const alpha =
-    safeRowsWritten > 0 ? Math.min(0.88, Number((0.12 + safeIntensity * 0.68).toFixed(3))) : 0.04;
-  return {
-    key: `${dateKey}:${safeHour}`,
-    hour: safeHour,
-    hourLabel,
-    rowsWritten: safeRowsWritten,
-    writeQueries: safeWriteQueries,
-    intensity: safeIntensity,
-    className: safeRowsWritten > 0 ? "d1-heat-cell is-active" : "d1-heat-cell is-empty",
-    style: `--d1-heat-alpha:${alpha}`,
-    title: `${dateKey} ${hourLabel} · 写入 ${formatCount(safeRowsWritten)} 行 · SQL 写 ${formatCount(safeWriteQueries)} 次`,
-  };
-}
-function buildDashboardD1WriteHotspotPlaceholder(options = {}) {
-  const utcOffsetMinutes = normalizeScheduleUtcOffsetMinutes(options.utcOffsetMinutes);
-  const nowTimestamp = Math.max(0, Number(options.nowMs) || nowMs());
-  const startTs =
-    buildOffsetDayWindow(new Date(nowTimestamp), utcOffsetMinutes).startTs - 8640 * 60 * 1e3;
-  const rows = Array.from({ length: 7 }, (_, dayIndex) => {
-    const dayContext = buildOffsetClockParts(
-      startTs + dayIndex * 24 * 60 * 60 * 1e3,
-      utcOffsetMinutes,
-    );
-    return {
-      key: dayContext.dateKey,
-      dateKey: dayContext.dateKey,
-      label: formatDashboardD1WriteHotspotDayLabel(dayContext.dateKey),
-      cells: Array.from({ length: 24 }, (_, hour) =>
-        buildDashboardD1WriteHotspotCell(dayContext.dateKey, hour),
-      ),
-    };
-  });
-  return {
-    title: "D1 写入热点图",
-    status:
-      String(options.status || "idle")
-        .trim()
-        .toLowerCase() || "idle",
-    source: String(options.source || "").trim(),
-    summary: String(options.summary || "D1 写入热点尚未加载").trim() || "D1 写入热点尚未加载",
-    detail: String(options.detail || "").trim(),
-    periodLabel: String(
-      options.periodLabel || `最近 7 天 · ${formatUtcOffsetMinutesLabel(utcOffsetMinutes)}`,
-    ).trim(),
-    hourLabels: buildDashboardD1WriteHotspotHourLabels(),
-    rows,
-    available: false,
-    totalRowsWritten: 0,
-    totalWriteQueries: 0,
-    peakLabel: "",
-    legendMaxLabel: "0",
-  };
-}
-function normalizeDashboardD1WriteHotspotPayload(raw = {}) {
-  const data = raw && typeof raw === "object" ? { ...raw } : {};
-  const fallback = buildDashboardD1WriteHotspotPlaceholder({ status: "idle" });
-  return {
-    ...fallback,
-    ...data,
-    title: String(data.title || fallback.title).trim() || fallback.title,
-    status:
-      String(data.status || fallback.status)
-        .trim()
-        .toLowerCase() || fallback.status,
-    source: String(data.source || fallback.source).trim(),
-    summary: String(data.summary || fallback.summary).trim() || fallback.summary,
-    detail: String(data.detail || fallback.detail).trim(),
-    periodLabel: String(data.periodLabel || fallback.periodLabel).trim() || fallback.periodLabel,
-    hourLabels:
-      Array.isArray(data.hourLabels) && data.hourLabels.length
-        ? data.hourLabels.map((item) => String(item || "").trim()).filter(Boolean)
-        : fallback.hourLabels,
-    rows: Array.isArray(data.rows) ? data.rows : fallback.rows,
-    available: data.available === true,
-    totalRowsWritten: Math.max(0, Number(data.totalRowsWritten) || 0),
-    totalWriteQueries: Math.max(0, Number(data.totalWriteQueries) || 0),
-    peakLabel: String(data.peakLabel || "").trim(),
-    legendMaxLabel: String(data.legendMaxLabel || "0").trim() || "0",
-  };
-}
-function sanitizeDashboardStatsPayload(raw = {}) {
-  const data = raw && typeof raw === "object" ? { ...raw } : {};
-  const requestSource = String(data.requestSource || "")
-    .trim()
-    .toLowerCase();
-  data.requestSourceText = sanitizeDashboardRequestSourceText(
-    data.requestSourceText,
-    requestSource,
-  );
-  data.cfAnalyticsStatus = sanitizeDashboardCfAnalyticsStatus(data.cfAnalyticsStatus);
-  data.cfAnalyticsDetail = sanitizeDashboardCfAnalyticsDetail(
-    data.cfAnalyticsDetail,
-    requestSource,
-  );
-  data.d1WriteHotspot = normalizeDashboardD1WriteHotspotPayload(data.d1WriteHotspot);
-  return data;
-}
-function normalizeDashboardSnapshotCacheStatus(value = "") {
-  const status = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (status === "cache" || status === "stale" || status === "live") return status;
-  return "live";
-}
-function trimDashboardSnapshotErrorMessage(error, fallback = "dashboard_snapshot_failed") {
-  const detail = trimCloudflareRuntimeErrorMessage(error, fallback);
-  if (detail.length <= 220) return detail;
-  return `${detail.slice(0, 217)}...`;
-}
-function buildDashboardSnapshotCacheMeta(options = {}) {
-  const cacheStatus = normalizeDashboardSnapshotCacheStatus(options.cacheStatus || options.status);
-  const cachedAt = Math.max(0, Number(options.cachedAt) || 0);
-  return {
-    cacheStatus,
-    cachedAt,
-    expiresAt: Math.max(cachedAt, Number(options.expiresAt) || cachedAt),
-    updatedAt: Math.max(cachedAt, Number(options.updatedAt) || cachedAt),
-    generatedAt: String(options.generatedAt || "").trim(),
-    warning: String(options.warning || "").trim(),
-    partial: options.partial === true || cacheStatus === "stale",
-  };
-}
-function sanitizeDashboardSnapshotPayload(raw = {}) {
-  const data = raw && typeof raw === "object" ? { ...raw } : {};
-  const stats = sanitizeDashboardStatsPayload(
-    !isPlainObject(data.stats) &&
-      (Array.isArray(data.hourlySeries) ||
-        Object.prototype.hasOwnProperty.call(data, "todayRequests") ||
-        Object.prototype.hasOwnProperty.call(data, "todayTraffic"))
-      ? data
-      : isPlainObject(data.stats)
-        ? data.stats
-        : {},
-  );
-  const runtimeStatus = isPlainObject(data.runtimeStatus) ? { ...data.runtimeStatus } : {};
-  const cacheMetaSource = isPlainObject(data.cacheMeta) ? data.cacheMeta : {};
-  const cacheMeta = buildDashboardSnapshotCacheMeta({
-    cacheStatus: cacheMetaSource.cacheStatus || stats.cacheStatus || "live",
-    cachedAt: cacheMetaSource.cachedAt,
-    expiresAt: cacheMetaSource.expiresAt,
-    updatedAt: cacheMetaSource.updatedAt,
-    generatedAt: cacheMetaSource.generatedAt || stats.generatedAt || "",
-    warning: cacheMetaSource.warning,
-    partial: cacheMetaSource.partial === true,
-  });
-  stats.cacheStatus = normalizeDashboardSnapshotCacheStatus(
-    stats.cacheStatus || cacheMeta.cacheStatus,
-  );
-  return {
-    stats,
-    runtimeStatus,
-    cacheMeta,
-  };
-}
-function withDashboardSnapshotCacheStatus(snapshot = {}, cacheStatus = "live", overrides = {}) {
-  const base = sanitizeDashboardSnapshotPayload(snapshot);
-  const normalizedCacheStatus = normalizeDashboardSnapshotCacheStatus(
-    cacheStatus || base.cacheMeta.cacheStatus,
-  );
-  return {
-    stats: sanitizeDashboardStatsPayload({
-      ...base.stats,
-      cacheStatus: normalizedCacheStatus,
-    }),
-    runtimeStatus: isPlainObject(base.runtimeStatus) ? { ...base.runtimeStatus } : {},
-    cacheMeta: buildDashboardSnapshotCacheMeta({
-      ...base.cacheMeta,
-      ...overrides,
-      cacheStatus: normalizedCacheStatus,
-      generatedAt: String(
-        overrides.generatedAt || base.cacheMeta.generatedAt || base.stats.generatedAt || "",
-      ).trim(),
-    }),
-  };
 }
 //#endregion
 //#region worker/features/proxy/playback/state.js
@@ -16528,1096 +9619,6 @@ function setBoundedPlaybackProgressRelayEntry(sessionKey, entry) {
   relayMap.set(sessionKey, entry);
   return true;
 }
-//#endregion
-//#region worker/features/proxy/routing/url-model.js
-function buildUpstreamProxyUrl(targetBase, proxyPath = "/") {
-  const baseUrl = isTargetRecord(targetBase)
-    ? new URL(targetBase.targetUrl.toString())
-    : targetBase instanceof URL
-      ? new URL(targetBase.toString())
-      : new URL(String(targetBase || ""));
-  const basePath = isTargetRecord(targetBase)
-    ? targetBase.normalizedBasePath
-    : normalizeTargetBasePath(baseUrl.pathname);
-  const safeProxyPath = sanitizeProxyPath(proxyPath);
-  baseUrl.pathname =
-    (safeProxyPath === "/" ? (basePath ? `${basePath}/` : "/") : `${basePath}${safeProxyPath}`) ||
-    "/";
-  baseUrl.search = "";
-  baseUrl.hash = "";
-  return baseUrl;
-}
-var PROBE_SHARED_ROOT_SEGMENTS = /* @__PURE__ */ new Set(["emby", "mediabrowser"]);
-function splitProxyPathSegments(path = "/") {
-  return sanitizeProxyPath(path).split("/").filter(Boolean);
-}
-function stripCaseInsensitiveProbeBasePrefix(probePath = "/", basePath = "") {
-  const normalizedProbePath = sanitizeProxyPath(probePath);
-  const normalizedBasePath = String(basePath || "").trim();
-  if (!normalizedBasePath || normalizedBasePath === "/") return null;
-  const probeLower = normalizedProbePath.toLowerCase();
-  const baseLower = normalizedBasePath.toLowerCase();
-  if (probeLower !== baseLower && !probeLower.startsWith(`${baseLower}/`)) return null;
-  return sanitizeProxyPath(normalizedProbePath.slice(normalizedBasePath.length) || "/");
-}
-function stripSharedProbeRootSegment(probePath = "/", basePath = "") {
-  const baseSegments = splitProxyPathSegments(basePath);
-  const probeSegments = splitProxyPathSegments(probePath);
-  if (!baseSegments.length || !probeSegments.length) return null;
-  const baseTail = String(baseSegments[baseSegments.length - 1] || "").toLowerCase();
-  const probeHead = String(probeSegments[0] || "").toLowerCase();
-  if (!baseTail || baseTail !== probeHead || !PROBE_SHARED_ROOT_SEGMENTS.has(baseTail)) return null;
-  return sanitizeProxyPath(`/${probeSegments.slice(1).join("/")}`);
-}
-function buildProbeUpstreamUrl(targetBase, probePath = "/") {
-  const targetRecord = isTargetRecord(targetBase) ? targetBase : createTargetRecord(targetBase);
-  if (!targetRecord) return null;
-  const normalizedProbePath = sanitizeProxyPath(probePath);
-  const basePath = targetRecord.normalizedBasePath;
-  let relativeProbePath = normalizedProbePath;
-  if (basePath) {
-    const strippedFullBase = stripCaseInsensitiveProbeBasePrefix(normalizedProbePath, basePath);
-    if (strippedFullBase !== null) relativeProbePath = strippedFullBase;
-    else {
-      const strippedSharedRoot = stripSharedProbeRootSegment(normalizedProbePath, basePath);
-      if (strippedSharedRoot !== null) relativeProbePath = strippedSharedRoot;
-    }
-  }
-  return buildUpstreamProxyUrl(targetRecord, relativeProbePath);
-}
-var PROBE_ROOT_PREFIX_PATTERN = /^\/(?:emby|mediabrowser)(?=\/)/i;
-var PROBE_ROOT_ONLY_PATTERN = /^\/(?:emby|mediabrowser)$/i;
-function expandProbePathRootVariants(probePath = "/") {
-  const normalized = sanitizeProxyPath(probePath);
-  if (!normalized || normalized === "/") return [normalized || "/"];
-  // 探测路径本身就是一个根前缀（如 "/emby"）时，无前缀变体是站点根 "/"。
-  if (PROBE_ROOT_ONLY_PATTERN.test(normalized)) return [normalized, "/"];
-  const stripped = normalized.replace(PROBE_ROOT_PREFIX_PATTERN, "");
-  if (stripped && stripped !== normalized) return [normalized, stripped];
-  return [normalized, `/emby${normalized}`];
-}
-/**
- * 新版 Jellyfin 移除了 /emby 与 /mediabrowser 路由前缀，同一探测路径需要同时覆盖带前缀与不带前缀两种根。
- * 按最终上游 URL 去重，避免对已经带前缀的节点重复探测同一条路径。
- */
-function buildProbeUrlCandidates(targetRecord, probePaths = []) {
-  const seen = new Set();
-  const candidates = [];
-  for (const probePath of Array.isArray(probePaths) ? probePaths : [probePaths]) {
-    for (const variant of expandProbePathRootVariants(probePath)) {
-      const probeUrl = buildProbeUpstreamUrl(targetRecord, variant);
-      if (!probeUrl) continue;
-      const dedupeKey = probeUrl.toString();
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-      candidates.push({ probePath: variant, probeUrl });
-    }
-  }
-  return candidates;
-}
-function buildFastSegmentUpstreamUrlText(targetRecord, proxyPath = "/", search = "") {
-  if (!isTargetRecord(targetRecord)) {
-    const legacyUrl = buildUpstreamProxyUrl(targetRecord, proxyPath);
-    legacyUrl.search = normalizeSearchText(search);
-    return legacyUrl.toString();
-  }
-  const safeProxyPath = sanitizeProxyPath(proxyPath);
-  const safeSearch = normalizeSearchText(search);
-  const resolvedPrefix = targetRecord.absoluteBasePrefix || targetRecord.originText;
-  return `${(safeProxyPath === "/" ? `${resolvedPrefix}/` : `${resolvedPrefix}${safeProxyPath}`) || `${targetRecord.originText}/`}${safeSearch}`;
-}
-var LEGACY_TARGET_ROOT_SEGMENTS = /* @__PURE__ */ new Set(["emby", "mediabrowser"]);
-function stripLegacyTargetRootSuffix(basePath = "") {
-  const segments = String(basePath || "")
-    .split("/")
-    .filter(Boolean);
-  if (!segments.length) return null;
-  if (!LEGACY_TARGET_ROOT_SEGMENTS.has(segments[segments.length - 1].toLowerCase())) return null;
-  const trimmed = segments.slice(0, -1);
-  return trimmed.length ? `/${trimmed.join("/")}` : "";
-}
-function matchTargetBasePath(pathname = "/", basePath = "", options = {}) {
-  const safePath = sanitizeProxyPath(pathname || "/");
-  const safeBase = normalizeTargetBasePath(String(basePath || ""));
-  const match = (path, base) => {
-    if (!base) return path;
-    const lowerPath = path.toLowerCase();
-    const lowerBase = base.toLowerCase();
-    if (lowerPath === lowerBase || lowerPath === `${lowerBase}/`) return "/";
-    if (lowerPath.startsWith(`${lowerBase}/`)) return path.slice(base.length);
-    return null;
-  };
-  const direct = match(safePath, safeBase);
-  if (direct !== null) return direct;
-  // 旧版 /emby、/mediabrowser 根在 Jellyfin 12 被移除；只有重定向映射需要这个兜底，
-  // prewarm 与 PlaybackInfo 改写必须严格按配置 base 匹配，避免把 base 外路径映射成代理路径。
-  if (options.allowLegacyRootFallback !== true) return null;
-  // 节点 target 仍带旧根时，上游返回的无前缀路径也要映射回代理路径，而不是被当成外部地址下发。
-  const withoutLegacyRoot = stripLegacyTargetRootSuffix(safeBase);
-  if (withoutLegacyRoot === null) return null;
-  return match(safePath, withoutLegacyRoot);
-}
-function resolveProxyRelativePathFromUpstreamUrl(upstreamUrl, activeTargetBase, options = {}) {
-  try {
-    const resolvedUrl =
-      upstreamUrl instanceof URL
-        ? new URL(upstreamUrl.toString())
-        : new URL(String(upstreamUrl || ""));
-    const targetBase =
-      activeTargetBase instanceof URL
-        ? new URL(activeTargetBase.toString())
-        : new URL(String(activeTargetBase || ""));
-    if (resolvedUrl.origin !== targetBase.origin)
-      return {
-        resolvedUrl,
-        proxyPath: null,
-      };
-    const basePath = normalizeTargetBasePath(targetBase.pathname);
-    const matchedProxyPath = matchTargetBasePath(resolvedUrl.pathname || "/", basePath, options);
-    if (matchedProxyPath === null)
-      return {
-        resolvedUrl,
-        proxyPath: null,
-      };
-    return {
-      resolvedUrl,
-      proxyPath: sanitizeProxyPath(matchedProxyPath),
-    };
-  } catch {
-    return {
-      resolvedUrl: null,
-      proxyPath: null,
-    };
-  }
-}
-function translateUpstreamUrlToProxyLocation(
-  upstreamUrl,
-  activeTargetBase,
-  name,
-  key,
-  options = {},
-) {
-  try {
-    const { resolvedUrl, proxyPath } = resolveProxyRelativePathFromUpstreamUrl(
-      upstreamUrl,
-      activeTargetBase,
-      { allowLegacyRootFallback: true },
-    );
-    if (!resolvedUrl) return null;
-    if (!proxyPath) return resolvedUrl.toString();
-    return `${buildProxyPrefix(name, key, options)}${proxyPath === "/" ? "/" : proxyPath}${resolvedUrl.search}${resolvedUrl.hash}`;
-  } catch {
-    return null;
-  }
-}
-function remapWorkerSelfLoopRedirectUrl(
-  nextUrl,
-  activeTargetBase,
-  finalUrl = null,
-  execution = null,
-) {
-  if (!(nextUrl instanceof URL) || !(activeTargetBase instanceof URL)) return nextUrl;
-  const workerOrigin = String(
-    execution?.requestOrigin || execution?.requestUrl?.origin || "",
-  ).trim();
-  if (!workerOrigin || activeTargetBase.origin === workerOrigin) return nextUrl;
-  const responseOrigin = (finalUrl instanceof URL ? finalUrl : activeTargetBase).origin;
-  if (responseOrigin !== activeTargetBase.origin) return nextUrl;
-  if (nextUrl.origin !== workerOrigin) return nextUrl;
-  const proxyPrefix = buildProxyPrefix(execution?.nodeName, execution?.nodeKey, {
-    linkVariant: execution?.linkVariant,
-    entryMode: execution?.entryMode,
-  });
-  if (proxyPrefix && proxyPrefix !== "/") {
-    const lowerPath = String(nextUrl.pathname || "/").toLowerCase();
-    const lowerPrefix = proxyPrefix.toLowerCase();
-    if (lowerPath === lowerPrefix || lowerPath.startsWith(`${lowerPrefix}/`)) {
-      const remapped = buildUpstreamProxyUrl(
-        activeTargetBase,
-        nextUrl.pathname.slice(proxyPrefix.length) || "/",
-      );
-      remapped.search = nextUrl.search;
-      remapped.hash = nextUrl.hash;
-      return remapped;
-    }
-  }
-  const remapped = new URL(nextUrl.toString());
-  remapped.protocol = activeTargetBase.protocol;
-  remapped.host = activeTargetBase.host;
-  return remapped;
-}
-function extractPlaybackInfoVisiblePrefix(proxyPath = "") {
-  const safePath = sanitizeProxyPath(proxyPath);
-  const lowerPath = safePath.toLowerCase();
-  let cutIndex = -1;
-  for (const marker of ["/items/", "/videos/", "/audio/", "/livetv/", "/api/stream/"]) {
-    const index = lowerPath.indexOf(marker);
-    if (index > 0 && (cutIndex === -1 || index < cutIndex)) cutIndex = index;
-  }
-  if (cutIndex <= 0) return "";
-  return normalizeTargetBasePath(safePath.slice(0, cutIndex));
-}
-function stripProxyPathPrefixCaseInsensitive(proxyPath = "", prefix = "") {
-  const safeProxyPath = sanitizeProxyPath(proxyPath);
-  const safePrefix = normalizeTargetBasePath(prefix);
-  if (!safePrefix) return safeProxyPath;
-  const lowerProxyPath = safeProxyPath.toLowerCase();
-  const lowerPrefix = safePrefix.toLowerCase();
-  if (lowerProxyPath === lowerPrefix) return "/";
-  if (lowerProxyPath.startsWith(`${lowerPrefix}/`))
-    return sanitizeProxyPath(safeProxyPath.slice(safePrefix.length) || "/");
-  return safeProxyPath;
-}
-function stripPlaybackInfoLeadingPrefix(candidatePath = "", prefix = "") {
-  const safePrefix = normalizeTargetBasePath(prefix);
-  if (!safePrefix) return sanitizeProxyPath(candidatePath);
-  let currentPath = sanitizeProxyPath(candidatePath);
-  while (true) {
-    if (currentPath === safePrefix || currentPath === `${safePrefix}/`) return "/";
-    if (!currentPath.startsWith(`${safePrefix}/`)) return currentPath;
-    currentPath = sanitizeProxyPath(currentPath.slice(safePrefix.length) || "/");
-  }
-}
-function stripPlaybackInfoKnownBasePaths(
-  candidatePath = "",
-  activeTargetBase = null,
-  proxyPrefix = "",
-) {
-  let normalizedPath = sanitizeProxyPath(candidatePath);
-  normalizedPath = stripPlaybackInfoLeadingPrefix(normalizedPath, proxyPrefix);
-  normalizedPath = stripPlaybackInfoLeadingPrefix(
-    normalizedPath,
-    activeTargetBase instanceof URL ? activeTargetBase.pathname : "/",
-  );
-  return normalizedPath;
-}
-function resolvePlaybackInfoRelativeMediaProxyTarget(
-  candidateUrl = "",
-  requestProxyPath = "",
-  activeTargetBase = null,
-  requestBaseUrl = null,
-  proxyPrefix = "",
-) {
-  const rawCandidate = String(candidateUrl || "").trim();
-  if (!rawCandidate) return null;
-  let localBaseUrl = null;
-  if (requestBaseUrl)
-    try {
-      localBaseUrl =
-        requestBaseUrl instanceof URL
-          ? new URL(requestBaseUrl.toString())
-          : new URL(String(requestBaseUrl || ""));
-    } catch {
-      localBaseUrl = null;
-    }
-  let parsedCandidateUrl;
-  try {
-    if (isAbsoluteHttpLikeUrl(rawCandidate)) {
-      parsedCandidateUrl = new URL(rawCandidate, localBaseUrl || "https://playback-info.local/");
-      const protocol = String(parsedCandidateUrl.protocol || "").toLowerCase();
-      const localOrigin = String(localBaseUrl?.origin || "")
-        .trim()
-        .toLowerCase();
-      if (
-        !["http:", "https:"].includes(protocol) ||
-        !localOrigin ||
-        parsedCandidateUrl.origin.toLowerCase() !== localOrigin
-      )
-        return null;
-    } else parsedCandidateUrl = new URL(rawCandidate, "https://playback-info.local/");
-  } catch {
-    return null;
-  }
-  const normalizedCandidatePath = stripPlaybackInfoKnownBasePaths(
-    parsedCandidateUrl.pathname || "/",
-    activeTargetBase,
-    proxyPrefix,
-  );
-  const candidateMediaPath = stripProxyPathPrefixCaseInsensitive(
-    normalizedCandidatePath,
-    extractPlaybackInfoVisiblePrefix(normalizedCandidatePath),
-  );
-  if (!isPlaybackInfoMediaProxyPath(candidateMediaPath)) return null;
-  return {
-    proxyPath: sanitizeProxyPath(candidateMediaPath),
-    search: parsedCandidateUrl.search || "",
-    hash: parsedCandidateUrl.hash || "",
-  };
-}
-function normalizePlaybackInfoProxyPath(
-  proxyPath = "",
-  requestProxyPath = "",
-  activeTargetBase = null,
-) {
-  let normalizedProxyPath = sanitizeProxyPath(proxyPath);
-  const visiblePrefix = extractPlaybackInfoVisiblePrefix(requestProxyPath);
-  if (visiblePrefix) {
-    const strippedVisiblePrefixPath = stripPlaybackInfoLeadingPrefix(
-      normalizedProxyPath,
-      visiblePrefix,
-    );
-    if (
-      strippedVisiblePrefixPath !== normalizedProxyPath &&
-      isPlaybackInfoMediaProxyPath(strippedVisiblePrefixPath)
-    )
-      normalizedProxyPath = strippedVisiblePrefixPath;
-  }
-  const targetBasePath = normalizeTargetBasePath(
-    activeTargetBase instanceof URL ? activeTargetBase.pathname : "/",
-  );
-  if (!visiblePrefix || !targetBasePath) return normalizedProxyPath;
-  const duplicatePrefix = `${visiblePrefix}${targetBasePath}`;
-  const lowerProxyPath = normalizedProxyPath.toLowerCase();
-  const lowerDuplicatePrefix = duplicatePrefix.toLowerCase();
-  if (
-    lowerProxyPath !== lowerDuplicatePrefix &&
-    !lowerProxyPath.startsWith(`${lowerDuplicatePrefix}/`)
-  )
-    return normalizedProxyPath;
-  const collapsedProxyPath = sanitizeProxyPath(
-    `${visiblePrefix}${normalizedProxyPath.slice(duplicatePrefix.length) || "/"}`,
-  );
-  return isPlaybackInfoMediaProxyPath(collapsedProxyPath)
-    ? collapsedProxyPath
-    : normalizedProxyPath;
-}
-function resolvePlaybackInfoRewriteUrlMode(playbackInfoMode = "") {
-  return normalizeDefaultPlaybackInfoMode(playbackInfoMode) === "rewrite" ? "relative" : "";
-}
-function sanitizeSyntheticRedirectHeaders(headers) {
-  [
-    "Age",
-    "Accept-Ranges",
-    "Content-Disposition",
-    "Content-Encoding",
-    "Content-Language",
-    "Content-Length",
-    "Content-Location",
-    "Content-Range",
-    "Content-Type",
-    "ETag",
-    "Expires",
-    "Last-Modified",
-    "Set-Cookie",
-    "Transfer-Encoding",
-  ].forEach((header) => headers.delete(header));
-}
-function buildPlaybackAbsoluteFallbackRelativeLocation(proxyPath = "/", requestUrl = null) {
-  const safeProxyPath = sanitizeProxyPath(
-    requestUrl instanceof URL ? requestUrl.pathname : proxyPath,
-  );
-  const fallbackSearchParams = new URLSearchParams(
-    requestUrl instanceof URL ? requestUrl.search : String(requestUrl || ""),
-  );
-  while (fallbackSearchParams.has(PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM))
-    fallbackSearchParams.delete(PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM);
-  const fallbackQuery = fallbackSearchParams.toString();
-  return `${safeProxyPath}${fallbackQuery ? `?${fallbackQuery}` : ""}`;
-}
-function buildProxyPrefix(name, key, options = {}) {
-  const variantSegment = getProxyLinkVariantSegment(options?.linkVariant);
-  const variantPath = variantSegment ? "/" + encodeURIComponent(variantSegment) : "";
-  if (isHostPrefixEntryMode(options?.entryMode)) return variantPath;
-  const encodedName = encodeURIComponent(String(name || ""));
-  const encodedSecret = key ? "/" + encodeURIComponent(String(key)) : "";
-  return "/" + encodedName + encodedSecret + variantPath;
-}
-function buildAbsoluteProxyUrl(requestUrl, name, key, proxyPath = "/", options = {}) {
-  const baseUrl =
-    requestUrl instanceof URL ? new URL(requestUrl.toString()) : new URL(String(requestUrl || ""));
-  const safeProxyPath = sanitizeProxyPath(proxyPath);
-  const absoluteProxyUrl = new URL(baseUrl.origin);
-  absoluteProxyUrl.pathname = `${buildProxyPrefix(name, key, {
-    linkVariant: options.linkVariant,
-    entryMode: options.entryMode,
-  })}${safeProxyPath === "/" ? "/" : safeProxyPath}`;
-  absoluteProxyUrl.search = String(options.search || "");
-  absoluteProxyUrl.hash = String(options.hash || "");
-  return absoluteProxyUrl;
-}
-function buildPlaybackRelayProxyUrl(requestUrl, name, key, targetUrl, options = {}) {
-  const absoluteTargetUrl =
-    targetUrl instanceof URL ? new URL(targetUrl.toString()) : new URL(String(targetUrl || ""));
-  const relayUrl = new URL(
-    requestUrl instanceof URL ? requestUrl.origin : String(requestUrl || ""),
-  );
-  relayUrl.pathname = `${buildProxyPrefix(name, key, {
-    linkVariant: options.linkVariant,
-    entryMode: options.entryMode,
-  })}/${PLAYBACK_RELAY_SEGMENT}${absoluteTargetUrl.pathname || "/"}`;
-  relayUrl.search = absoluteTargetUrl.search || "";
-  relayUrl.searchParams.append(
-    PLAYBACK_RELAY_QUERY_PARAM,
-    encodeBase64UrlUtf8(absoluteTargetUrl.toString()),
-  );
-  relayUrl.hash = "";
-  return relayUrl;
-}
-function stripPlaybackInfoClientVisibleProxyRoot(
-  proxyPath = "",
-  name = "",
-  key = "",
-  options = {},
-) {
-  let normalizedPath = sanitizeProxyPath(proxyPath);
-  const safeName = String(name || "").trim();
-  if (!safeName && !isHostPrefixEntryMode(options?.entryMode)) return normalizedPath;
-  const candidatePrefixes = [
-    ...new Set(
-      ["proxy_a", "proxy_b", "main"]
-        .map((linkVariant) =>
-          buildProxyPrefix(safeName, key, {
-            linkVariant,
-            entryMode: options.entryMode,
-          }),
-        )
-        .filter((prefix) => prefix && prefix !== "/"),
-    ),
-  ].sort((left, right) => right.length - left.length);
-  if (!candidatePrefixes.length) return normalizedPath;
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const prefix of candidatePrefixes) {
-      const strippedPath = stripProxyPathPrefixCaseInsensitive(normalizedPath, prefix);
-      if (strippedPath === normalizedPath) continue;
-      normalizedPath = strippedPath;
-      changed = true;
-      break;
-    }
-  }
-  return normalizedPath;
-}
-function resolvePlaybackInfoCompatVisiblePrefix(execution = null) {
-  const routeKind = String(execution?.routeContextDiagnostics?.routeKind || "").trim();
-  if (routeKind !== "host_prefix_path_compat" && routeKind !== "legacy_host_prefix_path_compat")
-    return "";
-  return buildProxyPrefix(execution?.nodeName, execution?.nodeKey, {
-    linkVariant: execution?.linkVariant,
-    entryMode: "kv_route",
-  });
-}
-function prependPlaybackInfoCompatVisiblePrefix(proxyPath = "", compatPrefix = "") {
-  const normalizedPath = sanitizeProxyPath(proxyPath);
-  const normalizedPrefix = normalizeTargetBasePath(compatPrefix);
-  if (!normalizedPrefix || normalizedPrefix === "/") return normalizedPath;
-  const lowerPath = normalizedPath.toLowerCase();
-  const lowerPrefix = normalizedPrefix.toLowerCase();
-  if (lowerPath === lowerPrefix || lowerPath.startsWith(`${lowerPrefix}/`)) return normalizedPath;
-  return `${normalizedPrefix}${normalizedPath === "/" ? "/" : normalizedPath}`;
-}
-function resolvePlaybackRelayRequest(proxyPath = "", requestUrl = null) {
-  const safeProxyPath = sanitizeProxyPath(proxyPath);
-  const relayPrefix = `/${PLAYBACK_RELAY_SEGMENT}`;
-  if (!safeProxyPath.startsWith(relayPrefix)) return null;
-  const targetParam =
-    requestUrl instanceof URL ? [...requestUrl.searchParams.getAll("__pb_target")].pop() || "" : "";
-  if (!targetParam) return { error: "missing_target" };
-  let targetUrl;
-  try {
-    targetUrl = new URL(decodeBase64UrlUtf8(targetParam));
-  } catch {
-    return { error: "invalid_target" };
-  }
-  if (!["http:", "https:"].includes(String(targetUrl.protocol || "").toLowerCase()))
-    return { error: "unsupported_target" };
-  return {
-    targetUrl,
-    visibleProxyPath: sanitizeProxyPath(safeProxyPath.slice(relayPrefix.length) || "/"),
-  };
-}
-function tryNormalizeEmbeddedSameOriginPlaybackProxyPath(
-  proxyPath = "",
-  requestUrl = null,
-  routePrefix = "",
-) {
-  const safeProxyPath = sanitizeProxyPath(proxyPath);
-  const absoluteIndex = safeProxyPath.search(/https?:\/\//i);
-  if (absoluteIndex <= 0) return null;
-  let localRequestUrl;
-  try {
-    localRequestUrl =
-      requestUrl instanceof URL
-        ? new URL(requestUrl.toString())
-        : new URL(String(requestUrl || ""));
-  } catch {
-    return null;
-  }
-  let embeddedUrl;
-  try {
-    embeddedUrl = new URL(safeProxyPath.slice(absoluteIndex));
-  } catch {
-    return null;
-  }
-  if (
-    String(embeddedUrl.origin || "").toLowerCase() !==
-    String(localRequestUrl.origin || "").toLowerCase()
-  )
-    return null;
-  const safeRoutePrefix = normalizeTargetBasePath(routePrefix);
-  const embeddedPath = sanitizeProxyPath(embeddedUrl.pathname || "/");
-  const strippedEmbeddedPath = safeRoutePrefix
-    ? stripProxyPathPrefixCaseInsensitive(embeddedPath, safeRoutePrefix)
-    : embeddedPath;
-  if (
-    safeRoutePrefix &&
-    strippedEmbeddedPath === embeddedPath &&
-    embeddedPath.toLowerCase() !== safeRoutePrefix.toLowerCase()
-  )
-    return null;
-  const prefixBeforeAbsolute = sanitizeProxyPath(safeProxyPath.slice(0, absoluteIndex) || "/");
-  const candidatePaths = [strippedEmbeddedPath];
-  if (prefixBeforeAbsolute !== "/") {
-    const lowerPrefix = prefixBeforeAbsolute.toLowerCase();
-    const lowerCandidate = strippedEmbeddedPath.toLowerCase();
-    if (lowerCandidate !== lowerPrefix && !lowerCandidate.startsWith(`${lowerPrefix}/`))
-      candidatePaths.unshift(
-        sanitizeProxyPath(
-          `${prefixBeforeAbsolute}${strippedEmbeddedPath === "/" ? "/" : strippedEmbeddedPath}`,
-        ),
-      );
-  }
-  for (const candidatePath of candidatePaths) {
-    if (
-      !isPlaybackInfoMediaProxyPath(
-        sanitizeProxyPath(consumeProxyLinkVariantPrefix(candidatePath).remaining || candidatePath),
-      )
-    )
-      continue;
-    return {
-      kind: "embedded_absolute",
-      originalPath: safeProxyPath,
-      normalizedPath: sanitizeProxyPath(candidatePath),
-      embeddedUrl: embeddedUrl.toString(),
-    };
-  }
-  return null;
-}
-//#endregion
-//#region worker/features/proxy/transport/cookies.js
-function parseCookieHeader(cookieHeader) {
-  const map = /* @__PURE__ */ new Map();
-  if (!cookieHeader || typeof cookieHeader !== "string") return map;
-  for (const rawPart of cookieHeader.split(";")) {
-    const part = rawPart.trim();
-    if (!part) continue;
-    const eqIndex = part.indexOf("=");
-    const key = (eqIndex === -1 ? part : part.slice(0, eqIndex)).trim();
-    const value = eqIndex === -1 ? "" : part.slice(eqIndex + 1).trim();
-    if (!key) continue;
-    map.set(key, value);
-  }
-  return map;
-}
-function serializeCookieMap(cookieMap) {
-  const parts = [];
-  for (const [key, value] of cookieMap.entries())
-    parts.push(value === "" ? key : `${key}=${value}`);
-  return parts.join("; ");
-}
-function stripCookieHeaderNames(cookieHeader, blockedCookieNames = []) {
-  const blocked = new Set(
-    (Array.isArray(blockedCookieNames) ? blockedCookieNames : [blockedCookieNames])
-      .map((name) =>
-        String(name || "")
-          .trim()
-          .toLowerCase(),
-      )
-      .filter(Boolean),
-  );
-  const cookieMap = parseCookieHeader(cookieHeader);
-  if (blocked.size > 0) {
-    for (const key of cookieMap.keys())
-      if (blocked.has(String(key).trim().toLowerCase())) cookieMap.delete(key);
-  }
-  return serializeCookieMap(cookieMap) || null;
-}
-function mergeAndSanitizeCookieHeaders(
-  baseCookieHeader,
-  extraCookieHeader,
-  blockedCookieNames = ["auth_token"],
-) {
-  const blocked = new Set(
-    blockedCookieNames
-      .map((name) =>
-        String(name || "")
-          .trim()
-          .toLowerCase(),
-      )
-      .filter(Boolean),
-  );
-  const merged = parseCookieHeader(baseCookieHeader);
-  for (const key of merged.keys())
-    if (blocked.has(String(key).trim().toLowerCase())) merged.delete(key);
-  const extra = parseCookieHeader(extraCookieHeader);
-  for (const [key, value] of extra.entries()) {
-    if (blocked.has(String(key).trim().toLowerCase())) continue;
-    merged.set(key, value);
-  }
-  return serializeCookieMap(merged) || null;
-}
-function isLegacyProxyContextFallbackPath(pathname = "") {
-  const segments = sanitizeProxyPath(pathname).split("/").filter(Boolean);
-  if (segments.length === 0) return false;
-  const topLevel = safeDecodeSegment(segments[0]).toLowerCase();
-  return LEGACY_PROXY_CONTEXT_FALLBACK_ROOTS.has(topLevel);
-}
-async function buildLegacyProxyContextCookieValue(
-  nodeName = "",
-  requestHost = "",
-  env = null,
-  options = {},
-) {
-  const normalizedNodeName = String(nodeName || "")
-    .trim()
-    .toLowerCase();
-  const normalizedRequestHost = normalizeHostnameText(requestHost);
-  const jwtSecret = String(env?.JWT_SECRET || "").trim();
-  if (!normalizedNodeName || !normalizedRequestHost || !jwtSecret) return "";
-  const issuedAt = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
-  const maxAgeSec = Math.max(1, Math.trunc(Number(options.maxAgeSec) || 86400));
-  const payloadPart = encodeBase64UrlUtf8(
-    JSON.stringify({
-      v: 1,
-      node: normalizedNodeName,
-      host: normalizedRequestHost,
-      iat: issuedAt,
-      exp: issuedAt + maxAgeSec,
-    }),
-  );
-  if (!payloadPart) return "";
-  const signature = await signHmac(jwtSecret, payloadPart);
-  if (!signature) return "";
-  return `${payloadPart}.${signature}`;
-}
-async function parseLegacyProxyContextCookieValue(cookieValue = "", env = null, options = {}) {
-  const rawCookieValue = String(cookieValue || "").trim();
-  const jwtSecret = String(env?.JWT_SECRET || "").trim();
-  if (!rawCookieValue)
-    return {
-      ok: false,
-      reason: "missing_cookie",
-    };
-  if (!jwtSecret)
-    return {
-      ok: false,
-      reason: "missing_secret",
-    };
-  const dotIndex = rawCookieValue.indexOf(".");
-  if (dotIndex <= 0 || dotIndex === rawCookieValue.length - 1)
-    return {
-      ok: false,
-      reason: "malformed_cookie",
-    };
-  const payloadPart = rawCookieValue.slice(0, dotIndex);
-  const signaturePart = rawCookieValue.slice(dotIndex + 1);
-  const expectedSignature = await signHmac(jwtSecret, payloadPart);
-  if (!expectedSignature || signaturePart !== expectedSignature)
-    return {
-      ok: false,
-      reason: "bad_signature",
-    };
-  let parsedPayload = null;
-  try {
-    parsedPayload = JSON.parse(decodeBase64UrlUtf8(payloadPart));
-  } catch {
-    return {
-      ok: false,
-      reason: "malformed_payload",
-    };
-  }
-  const payload = {
-    v: Number(parsedPayload?.v) || 0,
-    node: String(parsedPayload?.node || "")
-      .trim()
-      .toLowerCase(),
-    host: normalizeHostnameText(parsedPayload?.host || ""),
-    iat: Math.max(0, Math.floor(Number(parsedPayload?.iat) || 0)),
-    exp: Math.max(0, Math.floor(Number(parsedPayload?.exp) || 0)),
-  };
-  if (
-    payload.v !== 1 ||
-    !payload.node ||
-    !payload.host ||
-    !payload.iat ||
-    !payload.exp ||
-    payload.exp <= payload.iat
-  )
-    return {
-      ok: false,
-      reason: "invalid_payload",
-      payload,
-    };
-  const requestHost = normalizeHostnameText(options.requestHost || "");
-  if (requestHost && payload.host !== requestHost)
-    return {
-      ok: false,
-      reason: "host_mismatch",
-      payload,
-    };
-  const nowSeconds = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
-  if (payload.exp <= nowSeconds)
-    return {
-      ok: false,
-      reason: "expired",
-      payload,
-    };
-  return {
-    ok: true,
-    payload,
-  };
-}
-function buildLegacyProxyContextSetCookie(cookieValue = "") {
-  const normalizedCookieValue = String(cookieValue || "").trim();
-  if (!normalizedCookieValue) return buildLegacyProxyContextClearCookie();
-  return `${LEGACY_PROXY_CONTEXT_COOKIE_NAME}=${normalizedCookieValue}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${LEGACY_PROXY_CONTEXT_COOKIE_MAX_AGE_SEC}`;
-}
-function buildLegacyProxyContextClearCookie() {
-  return `${LEGACY_PROXY_CONTEXT_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
-}
-function buildEmbyWebProxyDisabledResponse(requestMethod = "GET", dynamicCors = null) {
-  const headers = dynamicCors ? new Headers(dynamicCors) : new Headers();
-  headers.set("Content-Type", "text/plain; charset=utf-8");
-  headers.set("Cache-Control", "no-store, max-age=0");
-  applySecurityHeaders(headers);
-  if (headers.get("Access-Control-Allow-Origin") !== "*") mergeVaryHeader(headers, "Origin");
-  return new Response(requestMethod === "HEAD" ? null : "Not Found", {
-    status: 404,
-    headers,
-  });
-}
-//#endregion
-//#region worker/features/proxy/transport/header-model.js
-function normalizeWorkerCacheParamName(name = "") {
-  return String(name || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "");
-}
-var MEDIA_REDIRECT_STANDARD_AUTH_HEADER_NAMES = /* @__PURE__ */ new Set([
-  "authorization",
-  "x-emby-authorization",
-  "x-mediabrowser-authorization",
-]);
-var MEDIA_REDIRECT_TOKEN_HEADER_NAMES = /* @__PURE__ */ new Set([
-  "x-emby-token",
-  "x-mediabrowser-token",
-]);
-var MEDIA_REDIRECT_DEVICE_HEADER_NAMES = /* @__PURE__ */ new Set([
-  "x-emby-device-id",
-  "x-mediabrowser-device-id",
-]);
-var MEDIA_REDIRECT_SAFE_HEADER_NAMES = /* @__PURE__ */ new Set([
-  ...MEDIA_REDIRECT_STANDARD_AUTH_HEADER_NAMES,
-  ...MEDIA_REDIRECT_TOKEN_HEADER_NAMES,
-  ...MEDIA_REDIRECT_DEVICE_HEADER_NAMES,
-]);
-function normalizeLooseHeaderEntries(headersLike) {
-  if (headersLike instanceof Headers) return [...headersLike.entries()];
-  if (headersLike && typeof headersLike === "object" && typeof headersLike.entries === "function")
-    try {
-      return [...headersLike.entries()]
-        .filter((item) => Array.isArray(item) && item.length >= 2)
-        .map((item) => [String(item[0] || ""), String(item[1] ?? "")]);
-    } catch {}
-  if (
-    headersLike &&
-    typeof headersLike === "object" &&
-    typeof headersLike[Symbol.iterator] === "function"
-  )
-    try {
-      return [...headersLike]
-        .filter((item) => Array.isArray(item) && item.length >= 2)
-        .map((item) => [String(item[0] || ""), String(item[1] ?? "")]);
-    } catch {}
-  if (Array.isArray(headersLike))
-    return headersLike
-      .filter((item) => Array.isArray(item) && item.length >= 2)
-      .map((item) => [String(item[0] || ""), String(item[1] ?? "")]);
-  if (headersLike && typeof headersLike === "object")
-    return Object.entries(headersLike).map(([key, value]) => [
-      String(key || ""),
-      String(value ?? ""),
-    ]);
-  return [];
-}
-var PRIVATE_MEDIA_AUTH_NAME_KEYWORDS = [
-  "authorization",
-  "api-key",
-  "apikey",
-  "access-key",
-  "accesskey",
-  "access-token",
-  "accesstoken",
-  "session",
-  "credential",
-  "signature",
-  "secret",
-  "auth",
-  "token",
-];
-var PRIVATE_MEDIA_AUTH_COOKIE_KEYWORDS = [
-  "emby",
-  "jellyfin",
-  "mediabrowser",
-  "api_key",
-  ...PRIVATE_MEDIA_AUTH_NAME_KEYWORDS,
-];
-// Emby/Jellyfin 服务端只从 Authorization/X-Emby-Token 头或 api_key/ApiKey 查询取 token，不使用 Cookie；
-// 这里按名字特征兜底识别客户端把凭据放进 Cookie 的情况。
-// 关键字全是小写、无正则元字符；一条预编译正则比逐个 includes 便宜，
-// 并且在未命中时是一次线性扫描而不是 13 次。
-var PRIVATE_MEDIA_AUTH_NAME_PATTERN = new RegExp(PRIVATE_MEDIA_AUTH_NAME_KEYWORDS.join("|"));
-// normalized 必须是已 trim + 小写的头名：热点循环自己归一化过一次，别在这里再来一遍
-function matchPrivateMediaAuthHeaderName(normalized = "") {
-  if (!normalized || MEDIA_REDIRECT_SAFE_HEADER_NAMES.has(normalized) || normalized === "cookie")
-    return false;
-  return PRIVATE_MEDIA_AUTH_NAME_PATTERN.test(normalized);
-}
-function isPotentialPrivateMediaAuthCookieName(name = "") {
-  const normalized = String(name || "")
-    .trim()
-    .toLowerCase();
-  if (!normalized) return false;
-  return PRIVATE_MEDIA_AUTH_COOKIE_KEYWORDS.some((keyword) => normalized.includes(keyword));
-}
-//#endregion
-//#region worker/features/proxy/metadata-cache/model.js
-var WORKER_CACHE_DROP_QUERY_PARAMS = /* @__PURE__ */ new Set([
-  "apikey",
-  "accesstoken",
-  "token",
-  "authorization",
-  "xembytoken",
-  "xembyauthorization",
-  "xmediabrowsertoken",
-  "xmediabrowserauthorization",
-  "deviceid",
-  "xembydeviceid",
-  "xembydevicename",
-  "xembyclient",
-  "xembyclientversion",
-  "xmediabrowserdeviceid",
-  "xmediabrowserdevicename",
-  "xmediabrowserclient",
-  "xmediabrowserclientversion",
-  "client",
-  "clientid",
-  "devicename",
-  "userid",
-  "playsessionid",
-  "sessionid",
-]);
-var WORKER_METADATA_CACHE_REVISION = "identity-http-v2";
-var WORKER_METADATA_CONDITIONAL_HEADER_NAMES = Object.freeze([
-  "Range",
-  "If-None-Match",
-  "If-Modified-Since",
-]);
-var WORKER_METADATA_MANIFEST_ALLOWED_PATHS = [
-  /^\/Videos\/[^/]+\/(?:main|master|stream)\.m3u8$/i,
-  /^\/Videos\/[^/]+\/(?:manifest|main|master|stream)\.mpd$/i,
-  /^\/Audio\/[^/]+\/(?:main|master|stream)\.m3u8$/i,
-];
-var WORKER_METADATA_MANIFEST_ALLOWED_PARAMS = /* @__PURE__ */ new Set([
-  "mediasourceid",
-  "static",
-  "tag",
-  "audiostreamindex",
-  "subtitlestreamindex",
-  "subtitlemethod",
-  "starttimeticks",
-]);
-function shouldStripWorkerCacheQueryParam(name = "") {
-  return WORKER_CACHE_DROP_QUERY_PARAMS.has(normalizeWorkerCacheParamName(name));
-}
-function normalizeWorkerCacheUrl(url) {
-  const normalizedUrl = url instanceof URL ? new URL(url.toString()) : new URL(String(url || ""));
-  normalizedUrl.hash = "";
-  const keptParams = [];
-  for (const [key, value] of normalizedUrl.searchParams.entries()) {
-    if (shouldStripWorkerCacheQueryParam(key)) continue;
-    keptParams.push([key, value]);
-  }
-  keptParams.sort((a, b) => {
-    const keyDiff = a[0].localeCompare(b[0]);
-    if (keyDiff !== 0) return keyDiff;
-    return String(a[1]).localeCompare(String(b[1]));
-  });
-  normalizedUrl.search = "";
-  for (const [key, value] of keptParams) normalizedUrl.searchParams.append(key, value);
-  return normalizedUrl;
-}
-var workerMetadataCacheIdentityMemo = new WeakMap();
-function collectWorkerMetadataCacheIdentity(request) {
-  const cacheable = request !== null && typeof request === "object";
-  if (cacheable) {
-    const cached = workerMetadataCacheIdentityMemo.get(request);
-    if (cached) return cached;
-  }
-  const identity = computeWorkerMetadataCacheIdentity(request);
-  if (cacheable) workerMetadataCacheIdentityMemo.set(request, identity);
-  return identity;
-}
-function computeWorkerMetadataCacheIdentity(request) {
-  const requestUrl =
-    request instanceof Request ? new URL(request.url) : new URL(String(request || ""));
-  const queryEntries = [];
-  for (const [rawName, rawValue] of requestUrl.searchParams.entries()) {
-    const name = normalizeWorkerCacheParamName(rawName);
-    if (!WORKER_CACHE_DROP_QUERY_PARAMS.has(name)) continue;
-    queryEntries.push([name, String(rawValue)]);
-  }
-  queryEntries.sort((left, right) => {
-    const nameDiff = left[0].localeCompare(right[0]);
-    return nameDiff !== 0 ? nameDiff : left[1].localeCompare(right[1]);
-  });
-  const headers = request instanceof Request ? request.headers : new Headers();
-  const headerEntries = [];
-  for (const [rawName, rawValue] of headers.entries()) {
-    const name = String(rawName || "")
-      .trim()
-      .toLowerCase();
-    // SAFE 集合里的标准鉴权头要留下（isPotential... 对它们返回 false），
-    // 非 SAFE 的名字才按关键字兜底识别。
-    if (
-      !name ||
-      (!MEDIA_REDIRECT_SAFE_HEADER_NAMES.has(name) && !matchPrivateMediaAuthHeaderName(name))
-    )
-      continue;
-    headerEntries.push([name, String(rawValue)]);
-  }
-  const cookie = stripCookieHeaderNames(headers.get("Cookie") || "", [
-    "auth_token",
-    ...INTERNAL_PROXY_COOKIE_NAMES,
-  ]);
-  if (cookie) headerEntries.push(["cookie", cookie]);
-  headerEntries.sort((left, right) => {
-    const nameDiff = left[0].localeCompare(right[0]);
-    return nameDiff !== 0 ? nameDiff : left[1].localeCompare(right[1]);
-  });
-  return {
-    queryEntries,
-    headerEntries,
-  };
-}
-function hasWorkerMetadataPrivateIdentity(request) {
-  const identity = collectWorkerMetadataCacheIdentity(request);
-  return identity.queryEntries.length > 0 || identity.headerEntries.length > 0;
-}
-async function buildWorkerMetadataCacheIdentityPartition(request) {
-  const identity = collectWorkerMetadataCacheIdentity(request);
-  const digest = await getCryptoSubtle().digest(
-    "SHA-256",
-    new TextEncoder().encode(serializeConfigValue(identity)),
-  );
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-async function buildWorkerMetadataPrewarmIdentityPartition(request, targetUrl) {
-  return await buildWorkerMetadataCacheIdentityPartition(
-    new Request(targetUrl instanceof URL ? targetUrl.toString() : String(targetUrl || ""), {
-      headers: request.headers,
-    }),
-  );
-}
-function buildWorkerMetadataCachePolicyRevision(proxyPath = "", options = {}) {
-  const isManifest = STREAM_MANIFEST_EXTENSION_REGEX.test(String(proxyPath || ""));
-  return hashStableText(
-    `${WORKER_METADATA_CACHE_REVISION}:${isManifest ? "manifest" : "asset"}:${isManifest ? Math.max(0, Number(options.prewarmCacheTtl) || 0) : Math.max(0, Number(options.imageCacheMaxAge) || 0)}`,
-  );
-}
-function buildWorkerMetadataCacheLookupRequest(cacheKey, sourceRequest) {
-  if (!(cacheKey instanceof Request) || !(sourceRequest instanceof Request)) return null;
-  if (sourceRequest.headers.has("If-Range")) return null;
-  const headers = new Headers();
-  for (const headerName of WORKER_METADATA_CONDITIONAL_HEADER_NAMES) {
-    const value = sourceRequest.headers.get(headerName);
-    if (value) headers.set(headerName, value);
-  }
-  return new Request(cacheKey.url, {
-    method: "GET",
-    headers,
-  });
-}
-function normalizeMetadataCachePath(pathname = "") {
-  const rawPath = String(pathname || "");
-  const match = /\/(?:Videos|Audio)\/.+$/i.exec(rawPath);
-  return match ? match[0] : rawPath;
-}
-function buildWorkerCacheKey(url) {
-  try {
-    return new Request(normalizeWorkerCacheUrl(url).toString(), { method: "GET" });
-  } catch {
-    return null;
-  }
-}
-function buildOrderedNodeTargetList(nodeData = {}) {
-  const lines = Array.isArray(nodeData?.lines) ? nodeData.lines.slice() : [];
-  if (lines.length > 1) {
-    const activeLineId = String(nodeData?.activeLineId || "").trim();
-    if (activeLineId) {
-      const activeIndex = lines.findIndex((line) => String(line?.id || "").trim() === activeLineId);
-      if (activeIndex > 0) {
-        const [activeLine] = lines.splice(activeIndex, 1);
-        lines.unshift(activeLine);
-      }
-    }
-  }
-  if (lines.length > 0)
-    return lines.map((line) => String(line?.target || "").trim()).filter(Boolean);
-  return String(nodeData?.target || "")
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-function buildNodeDerivedCacheRevision(nodeName = "", nodeData = {}) {
-  const normalizedName = String(nodeName || "")
-    .trim()
-    .toLowerCase();
-  const normalizedEntryMode = normalizeNodeEntryMode(nodeData?.entryMode);
-  const headerEntries = normalizeLooseHeaderEntries(nodeData?.headers)
-    .map(([rawName, rawValue]) => [
-      String(rawName || "")
-        .trim()
-        .toLowerCase(),
-      String(rawValue ?? "").trim(),
-    ])
-    .filter(([headerName]) => !!headerName)
-    .sort((left, right) => {
-      const nameDiff = left[0].localeCompare(right[0]);
-      if (nameDiff !== 0) return nameDiff;
-      return left[1].localeCompare(right[1]);
-    });
-  return hashStableText(
-    serializeConfigValue({
-      nodeName: normalizedName,
-      entryMode: normalizedEntryMode,
-      secret: normalizedEntryMode === "host_prefix" ? "" : String(nodeData?.secret || "").trim(),
-      tags: normalizeNodeTags(nodeData?.tags, nodeData?.tag),
-      remark: String(nodeData?.remark || "").trim(),
-      activeLineId: String(nodeData?.activeLineId || "").trim(),
-      orderedTargets: buildOrderedNodeTargetList(nodeData),
-      headers: headerEntries,
-      playbackInfoMode: String(nodeData?.playbackInfoMode || "")
-        .trim()
-        .toLowerCase(),
-      mediaAuthMode: String(nodeData?.mediaAuthMode || "")
-        .trim()
-        .toLowerCase(),
-      realClientIpMode: String(nodeData?.realClientIpMode || "")
-        .trim()
-        .toLowerCase(),
-      routingDecisionMode: String(nodeData?.routingDecisionMode || "")
-        .trim()
-        .toLowerCase(),
-      mainVideoStreamMode: String(
-        nodeData?.mainVideoStreamMode || nodeData?.wangpanDirectMode || nodeData?.wangpanMode || "",
-      )
-        .trim()
-        .toLowerCase(),
-    }),
-  );
-}
 function normalizeNodeNameSet(nodeNames = []) {
   const names = /* @__PURE__ */ new Set();
   for (const rawName of Array.isArray(nodeNames) ? nodeNames : [nodeNames]) {
@@ -17654,212 +9655,36 @@ function invalidatePlaybackProgressRelayForNodes(nodeNames = []) {
     deletePlaybackProgressRelayEntry(sessionKey);
   }
 }
-function buildCanonicalWorkerMetadataCacheKey(
-  requestUrl,
-  name,
-  key,
-  proxyPath = "/",
-  options = {},
-) {
-  try {
-    const identityPartition = String(options.identityPartition || "").trim();
-    const cachePolicyRevision = String(options.cachePolicyRevision || "").trim();
-    if (!identityPartition || !cachePolicyRevision) return null;
-    const baseUrl =
-      requestUrl instanceof URL
-        ? new URL(requestUrl.toString())
-        : new URL(String(requestUrl || ""));
-    const safeProxyPath = sanitizeProxyPath(proxyPath);
-    const canonicalUrl = new URL(baseUrl.origin);
-    canonicalUrl.pathname = `${buildProxyPrefix(name, key, {
-      linkVariant: "main",
-      entryMode: options.entryMode,
-    })}${safeProxyPath === "/" ? "/" : safeProxyPath}`;
-    canonicalUrl.search = String(options.search || "");
-    const nodeCacheRevision = String(options.nodeCacheRevision || "").trim();
-    if (nodeCacheRevision) canonicalUrl.searchParams.set("__proxyrev", nodeCacheRevision);
-    canonicalUrl.searchParams.set("__metadatarev", WORKER_METADATA_CACHE_REVISION);
-    canonicalUrl.searchParams.set("__identity", identityPartition);
-    canonicalUrl.searchParams.set("__policy", cachePolicyRevision);
-    canonicalUrl.hash = "";
-    return buildWorkerCacheKey(canonicalUrl);
-  } catch {
-    return null;
-  }
-}
-function isTranscodingManifestUrl(url) {
-  try {
-    const normalizedUrl = url instanceof URL ? new URL(url.toString()) : new URL(String(url || ""));
-    for (const [key, value] of normalizedUrl.searchParams.entries()) {
-      const lowerKey = String(key || "").toLowerCase();
-      const lowerValue = String(value || "").toLowerCase();
-      if (lowerKey.includes("transcod") || lowerValue.includes("transcod")) return true;
-    }
-    return false;
-  } catch {
-    return true;
-  }
-}
-function isWhitelistedMetadataManifestUrl(url) {
-  try {
-    const normalizedUrl = url instanceof URL ? new URL(url.toString()) : new URL(String(url || ""));
-    const normalizedPath = normalizeMetadataCachePath(normalizedUrl.pathname || "");
-    if (!STREAM_MANIFEST_EXTENSION_REGEX.test(normalizedPath)) return false;
-    if (isTranscodingManifestUrl(normalizedUrl)) return false;
-    if (!WORKER_METADATA_MANIFEST_ALLOWED_PATHS.some((rule) => rule.test(normalizedPath)))
-      return false;
-    for (const [key] of normalizedUrl.searchParams.entries()) {
-      if (shouldStripWorkerCacheQueryParam(key)) continue;
-      if (!WORKER_METADATA_MANIFEST_ALLOWED_PARAMS.has(normalizeWorkerCacheParamName(key)))
-        return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-function shouldWorkerCacheMetadataUrl(url) {
-  try {
-    const normalizedUrl = url instanceof URL ? new URL(url.toString()) : new URL(String(url || ""));
-    const pathname = normalizedUrl.pathname || "";
-    if (EMBY_IMAGE_PATH_REGEX.test(pathname) || IMAGE_FILE_EXTENSION_REGEX.test(pathname))
-      return true;
-    if (SUBTITLE_EXTENSION_REGEX.test(pathname)) return true;
-    if (STREAM_MANIFEST_EXTENSION_REGEX.test(pathname))
-      return isWhitelistedMetadataManifestUrl(normalizedUrl);
-    return false;
-  } catch {
-    return false;
-  }
-}
-function isHeavyVideoBytePath(pathname = "") {
-  const lowerPath = String(pathname || "").toLowerCase();
-  if (!lowerPath) return false;
-  if (/\.(?:mp4|m4v|mkv|mov|avi|wmv|flv|ts|m4s)(?:$|[?#])/.test(lowerPath)) return true;
-  if (STREAM_MANIFEST_EXTENSION_REGEX.test(lowerPath) || SUBTITLE_EXTENSION_REGEX.test(lowerPath))
-    return false;
-  return (
-    /\/videos\/[^/]+\/(?:stream|original|download|file)\b/.test(lowerPath) ||
-    /\/items\/[^/]+\/download\b/.test(lowerPath)
-  );
-}
-function collectMetadataUrlStrings(input, collector = /* @__PURE__ */ new Set(), depth = 0) {
-  if (input === null || input === void 0 || depth > 5) return collector;
-  if (typeof input === "string") {
-    const value = input.trim();
-    if (value && /^(?:https?:\/\/|\/)/i.test(value)) {
-      const lowerValue = value.toLowerCase();
-      const matchTarget = lowerValue.split(/[?#]/, 1)[0] || lowerValue;
-      if (
-        STREAM_MANIFEST_EXTENSION_REGEX.test(matchTarget) ||
-        SUBTITLE_EXTENSION_REGEX.test(matchTarget) ||
-        EMBY_IMAGE_PATH_REGEX.test(lowerValue) ||
-        IMAGE_FILE_EXTENSION_REGEX.test(matchTarget)
-      )
-        collector.add(value);
-    }
-    return collector;
-  }
-  if (Array.isArray(input)) {
-    input.slice(0, 24).forEach((item) => collectMetadataUrlStrings(item, collector, depth + 1));
-    return collector;
-  }
-  if (typeof input === "object")
-    Object.values(input)
-      .slice(0, 32)
-      .forEach((value) => collectMetadataUrlStrings(value, collector, depth + 1));
-  return collector;
-}
-function extractProxyItemId(proxyPath = "") {
-  const match = /^\/Items\/([^/]+)(?:\/|$)/i.exec(String(proxyPath || ""));
-  return match ? safeDecodeSegment(match[1]) : "";
-}
-function rankMetadataWarmPath(pathname = "") {
-  const lowerPath = String(pathname || "").toLowerCase();
-  if (EMBY_IMAGE_PATH_REGEX.test(lowerPath) || IMAGE_FILE_EXTENSION_REGEX.test(lowerPath)) return 0;
-  if (STREAM_MANIFEST_EXTENSION_REGEX.test(lowerPath)) return 1;
-  if (SUBTITLE_EXTENSION_REGEX.test(lowerPath)) return 2;
-  return 3;
-}
 //#endregion
 //#region worker/features/maintenance/kv-tidy-methods.js
 function defineKvTidyMethods(dependencies = {}, kernel = {}) {
   return {
     async createKvTidyPlanToken(env, plan = {}, options = {}) {
-      const secret = String(env?.JWT_SECRET || "").trim();
-      if (!secret) {
-        const error = /* @__PURE__ */ new Error("JWT_SECRET is required to sign the KV tidy plan");
-        error.code = "SERVER_MISCONFIGURED";
-        error.status = 503;
-        throw error;
-      }
-      const issuedAt = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
-      const expiresAt = issuedAt + Math.max(60, Math.floor(Number(options.ttlMs) || 6e5) / 1e3);
-      const payloadPart = encodeBase64UrlUtf8(
-        JSON.stringify({
-          version: 1,
-          scope: "kv",
-          planHash: String(plan?.planHash || kernel.buildKvTidyPlanHash(plan)).trim(),
-          issuedAt,
-          expiresAt,
-        }),
-      );
-      return `${payloadPart}.${await signHmac(secret, payloadPart)}`;
+      return (
+        await signSignedPayloadToken(
+          env,
+          {
+            version: 1,
+            scope: "kv",
+            planHash: String(plan?.planHash || kernel.buildKvTidyPlanHash(plan)).trim(),
+          },
+          {
+            ...options,
+            missingSecretMessage: "JWT_SECRET is required to sign the KV tidy plan",
+          },
+        )
+      ).token;
     },
     async verifyKvTidyPlanToken(env, token = "", options = {}) {
-      const secret = String(env?.JWT_SECRET || "").trim();
-      const rawToken = String(token || "").trim();
-      if (!secret) {
-        const error = /* @__PURE__ */ new Error(
-          "JWT_SECRET is required to verify the KV tidy plan",
-        );
-        error.code = "SERVER_MISCONFIGURED";
-        error.status = 503;
-        throw error;
-      }
-      const dotIndex = rawToken.indexOf(".");
-      if (dotIndex <= 0 || dotIndex === rawToken.length - 1) {
-        const error = /* @__PURE__ */ new Error("KV tidy plan token is invalid");
-        error.code = "TIDY_PLAN_INVALID";
-        error.status = 409;
-        throw error;
-      }
-      const payloadPart = rawToken.slice(0, dotIndex);
-      if (rawToken.slice(dotIndex + 1) !== (await signHmac(secret, payloadPart))) {
-        const error = /* @__PURE__ */ new Error("KV tidy plan token signature is invalid");
-        error.code = "TIDY_PLAN_INVALID";
-        error.status = 409;
-        throw error;
-      }
-      let payload = null;
-      try {
-        payload = JSON.parse(decodeBase64UrlUtf8(payloadPart));
-      } catch {
-        payload = null;
-      }
-      const nowSeconds = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
-      if (
-        !isPlainObject(payload) ||
-        payload.version !== 1 ||
-        payload.scope !== "kv" ||
-        !String(payload.planHash || "").trim()
-      ) {
-        const error = /* @__PURE__ */ new Error("KV tidy plan token payload is invalid");
-        error.code = "TIDY_PLAN_INVALID";
-        error.status = 409;
-        throw error;
-      }
-      if (Number(payload.expiresAt) <= nowSeconds) {
-        const error = /* @__PURE__ */ new Error("KV tidy plan has expired");
-        error.code = "TIDY_PLAN_STALE";
-        error.status = 409;
-        error.details = {
-          reason: "expired",
-          expiresAt: Number(payload.expiresAt) || 0,
-        };
-        throw error;
-      }
-      return payload;
+      return verifySignedPayloadToken(env, token, {
+        nowMs: options.nowMs,
+        missingSecretMessage: "JWT_SECRET is required to verify the KV tidy plan",
+        createError: createTidyPlanTokenError("KV"),
+        isValidPayload: (payload) =>
+          payload.version === 1 &&
+          payload.scope === "kv" &&
+          Boolean(String(payload.planHash || "").trim()),
+      });
     },
     buildD1TidyPlanHash(plan = {}) {
       const schemaStatus = isPlainObject(plan?.schemaStatus) ? plan.schemaStatus : {};
@@ -17897,88 +9722,40 @@ function defineKvTidyMethods(dependencies = {}, kernel = {}) {
       );
     },
     async createD1TidyPlanToken(env, plan = {}, options = {}) {
-      const secret = String(env?.JWT_SECRET || "").trim();
-      if (!secret) {
-        const error = /* @__PURE__ */ new Error("JWT_SECRET is required to sign the D1 tidy plan");
-        error.code = "SERVER_MISCONFIGURED";
-        error.status = 503;
-        throw error;
-      }
-      const issuedAt = Math.max(0, Math.floor(Number(options.issuedAtMs ?? nowMs()) / 1e3));
-      const expiresAt = issuedAt + Math.max(60, Math.floor(Number(options.ttlMs) || 6e5) / 1e3);
-      const payloadPart = encodeBase64UrlUtf8(
-        JSON.stringify({
-          version: 1,
-          scope: "d1",
-          planHash: String(plan?.planHash || kernel.buildD1TidyPlanHash(plan)).trim(),
-          planNowMs: Number(plan?.nowMs) || 0,
-          scheduledNowMs: Number(plan?.scheduledNowMs) || Number(plan?.nowMs) || 0,
-          maintenanceMode: String(plan?.maintenanceMode || "smart"),
-          statsBucketDate: String(plan?.statsBucketDate || ""),
-          statsStartTs: Number(plan?.statsStartTs) || 0,
-          statsEndTs: Number(plan?.statsEndTs) || 0,
-          statsUtcOffsetMinutes: Number(plan?.statsUtcOffsetMinutes) || 0,
-          issuedAt,
-          expiresAt,
-        }),
-      );
-      return `${payloadPart}.${await signHmac(secret, payloadPart)}`;
+      return (
+        await signSignedPayloadToken(
+          env,
+          {
+            version: 1,
+            scope: "d1",
+            planHash: String(plan?.planHash || kernel.buildD1TidyPlanHash(plan)).trim(),
+            planNowMs: Number(plan?.nowMs) || 0,
+            scheduledNowMs: Number(plan?.scheduledNowMs) || Number(plan?.nowMs) || 0,
+            maintenanceMode: String(plan?.maintenanceMode || "smart"),
+            statsBucketDate: String(plan?.statsBucketDate || ""),
+            statsStartTs: Number(plan?.statsStartTs) || 0,
+            statsEndTs: Number(plan?.statsEndTs) || 0,
+            statsUtcOffsetMinutes: Number(plan?.statsUtcOffsetMinutes) || 0,
+          },
+          {
+            nowMs: options.issuedAtMs ?? nowMs(),
+            ttlMs: options.ttlMs,
+            missingSecretMessage: "JWT_SECRET is required to sign the D1 tidy plan",
+          },
+        )
+      ).token;
     },
     async verifyD1TidyPlanToken(env, token = "", options = {}) {
-      const secret = String(env?.JWT_SECRET || "").trim();
-      const rawToken = String(token || "").trim();
-      if (!secret) {
-        const error = /* @__PURE__ */ new Error(
-          "JWT_SECRET is required to verify the D1 tidy plan",
-        );
-        error.code = "SERVER_MISCONFIGURED";
-        error.status = 503;
-        throw error;
-      }
-      const dotIndex = rawToken.indexOf(".");
-      if (dotIndex <= 0 || dotIndex === rawToken.length - 1) {
-        const error = /* @__PURE__ */ new Error("D1 tidy plan token is invalid");
-        error.code = "TIDY_PLAN_INVALID";
-        error.status = 409;
-        throw error;
-      }
-      const payloadPart = rawToken.slice(0, dotIndex);
-      if (rawToken.slice(dotIndex + 1) !== (await signHmac(secret, payloadPart))) {
-        const error = /* @__PURE__ */ new Error("D1 tidy plan token signature is invalid");
-        error.code = "TIDY_PLAN_INVALID";
-        error.status = 409;
-        throw error;
-      }
-      let payload = null;
-      try {
-        payload = JSON.parse(decodeBase64UrlUtf8(payloadPart));
-      } catch {
-        payload = null;
-      }
-      const nowSeconds = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
-      if (
-        !isPlainObject(payload) ||
-        payload.version !== 1 ||
-        payload.scope !== "d1" ||
-        !String(payload.planHash || "").trim() ||
-        !(Number(payload.planNowMs) > 0)
-      ) {
-        const error = /* @__PURE__ */ new Error("D1 tidy plan token payload is invalid");
-        error.code = "TIDY_PLAN_INVALID";
-        error.status = 409;
-        throw error;
-      }
-      if (Number(payload.expiresAt) <= nowSeconds) {
-        const error = /* @__PURE__ */ new Error("D1 tidy plan has expired");
-        error.code = "TIDY_PLAN_STALE";
-        error.status = 409;
-        error.details = {
-          reason: "expired",
-          expiresAt: Number(payload.expiresAt) || 0,
-        };
-        throw error;
-      }
-      return payload;
+      return verifySignedPayloadToken(env, token, {
+        nowMs: options.nowMs,
+        missingSecretMessage: "JWT_SECRET is required to verify the D1 tidy plan",
+        createError: createTidyPlanTokenError("D1"),
+        isValidPayload: (payload) =>
+          payload.version === 1 &&
+          payload.scope === "d1" &&
+          Boolean(String(payload.planHash || "").trim()) &&
+          Number(payload.planNowMs) > 0,
+      });
     },
     async resolveKvTidyQuotaBudget(env, mutationPlan = [], options = {}) {
       const kv = options.kv || kernel.getKV(env);
@@ -18495,27 +10272,24 @@ function defineKvTidyMethods(dependencies = {}, kernel = {}) {
       return await runKvTidyMutation(options.kv || kernel.getKV(env))(async () => {
         const tokenPayload = await kernel.verifyKvTidyPlanToken(env, options.planToken);
         const plan = await kernel.buildKvTidyPlan(env, options);
-        if (String(plan.planHash || "") !== String(tokenPayload.planHash || "")) {
-          const error = /* @__PURE__ */ new Error("KV tidy data changed after preview");
-          error.code = "TIDY_PLAN_STALE";
-          error.status = 409;
-          error.details = {
-            reason: "plan_changed",
-            previewPlanHash: String(tokenPayload.planHash || ""),
-            currentPlanHash: String(plan.planHash || ""),
-          };
-          throw error;
-        }
+        if (String(plan.planHash || "") !== String(tokenPayload.planHash || ""))
+          throw createStructuredConfigError(
+            "TIDY_PLAN_STALE",
+            "KV tidy data changed after preview",
+            409,
+            {
+              reason: "plan_changed",
+              previewPlanHash: String(tokenPayload.planHash || ""),
+              currentPlanHash: String(plan.planHash || ""),
+            },
+          );
         if (plan?.quotaBudget?.blocked === true) {
           const message =
             String(plan?.quotaBudget?.reason || "KV tidy write budget exceeded").trim() ||
             "KV tidy write budget exceeded";
-          /** @type {AppError} */
-          const error = new Error(message);
-          error.code = "KV_TIDY_WRITE_LIMIT_EXCEEDED";
-          error.status = 409;
-          error.details = { quotaBudget: plan.quotaBudget };
-          throw error;
+          throw createStructuredConfigError("KV_TIDY_WRITE_LIMIT_EXCEEDED", message, 409, {
+            quotaBudget: plan.quotaBudget,
+          });
         }
         return await kernel.applyKvTidyPlan(plan, {
           ...options,
@@ -18530,21 +10304,6 @@ function defineKvTidyMethods(dependencies = {}, kernel = {}) {
 function defineD1TidyMethods(dependencies = {}, kernel = {}) {
   const { D1TidyExecutor, D1TidyPlanner } = dependencies;
   return {
-    async readD1Count(db, sql, bindParams = []) {
-      if (!db || !sql) return 0;
-      try {
-        let statement = db.prepare(sql);
-        if (Array.isArray(bindParams) && bindParams.length)
-          statement = statement.bind(...bindParams);
-        const row = await statement.first();
-        return Math.max(
-          0,
-          Math.floor(Number(row?.total ?? row?.count ?? row?.c ?? row?.value) || 0),
-        );
-      } catch {
-        return 0;
-      }
-    },
     getPreviousD1TidyState(previousScheduledState = {}, explicitCleanupState = null) {
       const scheduledState = isPlainObject(previousScheduledState) ? previousScheduledState : {};
       const d1Tidy = isPlainObject(scheduledState.d1Tidy) ? scheduledState.d1Tidy : {};
@@ -18762,18 +10521,16 @@ function defineD1TidyMethods(dependencies = {}, kernel = {}) {
           : plan?.schemaStatus?.schemaReady === true
             ? plan.schemaStatus
             : await kernel.getD1SchemaReadiness(db, { allowAttestedFastPath: true, env });
-      if (compatibilityStatus.schemaReady !== true) {
-        const error = /* @__PURE__ */ new Error(
+      if (compatibilityStatus.schemaReady !== true)
+        throw createStructuredConfigError(
+          "D1_SCHEMA_INCOMPATIBLE",
           "D1 schema must pass runtime compatibility checks before tidy execution",
+          409,
+          {
+            issues: compatibilityStatus.issues,
+            autoRepairPolicy: compatibilityStatus.autoRepairPolicy,
+          },
         );
-        error.code = "D1_SCHEMA_INCOMPATIBLE";
-        error.status = 409;
-        error.details = {
-          issues: compatibilityStatus.issues,
-          autoRepairPolicy: compatibilityStatus.autoRepairPolicy,
-        };
-        throw error;
-      }
       const executionPlan =
         plan ||
         (await kernel.buildD1TidyPlan(env, {
@@ -18937,18 +10694,16 @@ function defineD1TidyMethods(dependencies = {}, kernel = {}) {
           allowAttestedFastPath: true,
           env,
         });
-        if (statusBefore.schemaReady !== true) {
-          const error = /* @__PURE__ */ new Error(
+        if (statusBefore.schemaReady !== true)
+          throw createStructuredConfigError(
+            "TIDY_PLAN_STALE",
             "D1 schema changed after preview; initialize and preview again",
+            409,
+            {
+              reason: "schema_changed",
+              issues: statusBefore.issues,
+            },
           );
-          error.code = "TIDY_PLAN_STALE";
-          error.status = 409;
-          error.details = {
-            reason: "schema_changed",
-            issues: statusBefore.issues,
-          };
-          throw error;
-        }
         const plan = await kernel.buildD1TidyPlan(env, {
           ...options,
           db,
@@ -18964,17 +10719,17 @@ function defineD1TidyMethods(dependencies = {}, kernel = {}) {
           statsUtcOffsetMinutes: Number(tokenPayload.statsUtcOffsetMinutes) || 0,
           schemaStatus: statusBefore,
         });
-        if (String(plan.planHash || "") !== String(tokenPayload.planHash || "")) {
-          const error = /* @__PURE__ */ new Error("D1 tidy data changed after preview");
-          error.code = "TIDY_PLAN_STALE";
-          error.status = 409;
-          error.details = {
-            reason: "plan_changed",
-            previewPlanHash: String(tokenPayload.planHash || ""),
-            currentPlanHash: String(plan.planHash || ""),
-          };
-          throw error;
-        }
+        if (String(plan.planHash || "") !== String(tokenPayload.planHash || ""))
+          throw createStructuredConfigError(
+            "TIDY_PLAN_STALE",
+            "D1 tidy data changed after preview",
+            409,
+            {
+              reason: "plan_changed",
+              previewPlanHash: String(tokenPayload.planHash || ""),
+              currentPlanHash: String(plan.planHash || ""),
+            },
+          );
         return {
           ...(await kernel.applyD1TidyPlan(plan, {
             ...options,
@@ -19005,13 +10760,15 @@ function defineD1TidyMethods(dependencies = {}, kernel = {}) {
           });
         }
       }
-      if (statusBefore.schemaReady !== true) {
-        const error = /* @__PURE__ */ new Error("D1 schema is not initialized");
-        error.code = "D1_SCHEMA_NOT_READY";
-        error.status = 409;
-        error.details = { issues: statusBefore.issues };
-        throw error;
-      }
+      if (statusBefore.schemaReady !== true)
+        throw createStructuredConfigError(
+          "D1_SCHEMA_NOT_READY",
+          "D1 schema is not initialized",
+          409,
+          {
+            issues: statusBefore.issues,
+          },
+        );
       const plan =
         options.plan ||
         (await kernel.buildD1TidyPlan(env, {
@@ -19073,10 +10830,11 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
       const stored = await kvGetStrict(kv, kernel.CONFIG_SNAPSHOTS_KEY, { type: "json" });
       if (stored === null || stored === void 0) return [];
       if (Array.isArray(stored)) return stored;
-      const error = /* @__PURE__ */ new Error("Stored legacy config snapshot records are invalid");
-      error.code = "CONFIG_SNAPSHOTS_INVALID";
-      error.status = 409;
-      throw error;
+      throw createStructuredConfigError(
+        "CONFIG_SNAPSHOTS_INVALID",
+        "Stored legacy config snapshot records are invalid",
+        409,
+      );
     },
     buildAdminIndexUploadKey(revision = "") {
       const normalizedRevision = normalizeAdminLocalIndexRevision(revision);
@@ -19177,21 +10935,19 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
     },
     async persistAdminIndexUpload(record = {}, options = {}) {
       const { env, kv, ctx } = options;
-      if (!kv) {
-        const error = /* @__PURE__ */ new Error(
+      if (!kv)
+        throw createStructuredConfigError(
+          "KV_NOT_CONFIGURED",
           "KV namespace is required to persist the local admin index",
+          503,
         );
-        error.code = "KV_NOT_CONFIGURED";
-        error.status = 503;
-        throw error;
-      }
       const normalizedRecord = kernel.normalizeAdminIndexUploadRecord(record, record?.revision);
-      if (!normalizedRecord) {
-        const error = /* @__PURE__ */ new Error("本地 index.html 上传记录无效");
-        error.code = "ADMIN_INDEX_UPLOAD_INVALID";
-        error.status = 400;
-        throw error;
-      }
+      if (!normalizedRecord)
+        throw createStructuredConfigError(
+          "ADMIN_INDEX_UPLOAD_INVALID",
+          "本地 index.html 上传记录无效",
+          400,
+        );
       return await runKvDataMutation(kv)(async () => {
         const uploadKey = kernel.buildAdminIndexUploadKey(normalizedRecord.revision);
         const previousRecord = await kvGetStrict(kv, uploadKey, { type: "json" });
@@ -19258,14 +11014,12 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
       options = {},
     ) {
       const { env, kv, ctx } = options;
-      if (!kv) {
-        const error = /* @__PURE__ */ new Error(
+      if (!kv)
+        throw createStructuredConfigError(
+          "KV_NOT_CONFIGURED",
           "KV namespace is required to roll back the local admin index",
+          503,
         );
-        error.code = "KV_NOT_CONFIGURED";
-        error.status = 503;
-        throw error;
-      }
       return await runKvDataMutation(kv)(async () => {
         const currentConfig = env
           ? await getRuntimeConfigStrict(env)
@@ -19388,25 +11142,23 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
       } catch (error) {
         kvRestoreError = error;
       }
-      if (dnsRestoreError || kvRestoreError) {
-        const error = new Error(
+      if (dnsRestoreError || kvRestoreError)
+        throw createStructuredConfigError(
+          "CONFIG_DNS_RESTORE_FAILED",
           [
             dnsRestoreError ? `dns:${getErrorMessage(dnsRestoreError, "restore_failed")}` : "",
             kvRestoreError ? `kv:${getErrorMessage(kvRestoreError, "restore_failed")}` : "",
           ]
             .filter(Boolean)
             .join("; "),
+          500,
+          {
+            dnsRestoreError: dnsRestoreError
+              ? getErrorMessage(dnsRestoreError, "restore_failed")
+              : "",
+            kvRestoreError: kvRestoreError ? getErrorMessage(kvRestoreError, "restore_failed") : "",
+          },
         );
-        error.code = "CONFIG_DNS_RESTORE_FAILED";
-        error.status = 500;
-        error.details = {
-          dnsRestoreError: dnsRestoreError
-            ? getErrorMessage(dnsRestoreError, "restore_failed")
-            : "",
-          kvRestoreError: kvRestoreError ? getErrorMessage(kvRestoreError, "restore_failed") : "",
-        };
-        throw error;
-      }
       return restoredConfig;
     },
   };
@@ -19425,14 +11177,12 @@ function defineConfigPersistenceMethods(dependencies = {}, kernel = {}) {
     },
     async prepareRuntimeConfigPersistence(rawConfig, options = {}) {
       const { env, kv, ctx } = options;
-      if (!kv) {
-        const error = /* @__PURE__ */ new Error(
+      if (!kv)
+        throw createStructuredConfigError(
+          "KV_NOT_CONFIGURED",
           "KV namespace is required to persist runtime config",
+          503,
         );
-        error.code = "KV_NOT_CONFIGURED";
-        error.status = 503;
-        throw error;
-      }
       assertHostPrefixCnameTargetValid(rawConfig?.defaultHostPrefixCnameTarget);
       // 这次读取是乐观锁（expectedConfigRevision）的新鲜基线，不能复用调用方早先读到的配置：
       // 并发保存时两者可能读到同一份旧值，导致两个请求都通过校验。
@@ -19480,12 +11230,12 @@ function defineConfigPersistenceMethods(dependencies = {}, kernel = {}) {
         legacySnapshotRaw !== null &&
         legacySnapshotRaw !== void 0 &&
         !Array.isArray(legacySnapshotRaw)
-      ) {
-        const error = new Error("Stored legacy config snapshot records are invalid");
-        error.code = "CONFIG_SNAPSHOTS_INVALID";
-        error.status = 409;
-        throw error;
-      }
+      )
+        throw createStructuredConfigError(
+          "CONFIG_SNAPSHOTS_INVALID",
+          "Stored legacy config snapshot records are invalid",
+          409,
+        );
       const legacySnapshotRecords = Array.isArray(legacySnapshotRaw) ? legacySnapshotRaw : [];
       const configMeta = kernel.normalizeRevisionMeta(buildHashedMetaPayload(nextConfig));
       const prevConfigJson = JSON.stringify(prevConfig);
@@ -20765,11 +12515,6 @@ function defineNodeModelMethods(dependencies = {}, kernel = {}) {
       if (!Number.isFinite(parsed) || parsed < 0) return null;
       return Math.round(parsed);
     },
-    normalizeIsoDatetime(value) {
-      if (!value) return "";
-      const date = new Date(value);
-      return Number.isFinite(date.getTime()) ? date.toISOString() : "";
-    },
     normalizeLines(rawLines, fallbackTarget = "", fallbackPort = "") {
       const fallbackTargets = String(kernel.normalizeTargets(fallbackTarget) || "")
         .split(",")
@@ -20860,428 +12605,7 @@ function defineNodeModelMethods(dependencies = {}, kernel = {}) {
       if (!activeLine) return lines;
       return [activeLine, ...lines.filter((line) => line.id !== activeLine.id)];
     },
-    sortNodeLinesByLatency(lines = []) {
-      return (Array.isArray(lines) ? lines : [])
-        .map((line, index) => ({
-          line,
-          index,
-        }))
-        .sort((left, right) => {
-          const leftMs = Number.isFinite(left.line?.latencyMs)
-            ? left.line.latencyMs
-            : Number.POSITIVE_INFINITY;
-          const rightMs = Number.isFinite(right.line?.latencyMs)
-            ? right.line.latencyMs
-            : Number.POSITIVE_INFINITY;
-          if (leftMs !== rightMs) return leftMs - rightMs;
-          return left.index - right.index;
-        })
-        .map((item) => item.line);
-    },
-    isPingCacheFresh(line, cacheMinutes) {
-      const latencyMs = Number(line?.latencyMs);
-      const checkedAt = Date.parse(String(line?.latencyUpdatedAt || ""));
-      if (!Number.isFinite(latencyMs) || !Number.isFinite(checkedAt)) return false;
-      const ttlMs = Math.max(0, Number(cacheMinutes) || 0) * 60 * 1e3;
-      if (ttlMs <= 0) return false;
-      return nowMs() - checkedAt < ttlMs;
-    },
   };
-}
-//#endregion
-//#region worker/features/proxy/transport/media-auth.js
-function getMediaAuthorizationScheme(value = "") {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (normalized.startsWith("emby ")) return "emby";
-  if (normalized.startsWith("mediabrowser ")) return "mediabrowser";
-  return "";
-}
-function rewriteMediaAuthorizationScheme(value = "", scheme = "") {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  const suffix = text.replace(/^[^\s]+\s+/i, "").trim();
-  if (!suffix) return text;
-  if (scheme === "emby") return `Emby ${suffix}`;
-  if (scheme === "mediabrowser") return `MediaBrowser ${suffix}`;
-  return text;
-}
-function parseMediaAuthorizationAttributes(value = "") {
-  const text = String(value || "").trim();
-  if (!text) return {};
-  const suffix = text.replace(/^[^\s]+\s+/i, "").trim();
-  if (!suffix || !suffix.includes("=")) return {};
-  const attributes = {};
-  const pattern = /([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(?:"([^"]*)"|([^,]+))/g;
-  let match;
-  while ((match = pattern.exec(suffix)) !== null) {
-    const rawKey = String(match[1] || "")
-      .trim()
-      .toLowerCase();
-    const rawValue = String(match[2] !== void 0 ? match[2] : match[3] || "").trim();
-    if (!rawKey || !rawValue || Object.prototype.hasOwnProperty.call(attributes, rawKey)) continue;
-    attributes[rawKey] = rawValue;
-  }
-  return attributes;
-}
-var MEDIA_REDIRECT_AUTH_QUERY_KEYS = /* @__PURE__ */ new Set([
-  "apikey",
-  "accesstoken",
-  "token",
-  "authorization",
-  "xembytoken",
-  "xembyauthorization",
-  "xmediabrowsertoken",
-  "xmediabrowserauthorization",
-]);
-var MEDIA_REDIRECT_DEVICE_QUERY_KEYS = /* @__PURE__ */ new Set([
-  "deviceid",
-  "xembydeviceid",
-  "xmediabrowserdeviceid",
-]);
-function hasRedirectQueryAlias(url, aliases) {
-  const targetUrl = url instanceof URL ? url : null;
-  if (!targetUrl || !(aliases instanceof Set)) return false;
-  for (const key of targetUrl.searchParams.keys())
-    if (aliases.has(normalizeWorkerCacheParamName(key))) return true;
-  return false;
-}
-function getLooseHeaderValue(headersLike, headerName = "") {
-  if (headersLike instanceof Headers) return headersLike.get(headerName) || "";
-  const normalizedTarget = String(headerName || "")
-    .trim()
-    .toLowerCase();
-  for (const [rawName, rawValue] of normalizeLooseHeaderEntries(headersLike)) {
-    if (
-      String(rawName || "")
-        .trim()
-        .toLowerCase() !== normalizedTarget
-    )
-      continue;
-    return String(rawValue ?? "");
-  }
-  return "";
-}
-function normalizeTransportHeaderValue(value = "") {
-  const text = String(value ?? "")
-    .replace(/[\r\n]+/g, " ")
-    .trim();
-  if (!text) return "";
-  let safeValue = "";
-  for (const char of text) {
-    const code = char.charCodeAt(0);
-    if (code === 9 || (code >= 32 && code <= 126) || (code >= 160 && code <= 255)) {
-      safeValue += char;
-      continue;
-    }
-    safeValue += encodeURIComponent(char);
-  }
-  return safeValue;
-}
-function buildMutableHeadersFromLoose(headersLike) {
-  const headers = new Headers();
-  for (const [rawName, rawValue] of normalizeLooseHeaderEntries(headersLike)) {
-    const headerName = String(rawName || "").trim();
-    if (!headerName) continue;
-    const headerValue = String(rawValue ?? "");
-    try {
-      headers.set(headerName, headerValue);
-    } catch {
-      const safeValue = normalizeTransportHeaderValue(headerValue);
-      if (!safeValue) continue;
-      try {
-        headers.set(headerName, safeValue);
-      } catch {}
-    }
-  }
-  return headers;
-}
-function extractMediaRedirectAuth(headers) {
-  const details = {
-    token: "",
-    deviceId: "",
-  };
-  for (const headerName of ["X-Emby-Token", "X-MediaBrowser-Token"]) {
-    const value = getLooseHeaderValue(headers, headerName).trim();
-    if (!value) continue;
-    details.token = value;
-    break;
-  }
-  for (const headerName of [
-    "Authorization",
-    "X-Emby-Authorization",
-    "X-MediaBrowser-Authorization",
-  ]) {
-    const value = getLooseHeaderValue(headers, headerName).trim();
-    if (!value) continue;
-    const attributes = parseMediaAuthorizationAttributes(value);
-    if (!details.token && attributes.token) details.token = attributes.token;
-    if (!details.deviceId && attributes.deviceid) details.deviceId = attributes.deviceid;
-    if (!details.token) {
-      const bearerMatch = /^Bearer\s+(.+)$/i.exec(value);
-      if (bearerMatch?.[1]) details.token = bearerMatch[1].trim();
-    }
-  }
-  if (!details.deviceId)
-    for (const headerName of ["X-Emby-Device-Id"]) {
-      const value = getLooseHeaderValue(headers, headerName).trim();
-      if (!value) continue;
-      details.deviceId = value;
-      break;
-    }
-  return details;
-}
-function isRedirectableStandardMediaAuthorization(value = "") {
-  const text = String(value || "").trim();
-  if (!text) return true;
-  if (/^Bearer\s+.+$/i.test(text)) return true;
-  const attributes = parseMediaAuthorizationAttributes(text);
-  return !!String(attributes.token || "").trim();
-}
-function evaluateMediaClientRedirectAuthPolicy(headers) {
-  const auth = extractMediaRedirectAuth(headers);
-  const headerAuthHeaders = [];
-  const cookieAuthHeaders = [];
-  const remainingCookieHeader = stripCookieHeaderNames(
-    getLooseHeaderValue(headers, "Cookie"),
-    INTERNAL_PROXY_COOKIE_NAMES,
-  );
-  if (remainingCookieHeader) {
-    for (const cookieName of parseCookieHeader(remainingCookieHeader).keys()) {
-      if (!isPotentialPrivateMediaAuthCookieName(cookieName)) continue;
-      cookieAuthHeaders.push("cookie");
-      break;
-    }
-  }
-  for (const headerName of MEDIA_REDIRECT_STANDARD_AUTH_HEADER_NAMES) {
-    const value = getLooseHeaderValue(headers, headerName).trim();
-    if (!value) continue;
-    if (!isRedirectableStandardMediaAuthorization(value)) headerAuthHeaders.push(headerName);
-  }
-  for (const [headerName, value] of normalizeLooseHeaderEntries(headers)) {
-    const normalizedName = String(headerName || "")
-      .trim()
-      .toLowerCase();
-    const normalizedValue = String(value || "").trim();
-    if (!normalizedName || !normalizedValue) continue;
-    if (matchPrivateMediaAuthHeaderName(normalizedName)) headerAuthHeaders.push(normalizedName);
-  }
-  const uniqueHeaderAuthHeaders = [...new Set(headerAuthHeaders)];
-  const uniqueCookieAuthHeaders = [...new Set(cookieAuthHeaders)];
-  const hasQueryAuth = !!String(auth.token || "").trim() || !!String(auth.deviceId || "").trim();
-  const hasHeaderAuth = uniqueHeaderAuthHeaders.length > 0;
-  const hasCookieAuth = uniqueCookieAuthHeaders.length > 0;
-  const canDirect = !hasHeaderAuth && !hasCookieAuth;
-  return {
-    canDirect,
-    reason: canDirect ? "" : "direct_transport_incompatible",
-    headerAuthHeaders: uniqueHeaderAuthHeaders,
-    cookieAuthHeaders: uniqueCookieAuthHeaders,
-    hasQueryAuth,
-    hasHeaderAuth,
-    hasCookieAuth,
-    auth,
-  };
-}
-function appendMediaRedirectAuthToUrl(targetUrl, headersOrPolicy, mediaAuthMode = "") {
-  const safeUrl =
-    targetUrl instanceof URL ? new URL(targetUrl.toString()) : new URL(String(targetUrl || ""));
-  const auth =
-    (headersOrPolicy && typeof headersOrPolicy === "object" && "auth" in headersOrPolicy
-      ? headersOrPolicy
-      : { auth: extractMediaRedirectAuth(headersOrPolicy) }
-    ).auth || {};
-  const effectiveMediaAuthMode = normalizeNodeMediaAuthMode(mediaAuthMode);
-  // 依据 Jellyfin 12.2 的 AuthorizationContext：ApiKey 查询名不受 EnableLegacyAuthorization 限制
-  // （2026-05-31 的迁移例程已把它默认关闭），而 api_key 查询名与 X-Emby-Token 头只在 legacy 开启时生效；
-  // Emby 官方 API-Key 文档则只认 api_key 查询与 X-Emby-Token 头。
-  // auto 无法确定上游版本，同时携带两种名字；上游忽略它不读的那个。
-  const tokenQueryKeys =
-    effectiveMediaAuthMode === "jellyfin"
-      ? ["ApiKey"]
-      : effectiveMediaAuthMode === "emby"
-        ? ["api_key"]
-        : ["api_key", "ApiKey"];
-  // 逐名补全：Jellyfin 12 关闭 legacy 后只认 ApiKey，Emby 只认 api_key；
-  // auto 模式即使已存在其中一个名字，也必须补上另一个，否则上游会忽略现存的名字。
-  if (auth.token)
-    for (const tokenQueryKey of tokenQueryKeys)
-      if (!safeUrl.searchParams.has(tokenQueryKey))
-        safeUrl.searchParams.set(tokenQueryKey, auth.token);
-  // shortcut: DeviceId 查询参数不在 Emby 官方文档与 Jellyfin 源码的鉴权路径内（两家都只从
-  // Authorization 头里取），这里只是为了老客户端仍能带上设备身份；若上游开始校验跳转 URL 的
-  // 未知参数或收紧查询鉴权，就删掉这段。
-  if (auth.deviceId && !hasRedirectQueryAlias(safeUrl, MEDIA_REDIRECT_DEVICE_QUERY_KEYS))
-    safeUrl.searchParams.set("DeviceId", auth.deviceId);
-  return safeUrl;
-}
-function buildMediaAuthorizationFromToken(scheme, token = "") {
-  const safeToken = String(token || "")
-    .trim()
-    .replace(/["\\]/g, "");
-  if (!safeToken) return "";
-  return `${scheme === "emby" ? "Emby" : "MediaBrowser"} Token="${safeToken}"`;
-}
-// shortcut: 把两个 token 头名当查询参数读取属于旧客户端兼容，两家文档都没定义；若上游明确不再
-// 支持查询载体，就只保留 api_key 与 ApiKey。
-var QUERY_MEDIA_AUTH_TOKEN_KEYS = ["api_key", "ApiKey", "X-Emby-Token", "X-MediaBrowser-Token"];
-// 查询参数可携带 CR/LF 或非 Latin-1 字符，直接写进请求头会抛异常；这类值不是合法 token，忽略。
-function isSafeMediaAuthTokenValue(value = "") {
-  for (const char of value) {
-    const code = char.codePointAt(0);
-    // 只接受可安全写进请求头的区间（拒绝控制字符与非 Latin-1）。
-    if (code < 0x20 || code > 0xff) return false;
-  }
-  return true;
-}
-function extractQueryMediaAuthToken(requestUrl) {
-  if (!(requestUrl instanceof URL)) return "";
-  for (const key of QUERY_MEDIA_AUTH_TOKEN_KEYS) {
-    const value = String(requestUrl.searchParams.get(key) || "").trim();
-    if (value && isSafeMediaAuthTokenValue(value)) return value;
-  }
-  return "";
-}
-function normalizeMediaAuthHeaders(headers, nodeMediaAuthMode = "auto", queryToken = "") {
-  const mediaAuthMode = normalizeNodeMediaAuthMode(nodeMediaAuthMode);
-  if (mediaAuthMode === "passthrough") return headers;
-  const standardAuthorization = headers.get("Authorization")?.trim() || "";
-  const legacyEmbyAuthorization = headers.get("X-Emby-Authorization")?.trim() || "";
-  const mediaBrowserAuthorization = headers.get("X-MediaBrowser-Authorization")?.trim() || "";
-  const standardScheme = getMediaAuthorizationScheme(standardAuthorization);
-  const mediaBrowserScheme = getMediaAuthorizationScheme(mediaBrowserAuthorization);
-  const legacyEmbyScheme = getMediaAuthorizationScheme(legacyEmbyAuthorization);
-  const fixedScheme =
-    mediaAuthMode === "emby" ? "emby" : mediaAuthMode === "jellyfin" ? "mediabrowser" : "";
-  // Jellyfin 12（EnableLegacyAuthorization 默认关闭）只认 Authorization 头；Emby 与旧版 Jellyfin
-  // 仍可从 X-Emby-Token / api_key 取 token。auto 模式也无法确定上游，因此同样补一个 MediaBrowser
-  // scheme，原 token 载体保留，让两种上游都能鉴权。
-  const synthesisScheme = fixedScheme || "mediabrowser";
-  let canonicalAuthorization = standardScheme
-    ? standardAuthorization
-    : mediaBrowserScheme
-      ? mediaBrowserAuthorization
-      : legacyEmbyScheme
-        ? legacyEmbyAuthorization
-        : "";
-  const availableToken =
-    getLooseHeaderValue(headers, "X-Emby-Token").trim() ||
-    getLooseHeaderValue(headers, "X-MediaBrowser-Token").trim() ||
-    getLooseHeaderValue(headers, "X-Emby-Auth-Token").trim() ||
-    getLooseHeaderValue(headers, "X-MediaBrowser-Auth-Token").trim();
-  if (!canonicalAuthorization) {
-    const bearerMatch = /^Bearer\s+(.+)$/i.exec(standardAuthorization);
-    canonicalAuthorization = buildMediaAuthorizationFromToken(
-      synthesisScheme,
-      availableToken || (bearerMatch ? bearerMatch[1] : "") || String(queryToken || "").trim(),
-    );
-  } else if (!parseMediaAuthorizationAttributes(canonicalAuthorization).token) {
-    // 旧版客户端把 token 放在 X-Emby-Token / X-MediaBrowser-Token / 查询参数，Authorization 只带设备信息；
-    // Jellyfin 12 只认 Authorization 里的 Token 属性，这里把 token 合并进去完成迁移。
-    const missingToken = availableToken || String(queryToken || "").trim();
-    if (missingToken) {
-      const safeToken = missingToken.replace(/["\\]/g, "");
-      canonicalAuthorization = `${canonicalAuthorization.replace(/,\s*$/, "")}, Token="${safeToken}"`;
-    }
-  }
-  if (!canonicalAuthorization) return headers;
-  const recognizedScheme = standardScheme || mediaBrowserScheme || legacyEmbyScheme || "";
-  // auto 无法确定上游版本：Emby scheme 被 Jellyfin 12 拒绝，MediaBrowser scheme 两者都接受。
-  const targetScheme =
-    fixedScheme || (recognizedScheme === "emby" ? "mediabrowser" : recognizedScheme);
-  canonicalAuthorization = rewriteMediaAuthorizationScheme(canonicalAuthorization, targetScheme);
-  headers.set("Authorization", canonicalAuthorization);
-  // X-Emby-Authorization 是 Emby 与 Jellyfin ≤11 的旧别名（Jellyfin 12 仅在 legacy 开启且无 Authorization 时兜底读取）；X-MediaBrowser-Authorization 上游不读取。
-  headers.set("X-Emby-Authorization", canonicalAuthorization);
-  headers.delete("X-MediaBrowser-Authorization");
-  return headers;
-}
-
-function stripSensitiveProxyAuthHeaders(headers, options = {}) {
-  if (!(headers instanceof Headers)) return headers;
-  const dropTokenHeaders = options.dropTokenHeaders !== false;
-  ["Authorization", "X-Emby-Authorization", "X-MediaBrowser-Authorization"].forEach((name) =>
-    headers.delete(name),
-  );
-  if (dropTokenHeaders)
-    [
-      "X-Emby-Token",
-      "X-MediaBrowser-Token",
-      "X-Emby-Auth-Token",
-      "X-MediaBrowser-Auth-Token",
-    ].forEach((name) => headers.delete(name));
-  return headers;
-}
-function buildMediaRoutingCapabilityMatrix() {
-  const matrix = {};
-  for (const deliveryMode of ["direct", "proxy"]) {
-    matrix[deliveryMode] = {};
-    for (const authCarrier of ["none", "query", "header", "cookie"]) {
-      matrix[deliveryMode][authCarrier] = {};
-      for (const redirectScope of ["none", "same_origin", "external"])
-        matrix[deliveryMode][authCarrier][redirectScope] = {
-          deliveryMode,
-          authCarrier,
-          redirectScope,
-          clientVisibleRedirect: deliveryMode === "direct" && redirectScope !== "none",
-          workerFollowRedirect: deliveryMode === "proxy",
-          reasonCode:
-            deliveryMode === "direct"
-              ? redirectScope === "none"
-                ? "entry_direct"
-                : "client_redirect"
-              : "worker_follow_redirect",
-        };
-    }
-  }
-  return Object.freeze(matrix);
-}
-var MEDIA_ROUTING_CAPABILITY_MATRIX = buildMediaRoutingCapabilityMatrix();
-function buildProxyAccessRuleProfile(currentConfig = {}) {
-  const configKey = currentConfig && typeof currentConfig === "object" ? currentConfig : null;
-  const corsOriginsRaw = String(currentConfig?.corsOrigins || "");
-  const ipBlacklistRaw = String(currentConfig?.ipBlacklist || "");
-  const geoAllowlistRaw = String(currentConfig?.geoAllowlist || "");
-  const geoBlocklistRaw = String(currentConfig?.geoBlocklist || "");
-  const cachedProfile = configKey ? cacheState.ProxyAccessRuleProfileCache.get(configKey) : null;
-  if (
-    cachedProfile &&
-    cachedProfile.corsOriginsRaw === corsOriginsRaw &&
-    cachedProfile.ipBlacklistRaw === ipBlacklistRaw &&
-    cachedProfile.geoAllowlistRaw === geoAllowlistRaw &&
-    cachedProfile.geoBlocklistRaw === geoBlocklistRaw
-  )
-    return cachedProfile;
-  const normalizeList = (rawValue, uppercase = false) => {
-    const values = [];
-    const valueSet = /* @__PURE__ */ new Set();
-    for (const rawItem of rawValue.split(",")) {
-      const trimmedItem = rawItem.trim();
-      const item = uppercase ? trimmedItem.toUpperCase() : trimmedItem;
-      if (!item || valueSet.has(item)) continue;
-      valueSet.add(item);
-      values.push(item);
-    }
-    return {
-      values,
-      valueSet,
-    };
-  };
-  const corsOrigins = normalizeList(corsOriginsRaw);
-  const profile = {
-    corsOriginsRaw,
-    ipBlacklistRaw,
-    geoAllowlistRaw,
-    geoBlocklistRaw,
-    corsOrigins: corsOrigins.values,
-    corsOriginSet: corsOrigins.valueSet,
-    ipBlacklist: normalizeList(ipBlacklistRaw).valueSet,
-    geoAllowlist: normalizeList(geoAllowlistRaw, true).valueSet,
-    geoBlocklist: normalizeList(geoBlocklistRaw, true).valueSet,
-  };
-  if (configKey) cacheState.ProxyAccessRuleProfileCache.set(configKey, profile);
-  return profile;
 }
 //#endregion
 //#region worker/features/nodes/node-mutation-methods.js
@@ -21941,14 +13265,14 @@ function defineNodeRepositoryMethods(dependencies = {}, kernel = {}) {
           : Math.max(0, nowMs() - startedAt),
         methodUsed:
           result.methodUsed === "HEAD" || result.methodUsed === "GET" ? result.methodUsed : null,
-        probePath: String(result.probePath || DEFAULT_NODE_LINE_HEAD_PROBE_PATH$1),
+        probePath: String(result.probePath || DEFAULT_NODE_LINE_HEAD_PROBE_PATH),
       });
       const targetRecord = createTargetRecord(String(target || "").trim());
       if (!targetRecord) return buildResult({ reason: "invalid_target" });
       let forbidden = null;
       let failure = null;
       const probeCandidates = buildProbeUrlCandidates(targetRecord, [
-        DEFAULT_NODE_LINE_HEAD_PROBE_PATH$1,
+        DEFAULT_NODE_LINE_HEAD_PROBE_PATH,
         FALLBACK_NODE_LINE_HEAD_PROBE_PATH,
       ]);
       if (!probeCandidates.length) return buildResult({ reason: "invalid_target" });
@@ -22196,399 +13520,6 @@ function defineDatabaseNodeServiceMethods(dependencies = {}, kernel = {}) {
     ...defineNodeMutationMethods(dependencies, kernel),
     ...defineNodeRepositoryMethods(dependencies, kernel),
   };
-}
-//#endregion
-//#region worker/features/observability/log-query-planner.js
-var LOGS_FTS_TABLE = "proxy_logs_fts";
-function buildLogQueryPlanner(dependencies = {}) {
-  const planner = {
-    buildResponse(payload = {}) {
-      return jsonResponse(payload);
-    },
-    buildRange(startTs, endTs) {
-      return {
-        startDate: new Date(startTs).toISOString(),
-        endDate: new Date(endTs).toISOString(),
-      };
-    },
-    normalizeRequest(data = {}) {
-      const { page = 1, pageSize = 50, filters = {} } = data;
-      const safePage = Math.max(1, parseInt(page, 10) || 1);
-      const safePageSize = Math.min(200, Math.max(1, parseInt(pageSize, 10) || 50));
-      const requestedPaginationMode = String(data?.paginationMode || "")
-        .trim()
-        .toLowerCase();
-      const requestedPageCursor = normalizeLogPageCursor(data?.pageCursor);
-      const useSeekPagination =
-        requestedPaginationMode !== "offset" && (safePage === 1 || !!requestedPageCursor);
-      const offset = (safePage - 1) * safePageSize;
-      const now = Date.now();
-      const defaultWindowMs = Config.Defaults.LogQueryDefaultDays * 24 * 60 * 60 * 1e3;
-      const parseStartDate = (value) => {
-        if (!value) return null;
-        const ts = new Date(String(value)).getTime();
-        return Number.isFinite(ts) ? ts : null;
-      };
-      const parseEndDate = (value) => {
-        if (!value) return null;
-        const ts = /* @__PURE__ */ new Date(String(value) + "T23:59:59.999").getTime();
-        return Number.isFinite(ts) ? ts : null;
-      };
-      let startTs = parseStartDate(filters.startDate);
-      let endTs = parseEndDate(filters.endDate);
-      if (!Number.isFinite(endTs)) endTs = now;
-      if (!Number.isFinite(startTs)) startTs = Math.max(0, endTs - defaultWindowMs);
-      // oxlint-disable-next-line no-self-assign -- array destructuring swap, not a self-assignment
-      if (startTs > endTs) [startTs, endTs] = [Math.max(0, endTs - defaultWindowMs), endTs];
-      return {
-        filters,
-        safePage,
-        safePageSize,
-        requestedPageCursor,
-        useSeekPagination,
-        offset,
-        startTs,
-        endTs,
-      };
-    },
-    resolveSearch(filters = {}, runtimeConfig = {}, logReadiness = {}) {
-      const requestedSearchMode = String(filters.searchMode || "")
-        .trim()
-        .toLowerCase();
-      const searchModeExplicitlyRequested =
-        requestedSearchMode === "fts" || requestedSearchMode === "like";
-      let effectiveSearchMode = normalizeLogSearchMode(
-        filters.searchMode || runtimeConfig.logSearchMode,
-      );
-      let searchFallbackReason = "";
-      if (effectiveSearchMode === "fts" && logReadiness.ftsReady !== true) {
-        if (searchModeExplicitlyRequested)
-          return {
-            errorResponse: jsonError(
-              "LOG_FTS_NOT_READY",
-              "FTS5 虚拟表尚未初始化，请先点击“初始化日志表”",
-              400,
-              {
-                searchMode: "fts",
-                effectiveSearchMode: "fts",
-                searchFallbackReason: "",
-              },
-            ),
-          };
-        effectiveSearchMode = "like";
-        searchFallbackReason = "fts_not_ready";
-      }
-      return {
-        effectiveSearchMode,
-        searchFallbackReason,
-      };
-    },
-    buildBasePayload(requestState = {}, logReadiness = {}, payload = {}) {
-      return {
-        page: requestState.safePage,
-        pageSize: requestState.safePageSize,
-        paginationMode: requestState.useSeekPagination ? "seek" : "offset",
-        pageCursor: requestState.requestedPageCursor,
-        revisions: { logsRevision: logReadiness.revision },
-        range: planner.buildRange(requestState.startTs, requestState.endTs),
-        ...payload,
-      };
-    },
-    buildDisabledResponse(
-      requestState = {},
-      logReadiness = {},
-      effectiveSearchMode = "",
-      searchFallbackReason = "",
-    ) {
-      return planner.buildResponse(
-        planner.buildBasePayload(requestState, logReadiness, {
-          logs: [],
-          total: 0,
-          totalPages: 1,
-          searchMode: effectiveSearchMode,
-          effectiveSearchMode,
-          searchFallbackReason,
-          totalExact: true,
-          hasPrevPage: false,
-          hasNextPage: false,
-          nextCursor: null,
-          disabled: true,
-        }),
-      );
-    },
-    buildSuccessResponse(requestState = {}, logReadiness = {}, payload = {}) {
-      return planner.buildResponse(
-        planner.buildBasePayload(requestState, logReadiness, {
-          logs: payload.logs,
-          total: payload.total,
-          totalPages: payload.totalPages,
-          searchMode: payload.searchMode,
-          effectiveSearchMode: payload.effectiveSearchMode,
-          searchFallbackReason: payload.searchFallbackReason,
-          totalExact: requestState.useSeekPagination !== true,
-          hasPrevPage: payload.hasPrevPage,
-          hasNextPage: payload.hasNextPage,
-          nextCursor: payload.nextCursor,
-        }),
-      );
-    },
-    buildDisplayState(runtimeConfig = {}) {
-      return {
-        displayClientIp: runtimeConfig.logDisplayClientIp !== false,
-        displayColo: runtimeConfig.logDisplayColo !== false,
-        displayUa: runtimeConfig.logDisplayUa !== false,
-      };
-    },
-    buildSqlPlan(filters = {}, requestState = {}, runtimeConfig = {}, effectiveSearchMode = "") {
-      const { startTs, endTs } = requestState;
-      const displayState = planner.buildDisplayState(runtimeConfig);
-      const requestGroup = normalizeLogRequestGroupFilter(filters.requestGroup);
-      const statusGroup = normalizeLogStatusGroupFilter(filters.statusGroup);
-      const whereClause = ["proxy_logs.timestamp >= ?", "proxy_logs.timestamp <= ?"];
-      /** @type {(number | string)[]} */
-      const params = [startTs, endTs];
-      const append = (clause, ...nextParams) => {
-        whereClause.push(clause);
-        if (nextParams.length > 0) params.push(...nextParams);
-      };
-      const lowerRequestPath = "LOWER(proxy_logs.request_path)";
-      const keyword = String(filters.keyword || "").trim();
-      let useFtsKeyword = false;
-      if (keyword) {
-        const maxKeywordWindowMs = Config.Defaults.LogKeywordMaxWindowDays * 24 * 60 * 60 * 1e3;
-        if (endTs - startTs > maxKeywordWindowMs)
-          return {
-            errorResponse: jsonError(
-              "LOG_QUERY_RANGE_TOO_WIDE",
-              `关键词搜索必须限制在 ${Config.Defaults.LogKeywordMaxWindowDays} 天内`,
-              400,
-              { maxWindowDays: Config.Defaults.LogKeywordMaxWindowDays },
-            ),
-          };
-        if (/^\d{3}$/.test(keyword)) append("proxy_logs.status_code = ?", Number(keyword));
-        else if (isLikelyIpAddress(keyword) || isLikelyColoCode(keyword)) {
-          const exactClauses = [];
-          const exactParams = [];
-          if (displayState.displayClientIp) {
-            exactClauses.push("proxy_logs.client_ip = ?");
-            exactParams.push(keyword);
-          }
-          if (displayState.displayColo) {
-            const coloKeyword = isLikelyColoCode(keyword) ? keyword.toUpperCase() : keyword;
-            exactClauses.push("COALESCE(proxy_logs.inbound_colo, proxy_logs.inbound_ip, '') = ?");
-            exactParams.push(coloKeyword);
-            exactClauses.push("COALESCE(proxy_logs.outbound_colo, proxy_logs.outbound_ip, '') = ?");
-            exactParams.push(coloKeyword);
-          }
-          append(exactClauses.length ? `(${exactClauses.join(" OR ")})` : "1 = 0", ...exactParams);
-        } else if (effectiveSearchMode === "fts") {
-          append(`${LOGS_FTS_TABLE} MATCH ?`, buildFtsMatchQuery(keyword));
-          useFtsKeyword = true;
-        } else {
-          const likeKeyword = `%${escapeSqlLike(keyword)}%`;
-          if (getUtf8ByteLength(likeKeyword) > D1_LIKE_PATTERN_MAX_BYTES)
-            return {
-              errorResponse: jsonError("LOG_QUERY_KEYWORD_TOO_LONG", "LIKE 搜索关键词过长", 400, {
-                maxPatternBytes: D1_LIKE_PATTERN_MAX_BYTES,
-              }),
-            };
-          const likeClauses = [
-            "proxy_logs.node_name LIKE ? ESCAPE '\\'",
-            "proxy_logs.request_path LIKE ? ESCAPE '\\'",
-            "proxy_logs.detail_json LIKE ? ESCAPE '\\'",
-          ];
-          params.push(likeKeyword, likeKeyword, likeKeyword);
-          if (displayState.displayClientIp) {
-            likeClauses.push("proxy_logs.client_ip LIKE ? ESCAPE '\\'");
-            params.push(likeKeyword);
-          }
-          if (displayState.displayUa) {
-            likeClauses.push("proxy_logs.user_agent LIKE ? ESCAPE '\\'");
-            params.push(likeKeyword);
-          }
-          likeClauses.push("proxy_logs.error_detail LIKE ? ESCAPE '\\'");
-          params.push(likeKeyword);
-          append(`(${likeClauses.join(" OR ")})`);
-        }
-      }
-      if (filters.category) append("proxy_logs.category = ?", String(filters.category));
-      if (requestGroup === "playback_info") {
-        append("proxy_logs.category = ?", "api");
-        append(
-          `(${lowerRequestPath} LIKE ? ESCAPE '\\' OR ${lowerRequestPath} LIKE ? ESCAPE '\\')`,
-          "%/playbackinfo%",
-          "%/sessions/playing%",
-        );
-      } else if (requestGroup === "image") append("proxy_logs.category = ?", "image");
-      else if (requestGroup === "api") {
-        append("proxy_logs.category = ?", "api");
-        append(`${lowerRequestPath} NOT LIKE ? ESCAPE '\\'`, "%/playbackinfo%");
-        append(`${lowerRequestPath} NOT LIKE ? ESCAPE '\\'`, "%/sessions/playing%");
-        append(`${lowerRequestPath} NOT LIKE ? ESCAPE '\\'`, "%/users/authenticate%");
-      } else if (requestGroup === "auth") {
-        append("proxy_logs.category = ?", "api");
-        append(`${lowerRequestPath} LIKE ? ESCAPE '\\'`, "%/users/authenticate%");
-      }
-      if (statusGroup === "4xx")
-        append("proxy_logs.status_code >= ? AND proxy_logs.status_code < ?", 400, 500);
-      else if (statusGroup === "5xx")
-        append("proxy_logs.status_code >= ? AND proxy_logs.status_code < ?", 500, 600);
-      const deliveryModeFilter = normalizeLogDeliveryModeFilter(filters.deliveryMode || "");
-      if (deliveryModeFilter) {
-        const deliveryModeExpr =
-          "LOWER(COALESCE(CAST(json_extract(proxy_logs.detail_json, '$.deliveryMode') AS TEXT), ''))";
-        const legacyPatterns =
-          deliveryModeFilter === "direct"
-            ? ["Direct=entry_307", "Redirect=client_redirect"]
-            : ["Redirect=proxied_follow", "Flow=managed", "Flow=passthrough"];
-        append(
-          `(
-          ${deliveryModeExpr} = ?
-          OR (
-            COALESCE(proxy_logs.detail_json, '') = ''
-            AND (${legacyPatterns.map(() => "proxy_logs.error_detail LIKE ? ESCAPE '\\'").join(" OR ")})
-          )
-        )`,
-          deliveryModeFilter,
-          ...legacyPatterns.map((pattern) => `%${escapeSqlLike(pattern)}%`),
-        );
-      }
-      const protocolFailureReasonFilter = normalizeProtocolFailureReason(
-        filters.protocolFailureReason || "",
-      );
-      if (protocolFailureReasonFilter)
-        append(
-          `(
-          LOWER(COALESCE(CAST(json_extract(proxy_logs.detail_json, '$.protocolFailureReason') AS TEXT), '')) = ?
-          OR (
-            COALESCE(proxy_logs.detail_json, '') = ''
-            AND proxy_logs.error_detail LIKE ? ESCAPE '\\'
-          )
-        )`,
-          protocolFailureReasonFilter,
-          `%${escapeSqlLike(protocolFailureReasonFilter)}%`,
-        );
-      if (filters.playbackMode) {
-        const legacyPlaybackMode = String(filters.playbackMode || "").trim();
-        if (!normalizeLogDeliveryModeFilter(legacyPlaybackMode))
-          append(
-            "proxy_logs.error_detail LIKE ? ESCAPE '\\'",
-            `%${escapeSqlLike(`Playback=${legacyPlaybackMode}`)}%`,
-          );
-      }
-      const fromClause = useFtsKeyword
-        ? `FROM proxy_logs INNER JOIN ${LOGS_FTS_TABLE} ON ${LOGS_FTS_TABLE}.rowid = proxy_logs.id`
-        : "FROM proxy_logs";
-      const selectClause = `SELECT proxy_logs.*,
-          ${displayState.displayClientIp ? "NULLIF(proxy_logs.client_ip, '') AS client_ip" : "NULL AS client_ip"},
-          ${displayState.displayColo ? "COALESCE(proxy_logs.inbound_colo, proxy_logs.inbound_ip, proxy_logs.client_ip, '') AS inbound_colo,\n        COALESCE(proxy_logs.outbound_colo, proxy_logs.outbound_ip, '') AS outbound_colo" : "'' AS inbound_colo,\n        '' AS outbound_colo"},
-          ${displayState.displayUa ? "proxy_logs.user_agent AS user_agent" : "NULL AS user_agent"},
-          proxy_logs.detail_json AS detail_json`;
-      return {
-        searchMode: effectiveSearchMode,
-        useFtsKeyword,
-        whereClause,
-        params,
-        fromClause,
-        selectClause,
-        orderByClause: "ORDER BY proxy_logs.timestamp DESC, proxy_logs.id DESC",
-      };
-    },
-    async executeSqlPlan(db, requestState = {}, sqlPlan = {}) {
-      const { safePage, safePageSize, requestedPageCursor, useSeekPagination, offset } =
-        requestState;
-      const {
-        whereClause = [],
-        params = [],
-        fromClause = "",
-        selectClause = "",
-        orderByClause = "",
-        useFtsKeyword = false,
-        searchMode = "",
-      } = sqlPlan;
-      const where = "WHERE " + whereClause.join(" AND ");
-      let total = 0;
-      let totalPages = 1;
-      let hasPrevPage = safePage > 1;
-      let hasNextPage = false;
-      let nextCursor = null;
-      let logs = [];
-      try {
-        if (useSeekPagination) {
-          const pagedWhereClause = whereClause.slice();
-          const pagedParams = params.slice();
-          if (requestedPageCursor) {
-            pagedWhereClause.push(
-              "(proxy_logs.timestamp < ? OR (proxy_logs.timestamp = ? AND proxy_logs.id < ?))",
-            );
-            pagedParams.push(
-              requestedPageCursor.timestamp,
-              requestedPageCursor.timestamp,
-              requestedPageCursor.id,
-            );
-          }
-          const pagedWhere = "WHERE " + pagedWhereClause.join(" AND ");
-          const logsResult = await db
-            .prepare(`${selectClause} ${fromClause} ${pagedWhere} ${orderByClause} LIMIT ?`)
-            .bind(...pagedParams, safePageSize + 1)
-            .all();
-          const rawRows = Array.isArray(logsResult?.results) ? logsResult.results : [];
-          hasNextPage = rawRows.length > safePageSize;
-          logs = hasNextPage ? rawRows.slice(0, safePageSize) : rawRows;
-          nextCursor = hasNextPage ? buildLogPageCursorFromRow(logs[logs.length - 1]) : null;
-          total = null;
-          totalPages = hasNextPage ? safePage + 1 : safePage;
-        } else {
-          total =
-            (
-              await db
-                .prepare(`SELECT COUNT(*) as total ${fromClause} ${where}`)
-                .bind(...params)
-                .first()
-            )?.total || 0;
-          const logsResult = await db
-            .prepare(`${selectClause} ${fromClause} ${where} ${orderByClause} LIMIT ? OFFSET ?`)
-            .bind(...params, safePageSize, offset)
-            .all();
-          logs = Array.isArray(logsResult?.results) ? logsResult.results : [];
-          totalPages = Math.ceil(total / safePageSize) || 1;
-          hasPrevPage = safePage > 1;
-          hasNextPage = safePage < totalPages;
-        }
-      } catch (error) {
-        const message = String(error?.message || error || "");
-        if (useFtsKeyword && /no such table:\s*proxy_logs_fts/i.test(message))
-          return {
-            errorResponse: jsonError(
-              "LOG_FTS_NOT_READY",
-              "FTS5 虚拟表尚未初始化，请先点击“初始化日志表”",
-              400,
-              { searchMode },
-            ),
-          };
-        if (useFtsKeyword && /fts5/i.test(message))
-          return {
-            errorResponse: jsonError(
-              "LOG_FTS_QUERY_INVALID",
-              "FTS 查询语法无效，请检查引号、布尔表达式或前缀写法",
-              400,
-              { detail: message },
-            ),
-          };
-        throw error;
-      }
-      return {
-        logs,
-        total,
-        totalPages,
-        hasPrevPage,
-        hasNextPage,
-        nextCursor,
-        searchMode,
-      };
-    },
-  };
-  return planner;
 }
 //#endregion
 //#region worker/features/observability/logger.js
@@ -22950,21 +13881,6 @@ function defineDatabaseStatusMethods(dependencies = {}) {
         return null;
       }
     },
-    async getOpsStatusPayloadFromDbStrict(db, scope) {
-      if (!db || !scope) throw new Error("D1 status scope is not configured");
-      if (!(await statusPersistence.ensureSysStatusTable(db))) {
-        const error = /* @__PURE__ */ new Error("D1 sys_status table is unavailable");
-        error.code = "D1_COMPATIBILITY_REQUIRED";
-        error.status = 409;
-        throw error;
-      }
-      const row = await db
-        .prepare(`SELECT payload FROM ${SYS_STATUS_TABLE} WHERE scope = ? LIMIT 1`)
-        .bind(scope)
-        .first();
-      if (!row?.payload) return null;
-      return typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload;
-    },
     async putOpsStatusPayloadToDb(db, scope, payload, updatedAtMs) {
       if (!db || !scope || !payload || typeof payload !== "object") return false;
       if (!(await statusPersistence.ensureSysStatusTable(db))) return false;
@@ -22993,11 +13909,6 @@ function defineDatabaseStatusMethods(dependencies = {}) {
       return mergeStatusPatch(
         root,
         shadowPatch && typeof shadowPatch === "object" ? shadowPatch : {},
-      );
-    },
-    async getOpsStatusRoot(envOrStore) {
-      return statusMethods.getOpsStatusRootFromStores(
-        statusPersistence.resolveOpsStatusStores(envOrStore),
       );
     },
     async getOpsStatusSectionFromStores(stores, sectionName) {
@@ -23272,15 +14183,6 @@ function defineDatabaseStatusMethods(dependencies = {}) {
           backend: "d1",
         };
       }
-    },
-    async tryAcquireScheduledLease(envOrStore, options = {}) {
-      const stores = statusMethods.resolveScheduledLeaseStores(envOrStore);
-      if (stores.db) return await statusMethods.tryAcquireScheduledLeaseWithDb(stores.db, options);
-      return {
-        acquired: false,
-        reason: "db_not_configured",
-        backend: "d1",
-      };
     },
     async renewScheduledLeaseWithDb(db, token, leaseMs, options = {}) {
       if (!db || !token) return null;
@@ -25287,22 +16189,14 @@ function defineProxyDiagnosticMethods(dependencies = {}, kernel = {}) {
       return parts.join(" | ");
     },
     buildRuntimeDiagnosticDetail(execution) {
-      return kernel.appendLogDiagnosticDetail(
-        kernel.appendLogDiagnosticDetail(
-          kernel.appendLogDiagnosticDetail(
-            kernel.appendLogDiagnosticDetail(
-              kernel.buildTargetHotCacheDiagnosticDetail(execution),
-              kernel.buildPlaybackInfoCacheDiagnosticDetail(execution),
-            ),
-            kernel.buildFailoverDiagnosticDetail(execution),
-          ),
-          kernel.buildPlaybackUrlDiagnosticDetail(execution),
-        ),
-        kernel.appendLogDiagnosticDetail(
-          kernel.buildProgressRelayDiagnosticDetail(execution),
-          kernel.buildRouteContextDiagnosticDetail(execution),
-        ),
-      );
+      return [
+        kernel.buildTargetHotCacheDiagnosticDetail(execution),
+        kernel.buildPlaybackInfoCacheDiagnosticDetail(execution),
+        kernel.buildFailoverDiagnosticDetail(execution),
+        kernel.buildPlaybackUrlDiagnosticDetail(execution),
+        kernel.buildProgressRelayDiagnosticDetail(execution),
+        kernel.buildRouteContextDiagnosticDetail(execution),
+      ].reduce((acc, part) => kernel.appendLogDiagnosticDetail(acc, part), "");
     },
     buildProgressRelayDiagnosticDetail(execution) {
       if (execution?.requestTraits?.isPlaybackSessionControlRequest !== true) return "";
@@ -27961,6 +18855,27 @@ function defineProxyLifecycleMethods(dependencies = {}, kernel = {}) {
 //#region worker/features/proxy/routing/decision-methods.js
 function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
   const { nodeRepository } = dependencies;
+  const makeEntryDecision = (directReason = "") =>
+    kernel.buildRoutingDecision(
+      directReason
+        ? {
+            phase: "entry",
+            action: "DIRECT",
+            dataPlaneMode: "entry_direct",
+            reason: directReason,
+            traceAction: "direct",
+            redirectStatus: 307,
+            traceLabel: directReason,
+          }
+        : {
+            phase: "entry",
+            action: "PROXY",
+            dataPlaneMode: "worker_proxy",
+            reason: "worker_proxy",
+            traceAction: "proxy",
+            traceLabel: "worker_proxy",
+          },
+    );
   return {
     resolveCorsOrigin(currentConfig, request) {
       const reqOrigin = request.headers.get("Origin");
@@ -28129,55 +19044,24 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
       };
     },
     buildLegacyEntryRoutingDecision(requestTraits = {}) {
-      if (requestTraits.legacyEntryOffloadEnabled === true) {
-        const directReason =
-          String(requestTraits.legacyEntryOffloadReason || "entry_direct").trim() || "entry_direct";
-        return kernel.buildRoutingDecision({
-          phase: "entry",
-          action: "DIRECT",
-          dataPlaneMode: "entry_direct",
-          reason: directReason,
-          traceAction: "direct",
-          redirectStatus: 307,
-          traceLabel: directReason,
-        });
-      }
-      return kernel.buildRoutingDecision({
-        phase: "entry",
-        action: "PROXY",
-        dataPlaneMode: "worker_proxy",
-        reason: "worker_proxy",
-        traceAction: "proxy",
-        traceLabel: "worker_proxy",
-      });
+      return makeEntryDecision(
+        requestTraits.legacyEntryOffloadEnabled === true
+          ? String(requestTraits.legacyEntryOffloadReason || "entry_direct").trim() ||
+              "entry_direct"
+          : "",
+      );
     },
     buildSimplifiedEntryRoutingDecision(context = {}) {
       const requestTraits = context.requestTraits || {};
-      const directReason = requestTraits.nodeDirectMedia
-        ? "entry_direct_media"
-        : requestTraits.directStaticAssets
-          ? "entry_direct_static_asset"
-          : requestTraits.directHlsDash
-            ? "entry_direct_hls_dash"
-            : "";
-      if (directReason)
-        return kernel.buildRoutingDecision({
-          phase: "entry",
-          action: "DIRECT",
-          dataPlaneMode: "entry_direct",
-          reason: directReason,
-          traceAction: "direct",
-          redirectStatus: 307,
-          traceLabel: directReason,
-        });
-      return kernel.buildRoutingDecision({
-        phase: "entry",
-        action: "PROXY",
-        dataPlaneMode: "worker_proxy",
-        reason: "worker_proxy",
-        traceAction: "proxy",
-        traceLabel: "worker_proxy",
-      });
+      return makeEntryDecision(
+        requestTraits.nodeDirectMedia
+          ? "entry_direct_media"
+          : requestTraits.directStaticAssets
+            ? "entry_direct_static_asset"
+            : requestTraits.directHlsDash
+              ? "entry_direct_hls_dash"
+              : "",
+      );
     },
     getRoutingDecision(context = {}) {
       const phase = String(context.phase || "")
@@ -29373,7 +20257,8 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
       const realClientIpHeaderMode = getRealClientIpHeaderMode(
         options.effectiveRealClientIpMode || node.realClientIpMode,
       );
-      if (realClientIpHeaderMode === "none")
+      // disable 与仅保留 X-Real-IP 都必须剥离 CF-* 及常见代理来源头，避免只删了 X-Forwarded-For 仍泄露大陆来源头。
+      if (realClientIpHeaderMode === "none" || realClientIpHeaderMode === "real-ip-only")
         DROP_REAL_CLIENT_IP_DISABLE_HEADER_SET.forEach((h) => newHeaders.delete(h));
       if (realClientIpHeaderMode === "full" || realClientIpHeaderMode === "real-ip-only")
         newHeaders.set("X-Real-IP", clientIp);
@@ -29869,17 +20754,18 @@ function buildNodeProxyWorkflow({ configReader, nodeRepository, logger, cachePor
     cachePort,
     fetchPort,
   });
-  return Object.freeze({
-    handle: (...args) => internals.handle(...args),
-    testingSupport: internals,
-  });
+  return Object.freeze(
+    import.meta.env?.WORKER_PRODUCTION === true
+      ? { handle: (...args) => internals.handle(...args) }
+      : { handle: (...args) => internals.handle(...args), testingSupport: internals },
+  );
 }
 //#endregion
 //#region worker/features/storage/d1/analytics-stats-methods.js
 function defineAnalyticsStatsMethods(dependencies = {}, kernel = {}) {
   return {
     getStatsBucketParts(timestampMs, utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes) {
-      const context = buildOffsetClockParts(Number(timestampMs) || 0, utcOffsetMinutes);
+      const context = buildScheduleLocalContext(Number(timestampMs) || 0, utcOffsetMinutes);
       return {
         bucketDate: context.dateKey,
         bucketHour: context.hour,
@@ -29911,12 +20797,6 @@ function defineAnalyticsStatsMethods(dependencies = {}, kernel = {}) {
           return String(left.bucketDate).localeCompare(String(right.bucketDate));
         return Number(left.bucketHour) - Number(right.bucketHour);
       });
-    },
-    async incrementStatsHourly(db, entries = [], options = {}) {
-      if (!db || !(await kernel.hasStatsHourlyTable(db))) return false;
-      const rows = kernel.summarizeStatsHourlyEntries(entries, options);
-      if (!rows.length) return true;
-      return await kernel.upsertStatsHourlyBuckets(db, rows, options);
     },
     async upsertStatsHourlyBuckets(db, aggregatedBuckets = [], options = {}) {
       if (!db || !(await kernel.hasStatsHourlyTable(db))) return false;
@@ -29974,17 +20854,6 @@ function defineAnalyticsStatsMethods(dependencies = {}, kernel = {}) {
       } catch {
         return [];
       }
-    },
-    async rebuildStatsHourlyForDate(db, options = {}) {
-      if (!db) return false;
-      const bucketDate = String(options.bucketDate || "").trim();
-      if (!bucketDate) return false;
-      await kernel.ensureStatsHourlySchema(db);
-      await db
-        .prepare(`DELETE FROM ${kernel.STATS_HOURLY_TABLE} WHERE bucket_date = ?`)
-        .bind(bucketDate)
-        .run();
-      return true;
     },
     async rebuildStatsHourlyWindow(db, options = {}) {
       if (!db) return false;
@@ -30113,15 +20982,13 @@ function defineAnalyticsStatsMethods(dependencies = {}, kernel = {}) {
           rebuilt: false,
           recreated: false,
         };
-      if (readiness.tableReady && !forceRecreate) {
-        const error = /* @__PURE__ */ new Error(
+      if (readiness.tableReady && !forceRecreate)
+        throw createStructuredConfigError(
+          "D1_SCHEMA_INCOMPATIBLE",
           "Existing FTS schema does not match the current contract",
+          409,
+          { phase: "fts_preflight" },
         );
-        error.code = "D1_SCHEMA_INCOMPATIBLE";
-        error.status = 409;
-        error.details = { phase: "fts_preflight" };
-        throw error;
-      }
       let recreated = false;
       let droppedTriggers = 0;
       if (forceRecreate) {
@@ -30279,22 +21146,6 @@ function defineAnalyticsDnsMethods(dependencies = {}, kernel = {}) {
         ctx,
       );
     },
-    async getDnsIpPoolItems(db) {
-      if (!db) return [];
-      await kernel.ensureDnsIpWorkspaceSchema(db);
-      try {
-        const result = await db
-          .prepare(`SELECT id, ip, ip_type, source_kind, source_label, line_label, remark, created_at, updated_at
-              FROM ${kernel.DNS_IP_POOL_ITEMS_TABLE}
-              ORDER BY updated_at DESC, ip ASC`)
-          .all();
-        return (Array.isArray(result?.results) ? result.results : [])
-          .map((row) => normalizeDnsIpPoolItemRecord(row))
-          .filter(Boolean);
-      } catch {
-        return [];
-      }
-    },
     async upsertDnsIpPoolItems(db, items = [], options = {}) {
       if (!db) return [];
       await kernel.ensureDnsIpWorkspaceSchema(db);
@@ -30396,18 +21247,6 @@ function defineAnalyticsDnsMethods(dependencies = {}, kernel = {}) {
         return [];
       }
     },
-    async getDnsIpPoolSourcesFromDbStrict(db) {
-      if (!db) throw new Error("D1 not configured");
-      await kernel.ensureDnsIpWorkspaceSchema(db);
-      const result = await db
-        .prepare(`SELECT id, name, url, source_type, domain, source_kind, preset_id, builtin_id, enabled, sort_order, ip_limit, last_fetch_at, last_fetch_status, last_fetch_count, created_at, updated_at
-            FROM ${kernel.DNS_IP_POOL_SOURCES_TABLE}
-            ORDER BY sort_order ASC, updated_at ASC`)
-        .all();
-      return (Array.isArray(result?.results) ? result.results : [])
-        .map((row, index) => normalizeDnsIpPoolSourceRecord(row, index))
-        .filter((source) => hasDnsIpPoolSourceTarget(source));
-    },
     async getDnsIpPoolSources(envOrStore) {
       const db = kernel.resolveOpsStatusStores(envOrStore)?.db || null;
       return await kernel.getDnsIpPoolSourcesFromDb(db);
@@ -30473,24 +21312,6 @@ function defineAnalyticsDnsMethods(dependencies = {}, kernel = {}) {
       }
       await db.batch(statements);
       return normalizedSources;
-    },
-    async updateDnsIpPoolSourceFetchState(db, sourceId = "", patch = {}) {
-      if (!db || !sourceId) return false;
-      await kernel.ensureDnsIpWorkspaceSchema(db);
-      const updatedAt = /* @__PURE__ */ new Date().toISOString();
-      await db
-        .prepare(`UPDATE ${kernel.DNS_IP_POOL_SOURCES_TABLE}
-            SET last_fetch_at = ?, last_fetch_status = ?, last_fetch_count = ?, updated_at = ?
-            WHERE id = ?`)
-        .bind(
-          String(patch.lastFetchAt || updatedAt),
-          String(patch.lastFetchStatus || ""),
-          Math.max(0, Number(patch.lastFetchCount) || 0),
-          updatedAt,
-          String(sourceId),
-        )
-        .run();
-      return true;
     },
     async getDnsIpPoolFetchCacheEntry(db, signature = "") {
       if (!db || !signature) return null;
@@ -31351,6 +22172,80 @@ function defineAnalyticsCacheMethods(dependencies = {}, kernel = {}) {
 }
 //#endregion
 //#region worker/features/storage/d1/analytics-dashboard-methods.js
+async function readCfDailyTrafficArchiveBytes(kv, zoneId, dateKey) {
+  if (!kv || typeof kv.get !== "function" || !dateKey) return null;
+  const cacheKey = makeCfDailyTrafficKvKey(zoneId, dateKey);
+  try {
+    const raw = await kv.get(cacheKey, { type: "json" });
+    const bytes = Number(raw?.bytes);
+    return Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
+  } catch (error) {
+    logRuntimeFailure("dashboard.daily_traffic_archive_read_failed", error, { cacheKey });
+    return null;
+  }
+}
+async function writeCfDailyTrafficArchiveBytes(
+  kv,
+  zoneId,
+  { dateKey = "", bytes = 0, dayEndTs = 0 } = {},
+) {
+  if (!kv || typeof kv.put !== "function" || !dateKey) return false;
+  const cacheKey = makeCfDailyTrafficKvKey(zoneId, dateKey);
+  try {
+    await kv.put(
+      cacheKey,
+      JSON.stringify({
+        bytes: Math.max(0, Number(bytes) || 0),
+        dateKey,
+        dayEndTs: Math.max(0, Number(dayEndTs) || 0),
+      }),
+      { expirationTtl: CF_DAILY_TRAFFIC_ARCHIVE_TTL_SECONDS },
+    );
+    return true;
+  } catch (error) {
+    logRuntimeFailure("dashboard.daily_traffic_archive_write_failed", error, { cacheKey });
+    return false;
+  }
+}
+function buildCloudflareQuotaCardPayload({
+  title,
+  profile,
+  planState = {},
+  usageState = {},
+  resourceTitle,
+  resourceLabel,
+  leadingDetails = [],
+  capacityNote = "",
+  metrics = [],
+  nowTimestamp = nowMs(),
+}) {
+  const staleScopes = [
+    planState?.stale === true ? "计划信息" : "",
+    usageState?.stale === true ? "实时指标" : "",
+  ].filter(Boolean);
+  const exceededLabels = collectCloudflareQuotaExceededMetricLabels(metrics);
+  const detailParts = [
+    staleScopes.length > 0 ? `${staleScopes.join("、")} 使用 stale cache` : "",
+    ...leadingDetails,
+    `${resourceTitle}：${resourceLabel}`,
+    formatCloudflareCacheAgeText(usageState?.cachedAt, nowTimestamp),
+    capacityNote,
+    exceededLabels.length > 0 ? `超额项目：${exceededLabels.join("、")}（进度条按 100% 封顶）` : "",
+    usageState?.error
+      ? `Cloudflare 详情：${trimCloudflareRuntimeErrorMessage(usageState.error)}`
+      : "",
+  ].filter(Boolean);
+  return buildCloudflareRuntimeQuotaCardPayload({
+    title,
+    status: staleScopes.length > 0 ? "partial_failure" : "success",
+    summary: `${profile.planLabel} 计划 · ${profile.periodLabel}配额`,
+    detail: detailParts.join("；"),
+    planLabel: profile.planLabel,
+    periodLabel: profile.periodLabel,
+    resourceLabel,
+    metrics,
+  });
+}
 function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
   return {
     buildCloudflareKvQuotaCard({
@@ -31369,62 +22264,45 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
           namespaceId ||
           "未命名 Namespace",
       ).trim();
-      const metrics = [
-        buildCloudflareQuotaMetricRow({
-          key: "read",
-          label: "读",
-          used: usagePayload.readCount,
-          limit: profile.kv.read,
-          kind: "count",
-        }),
-        buildCloudflareQuotaMetricRow({
-          key: "write",
-          label: "写",
-          used: usagePayload.writeCount,
-          limit: profile.kv.write,
-          kind: "count",
-        }),
-        buildCloudflareQuotaMetricRow({
-          key: "storage",
-          label: "容量",
-          used: usagePayload.storageBytes,
-          limit: profile.kv.storageBytes,
-          kind: "bytes",
-        }),
-      ];
-      const staleScopes = [];
-      if (planState?.stale === true) staleScopes.push("计划信息");
-      if (usageState?.stale === true) staleScopes.push("实时指标");
-      const detailParts = [];
-      if (staleScopes.length > 0) detailParts.push(`${staleScopes.join("、")} 使用 stale cache`);
-      detailParts.push(
-        `delete：${formatCount(usagePayload.deleteCount)} / ${formatCount(profile.kv.delete)}`,
-      );
-      detailParts.push(
-        `list：${formatCount(usagePayload.listCount)} / ${formatCount(profile.kv.list)}`,
-      );
-      detailParts.push(`命名空间：${namespaceTitle}`);
-      const cacheAgeText = formatCloudflareCacheAgeText(usageState?.cachedAt, nowTimestamp);
-      if (cacheAgeText) detailParts.push(cacheAgeText);
-      detailParts.push(
-        profile.planClass === "paid"
-          ? "容量条按 1 GB included quota 展示，PAID 下这是 included quota，不是硬停止线"
-          : "容量条按 1 GB included quota 展示",
-      );
-      const exceededLabels = collectCloudflareQuotaExceededMetricLabels(metrics);
-      if (exceededLabels.length > 0)
-        detailParts.push(`超额项目：${exceededLabels.join("、")}（进度条按 100% 封顶）`);
-      if (usageState?.error)
-        detailParts.push(`Cloudflare 详情：${trimCloudflareRuntimeErrorMessage(usageState.error)}`);
-      return buildCloudflareRuntimeQuotaCardPayload({
+      return buildCloudflareQuotaCardPayload({
         title: "KV",
-        status: staleScopes.length > 0 ? "partial_failure" : "success",
-        summary: `${profile.planLabel} 计划 · ${profile.periodLabel}配额`,
-        detail: detailParts.join("；"),
-        planLabel: profile.planLabel,
-        periodLabel: profile.periodLabel,
+        profile,
+        planState,
+        usageState,
+        resourceTitle: "命名空间",
         resourceLabel: namespaceTitle,
-        metrics,
+        nowTimestamp,
+        leadingDetails: [
+          `delete：${formatCount(usagePayload.deleteCount)} / ${formatCount(profile.kv.delete)}`,
+          `list：${formatCount(usagePayload.listCount)} / ${formatCount(profile.kv.list)}`,
+        ],
+        capacityNote:
+          profile.planClass === "paid"
+            ? "容量条按 1 GB included quota 展示，PAID 下这是 included quota，不是硬停止线"
+            : "容量条按 1 GB included quota 展示",
+        metrics: [
+          buildCloudflareQuotaMetricRow({
+            key: "read",
+            label: "读",
+            used: usagePayload.readCount,
+            limit: profile.kv.read,
+            kind: "count",
+          }),
+          buildCloudflareQuotaMetricRow({
+            key: "write",
+            label: "写",
+            used: usagePayload.writeCount,
+            limit: profile.kv.write,
+            kind: "count",
+          }),
+          buildCloudflareQuotaMetricRow({
+            key: "storage",
+            label: "容量",
+            used: usagePayload.storageBytes,
+            limit: profile.kv.storageBytes,
+            kind: "bytes",
+          }),
+        ],
       });
     },
     buildCloudflareD1QuotaCard({
@@ -31443,55 +22321,41 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
           databaseId ||
           "未命名数据库",
       ).trim();
-      const metrics = [
-        buildCloudflareQuotaMetricRow({
-          key: "rowsRead",
-          label: "读",
-          used: usagePayload.rowsRead,
-          limit: profile.d1.rowsRead,
-          kind: "count",
-        }),
-        buildCloudflareQuotaMetricRow({
-          key: "rowsWritten",
-          label: "写",
-          used: usagePayload.rowsWritten,
-          limit: profile.d1.rowsWritten,
-          kind: "count",
-        }),
-        buildCloudflareQuotaMetricRow({
-          key: "storage",
-          label: "容量",
-          used: usagePayload.fileSizeBytes,
-          limit: profile.d1.storageBytes,
-          kind: "bytes",
-        }),
-      ];
-      const staleScopes = [];
-      if (planState?.stale === true) staleScopes.push("计划信息");
-      if (usageState?.stale === true) staleScopes.push("实时指标");
-      const detailParts = [];
-      if (staleScopes.length > 0) detailParts.push(`${staleScopes.join("、")} 使用 stale cache`);
-      detailParts.push(
-        `SQL 次数：读 ${formatCount(usagePayload.readQueries)} / 写 ${formatCount(usagePayload.writeQueries)}`,
-      );
-      detailParts.push(`数据库：${databaseName}`);
-      const cacheAgeText = formatCloudflareCacheAgeText(usageState?.cachedAt, nowTimestamp);
-      if (cacheAgeText) detailParts.push(cacheAgeText);
-      detailParts.push(`容量条按单库硬上限 ${formatBytes(profile.d1.storageBytes)} 展示`);
-      const exceededLabels = collectCloudflareQuotaExceededMetricLabels(metrics);
-      if (exceededLabels.length > 0)
-        detailParts.push(`超额项目：${exceededLabels.join("、")}（进度条按 100% 封顶）`);
-      if (usageState?.error)
-        detailParts.push(`Cloudflare 详情：${trimCloudflareRuntimeErrorMessage(usageState.error)}`);
-      return buildCloudflareRuntimeQuotaCardPayload({
+      return buildCloudflareQuotaCardPayload({
         title: "D1",
-        status: staleScopes.length > 0 ? "partial_failure" : "success",
-        summary: `${profile.planLabel} 计划 · ${profile.periodLabel}配额`,
-        detail: detailParts.join("；"),
-        planLabel: profile.planLabel,
-        periodLabel: profile.periodLabel,
+        profile,
+        planState,
+        usageState,
+        resourceTitle: "数据库",
         resourceLabel: databaseName,
-        metrics,
+        nowTimestamp,
+        leadingDetails: [
+          `SQL 次数：读 ${formatCount(usagePayload.readQueries)} / 写 ${formatCount(usagePayload.writeQueries)}`,
+        ],
+        capacityNote: `容量条按单库硬上限 ${formatBytes(profile.d1.storageBytes)} 展示`,
+        metrics: [
+          buildCloudflareQuotaMetricRow({
+            key: "rowsRead",
+            label: "读",
+            used: usagePayload.rowsRead,
+            limit: profile.d1.rowsRead,
+            kind: "count",
+          }),
+          buildCloudflareQuotaMetricRow({
+            key: "rowsWritten",
+            label: "写",
+            used: usagePayload.rowsWritten,
+            limit: profile.d1.rowsWritten,
+            kind: "count",
+          }),
+          buildCloudflareQuotaMetricRow({
+            key: "storage",
+            label: "容量",
+            used: usagePayload.fileSizeBytes,
+            limit: profile.d1.storageBytes,
+            kind: "bytes",
+          }),
+        ],
       });
     },
     async buildDashboardD1WriteHotspotPayload(env, options = {}) {
@@ -31539,7 +22403,7 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
         }
       }
       for (let dayIndex = 0; dayIndex < 7; dayIndex += 1) {
-        const dateKey = buildOffsetClockParts(
+        const dateKey = buildScheduleLocalContext(
           startTs + dayIndex * 24 * 60 * 60 * 1e3,
           utcOffsetMinutes,
         ).dateKey;
@@ -31620,7 +22484,7 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
         dayWindows.push({
           startTs,
           endTs: Math.min(monthWindow.endTs, startTs + dayMs - 1),
-          dateKey: buildOffsetClockParts(new Date(startTs), utcOffsetMinutes).dateKey,
+          dateKey: buildScheduleLocalContext(new Date(startTs), utcOffsetMinutes).dateKey,
         });
       let totalBytes = 0;
       let archivedDayCount = 0;
@@ -31715,10 +22579,10 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
       const retentionCutoffTs = nowTimestamp - CF_ZONE_ANALYTICS_RETENTION_DAYS * dayMs;
       let storedCount = 0;
       const errors = [];
-      for (let offsetDays = 1; offsetDays <= CF_DAILY_TRAFFIC_SNAPSHOT_DAYS; offsetDays += 1) {
+      for (let offsetDays = 1; offsetDays <= CF_ZONE_ANALYTICS_RETENTION_DAYS; offsetDays += 1) {
         const startTs = todayWindow.startTs - offsetDays * dayMs;
         const endTs = startTs + dayMs - 1;
-        const dateKey = buildOffsetClockParts(new Date(startTs), utcOffsetMinutes).dateKey;
+        const dateKey = buildScheduleLocalContext(new Date(startTs), utcOffsetMinutes).dateKey;
         if (startTs < retentionCutoffTs) continue;
         if ((await readCfDailyTrafficArchiveBytes(kv, cfZoneId, dateKey)) !== null) continue;
         try {
@@ -31989,7 +22853,7 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
               totalBytes += byteCount;
               const rawHour = item?.dimensions?.datetimeHour;
               if (rawHour && !Number.isNaN(new Date(rawHour).getTime())) {
-                const hour = buildOffsetClockParts(
+                const hour = buildScheduleLocalContext(
                   new Date(rawHour),
                   config.scheduleUtcOffsetMinutes,
                 ).hour;
@@ -32601,6 +23465,171 @@ function defineDatabaseAnalyticsMethods(dependencies = {}, kernel = {}) {
 //#endregion
 //#region worker/features/storage/d1/schema-revision-methods.js
 function defineSchemaRevisionMethods(dependencies = {}, kernel = {}) {
+  const buildD1TableSchemas = () => {
+    const tReq = (name) => [name, "TEXT NOT NULL", "TEXT NOT NULL DEFAULT ''"];
+    const iReq = (name) => [name, "INTEGER NOT NULL", "INTEGER NOT NULL DEFAULT 0"];
+    const jReq = (name) => [name, "TEXT NOT NULL", "TEXT NOT NULL DEFAULT '{}'"];
+    const aReq = (name) => [name, "TEXT NOT NULL", "TEXT NOT NULL DEFAULT '[]'"];
+    return {
+      [kernel.D1_SCHEMA_META_TABLE]: {
+        pk: ["scope"],
+        fixed: { scope: "TEXT PRIMARY KEY" },
+        cols: [
+          iReq("contract_version"),
+          tReq("contract_hash"),
+          tReq("schema_fingerprint"),
+          iReq("schema_cookie"),
+          tReq("last_plan_hash"),
+          tReq("verified_at"),
+          tReq("attestation"),
+          ["migration_owner", "TEXT"],
+          ["lease_expires_at", "INTEGER"],
+        ],
+      },
+      [kernel.SYS_STATUS_TABLE]: {
+        pk: ["scope"],
+        fixed: { scope: "TEXT PRIMARY KEY" },
+        cols: [jReq("payload"), iReq("updated_at")],
+      },
+      [kernel.SCHEDULED_LOCKS_TABLE]: {
+        pk: ["scope"],
+        fixed: { scope: "TEXT PRIMARY KEY" },
+        cols: [
+          tReq("token"),
+          tReq("owner"),
+          iReq("acquired_at"),
+          ["renewed_at", "INTEGER"],
+          iReq("expires_at"),
+        ],
+      },
+      [kernel.AUTH_FAILURES_TABLE]: {
+        pk: ["ip"],
+        fixed: { ip: "TEXT PRIMARY KEY" },
+        cols: [iReq("fail_count"), iReq("expires_at"), iReq("updated_at")],
+      },
+      [kernel.CF_DASH_CACHE_TABLE]: {
+        pk: ["cache_key"],
+        fixed: { cache_key: "TEXT PRIMARY KEY" },
+        cols: [
+          tReq("zone_id"),
+          tReq("bucket_date"),
+          jReq("payload"),
+          iReq("version"),
+          iReq("cached_at"),
+          iReq("expires_at"),
+          iReq("updated_at"),
+        ],
+      },
+      [kernel.CF_RUNTIME_CACHE_TABLE]: {
+        pk: ["cache_key"],
+        fixed: { cache_key: "TEXT PRIMARY KEY" },
+        cols: [
+          tReq("cache_group"),
+          tReq("resource_id"),
+          jReq("payload"),
+          iReq("cached_at"),
+          iReq("expires_at"),
+          iReq("updated_at"),
+        ],
+      },
+      [kernel.DNS_IP_POOL_ITEMS_TABLE]: {
+        pk: ["id"],
+        fixed: { id: "TEXT PRIMARY KEY", ip: "TEXT NOT NULL UNIQUE" },
+        cols: [
+          tReq("ip_type"),
+          tReq("source_kind"),
+          ["source_label", "TEXT"],
+          ["line_label", "TEXT NOT NULL DEFAULT ''"],
+          ["remark", "TEXT"],
+          tReq("created_at"),
+          tReq("updated_at"),
+        ],
+      },
+      [kernel.DNS_IP_POOL_SOURCES_TABLE]: {
+        pk: ["id"],
+        fixed: { id: "TEXT PRIMARY KEY" },
+        cols: [
+          tReq("name"),
+          tReq("url"),
+          ["source_type", "TEXT NOT NULL DEFAULT 'url'"],
+          ["domain", "TEXT"],
+          ["source_kind", "TEXT NOT NULL DEFAULT 'custom'"],
+          ["preset_id", "TEXT NOT NULL DEFAULT ''"],
+          ["builtin_id", "TEXT NOT NULL DEFAULT ''"],
+          ["enabled", "INTEGER NOT NULL DEFAULT 1"],
+          ["sort_order", "INTEGER NOT NULL DEFAULT 0"],
+          ["ip_limit", "INTEGER NOT NULL DEFAULT 5"],
+          ["last_fetch_at", "TEXT"],
+          ["last_fetch_status", "TEXT"],
+          ["last_fetch_count", "INTEGER NOT NULL DEFAULT 0"],
+          tReq("created_at"),
+          tReq("updated_at"),
+        ],
+      },
+      [kernel.DNS_IP_POOL_FETCH_CACHE_TABLE]: {
+        pk: ["signature"],
+        fixed: { signature: "TEXT PRIMARY KEY" },
+        cols: [
+          aReq("items_json"),
+          aReq("source_results_json"),
+          ["imported_count", "INTEGER NOT NULL DEFAULT 0"],
+          ["enabled_source_count", "INTEGER NOT NULL DEFAULT 0"],
+          iReq("cached_at"),
+          iReq("expires_at"),
+          tReq("created_at"),
+          tReq("updated_at"),
+        ],
+      },
+      [kernel.DNS_IP_PROBE_CACHE_TABLE]: {
+        pk: ["ip", "entry_colo"],
+        fixed: { ip: "TEXT NOT NULL", entry_colo: "TEXT NOT NULL" },
+        cols: [
+          tReq("probe_status"),
+          ["latency_ms", "INTEGER"],
+          ["cf_ray", "TEXT"],
+          ["colo_code", "TEXT"],
+          ["city_name", "TEXT"],
+          ["country_code", "TEXT"],
+          ["country_name", "TEXT"],
+          tReq("probed_at"),
+          iReq("expires_at"),
+        ],
+      },
+      [kernel.LOGS_TABLE]: {
+        pk: ["id"],
+        fixed: { id: "INTEGER PRIMARY KEY AUTOINCREMENT" },
+        cols: [
+          iReq("timestamp"),
+          tReq("node_name"),
+          tReq("request_path"),
+          tReq("request_method"),
+          iReq("status_code"),
+          iReq("response_time"),
+          tReq("client_ip"),
+          ["inbound_colo", "TEXT"],
+          ["outbound_colo", "TEXT"],
+          ["user_agent", "TEXT"],
+          ["referer", "TEXT"],
+          ["category", "TEXT DEFAULT 'api'"],
+          ["error_detail", "TEXT"],
+          ["detail_json", "TEXT"],
+          tReq("created_at"),
+          ["inbound_ip", "TEXT"],
+          ["outbound_ip", "TEXT"],
+        ],
+      },
+      [kernel.STATS_HOURLY_TABLE]: {
+        pk: ["bucket_date", "bucket_hour"],
+        fixed: { bucket_date: "TEXT NOT NULL", bucket_hour: "INTEGER NOT NULL" },
+        cols: [
+          ["request_count", "INTEGER NOT NULL DEFAULT 0"],
+          ["play_count", "INTEGER NOT NULL DEFAULT 0"],
+          ["playback_info_count", "INTEGER NOT NULL DEFAULT 0"],
+          tReq("updated_at"),
+        ],
+      },
+    };
+  };
   return {
     getKV(env) {
       return getKvBinding(env);
@@ -32608,26 +23637,19 @@ function defineSchemaRevisionMethods(dependencies = {}, kernel = {}) {
     getDB(env) {
       return getD1Binding(env);
     },
+    getD1TableSchemas() {
+      return buildD1TableSchemas();
+    },
     buildD1CreateTableSql(tableName, targetTableName = tableName, options = {}) {
-      const target = quoteSqlIdentifier(targetTableName);
+      const schema = buildD1TableSchemas()[tableName];
+      if (!schema) throw new Error(`Unknown D1 schema table: ${tableName}`);
+      const columnDefs = [
+        ...Object.entries(schema.fixed).map(([name, def]) => `${name} ${def}`),
+        ...schema.cols.map(([name, def]) => `${name} ${def}`),
+        ...(schema.pk.length > 1 ? [`PRIMARY KEY (${schema.pk.join(", ")})`] : []),
+      ];
       const createTable = `CREATE TABLE${options.ifNotExists === true ? " IF NOT EXISTS" : ""}`;
-      const definitions = {
-        [kernel.D1_SCHEMA_META_TABLE]: `${createTable} ${target} (scope TEXT PRIMARY KEY, contract_version INTEGER NOT NULL, contract_hash TEXT NOT NULL, schema_fingerprint TEXT NOT NULL, schema_cookie INTEGER NOT NULL, last_plan_hash TEXT NOT NULL, verified_at TEXT NOT NULL, attestation TEXT NOT NULL, migration_owner TEXT, lease_expires_at INTEGER)`,
-        [kernel.SYS_STATUS_TABLE]: `${createTable} ${target} (scope TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
-        [kernel.SCHEDULED_LOCKS_TABLE]: `${createTable} ${target} (scope TEXT PRIMARY KEY, token TEXT NOT NULL, owner TEXT NOT NULL, acquired_at INTEGER NOT NULL, renewed_at INTEGER, expires_at INTEGER NOT NULL)`,
-        [kernel.AUTH_FAILURES_TABLE]: `${createTable} ${target} (ip TEXT PRIMARY KEY, fail_count INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
-        [kernel.CF_DASH_CACHE_TABLE]: `${createTable} ${target} (cache_key TEXT PRIMARY KEY, zone_id TEXT NOT NULL, bucket_date TEXT NOT NULL, payload TEXT NOT NULL, version INTEGER NOT NULL, cached_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
-        [kernel.CF_RUNTIME_CACHE_TABLE]: `${createTable} ${target} (cache_key TEXT PRIMARY KEY, cache_group TEXT NOT NULL, resource_id TEXT NOT NULL, payload TEXT NOT NULL, cached_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
-        [kernel.DNS_IP_POOL_ITEMS_TABLE]: `${createTable} ${target} (id TEXT PRIMARY KEY, ip TEXT NOT NULL UNIQUE, ip_type TEXT NOT NULL, source_kind TEXT NOT NULL, source_label TEXT, line_label TEXT NOT NULL DEFAULT '', remark TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-        [kernel.DNS_IP_POOL_SOURCES_TABLE]: `${createTable} ${target} (id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, source_type TEXT NOT NULL DEFAULT 'url', domain TEXT, source_kind TEXT NOT NULL DEFAULT 'custom', preset_id TEXT NOT NULL DEFAULT '', builtin_id TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, ip_limit INTEGER NOT NULL DEFAULT 5, last_fetch_at TEXT, last_fetch_status TEXT, last_fetch_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-        [kernel.DNS_IP_POOL_FETCH_CACHE_TABLE]: `${createTable} ${target} (signature TEXT PRIMARY KEY, items_json TEXT NOT NULL, source_results_json TEXT NOT NULL, imported_count INTEGER NOT NULL DEFAULT 0, enabled_source_count INTEGER NOT NULL DEFAULT 0, cached_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-        [kernel.DNS_IP_PROBE_CACHE_TABLE]: `${createTable} ${target} (ip TEXT NOT NULL, entry_colo TEXT NOT NULL, probe_status TEXT NOT NULL, latency_ms INTEGER, cf_ray TEXT, colo_code TEXT, city_name TEXT, country_code TEXT, country_name TEXT, probed_at TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (ip, entry_colo))`,
-        [kernel.LOGS_TABLE]: `${createTable} ${target} (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, node_name TEXT NOT NULL, request_path TEXT NOT NULL, request_method TEXT NOT NULL, status_code INTEGER NOT NULL, response_time INTEGER NOT NULL, client_ip TEXT NOT NULL, inbound_colo TEXT, outbound_colo TEXT, user_agent TEXT, referer TEXT, category TEXT DEFAULT 'api', error_detail TEXT, detail_json TEXT, created_at TEXT NOT NULL, inbound_ip TEXT, outbound_ip TEXT)`,
-        [kernel.STATS_HOURLY_TABLE]: `${createTable} ${target} (bucket_date TEXT NOT NULL, bucket_hour INTEGER NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, play_count INTEGER NOT NULL DEFAULT 0, playback_info_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY (bucket_date, bucket_hour))`,
-      };
-      const sql = definitions[tableName];
-      if (!sql) throw new Error(`Unknown D1 schema table: ${tableName}`);
-      return sql;
+      return `${createTable} ${quoteSqlIdentifier(targetTableName)} (${columnDefs.join(", ")})`;
     },
     getD1LogsFtsContractSql() {
       return {
@@ -32759,13 +23781,13 @@ function defineSchemaRevisionMethods(dependencies = {}, kernel = {}) {
         .bind(owner, leaseExpiresAt, now)
         .run();
       const changes = Math.max(0, Number(result?.meta?.changes ?? result?.changes) || 0);
-      if (changes < 1) {
-        const error = new Error("D1 schema repair is already running");
-        error.code = "D1_SCHEMA_REPAIR_IN_PROGRESS";
-        error.status = 409;
-        error.details = { leaseExpiresAt };
-        throw error;
-      }
+      if (changes < 1)
+        throw createStructuredConfigError(
+          "D1_SCHEMA_REPAIR_IN_PROGRESS",
+          "D1 schema repair is already running",
+          409,
+          { leaseExpiresAt },
+        );
       return { owner, leaseExpiresAt };
     },
     async releaseD1SchemaRepairLease(db, owner) {
@@ -32857,140 +23879,22 @@ function defineSchemaRevisionMethods(dependencies = {}, kernel = {}) {
       };
     },
     getD1RuntimeColumnAdditions() {
-      return {
-        [kernel.D1_SCHEMA_META_TABLE]: {
-          contract_version: "INTEGER NOT NULL DEFAULT 0",
-          contract_hash: "TEXT NOT NULL DEFAULT ''",
-          schema_fingerprint: "TEXT NOT NULL DEFAULT ''",
-          schema_cookie: "INTEGER NOT NULL DEFAULT 0",
-          last_plan_hash: "TEXT NOT NULL DEFAULT ''",
-          verified_at: "TEXT NOT NULL DEFAULT ''",
-          attestation: "TEXT NOT NULL DEFAULT ''",
-          migration_owner: "TEXT",
-          lease_expires_at: "INTEGER",
-        },
-        [kernel.SYS_STATUS_TABLE]: {
-          payload: "TEXT NOT NULL DEFAULT '{}'",
-          updated_at: "INTEGER NOT NULL DEFAULT 0",
-        },
-        [kernel.SCHEDULED_LOCKS_TABLE]: {
-          token: "TEXT NOT NULL DEFAULT ''",
-          owner: "TEXT NOT NULL DEFAULT ''",
-          acquired_at: "INTEGER NOT NULL DEFAULT 0",
-          renewed_at: "INTEGER",
-          expires_at: "INTEGER NOT NULL DEFAULT 0",
-        },
-        [kernel.AUTH_FAILURES_TABLE]: {
-          fail_count: "INTEGER NOT NULL DEFAULT 0",
-          expires_at: "INTEGER NOT NULL DEFAULT 0",
-          updated_at: "INTEGER NOT NULL DEFAULT 0",
-        },
-        [kernel.CF_DASH_CACHE_TABLE]: {
-          zone_id: "TEXT NOT NULL DEFAULT ''",
-          bucket_date: "TEXT NOT NULL DEFAULT ''",
-          payload: "TEXT NOT NULL DEFAULT '{}'",
-          version: "INTEGER NOT NULL DEFAULT 0",
-          cached_at: "INTEGER NOT NULL DEFAULT 0",
-          expires_at: "INTEGER NOT NULL DEFAULT 0",
-          updated_at: "INTEGER NOT NULL DEFAULT 0",
-        },
-        [kernel.CF_RUNTIME_CACHE_TABLE]: {
-          cache_group: "TEXT NOT NULL DEFAULT ''",
-          resource_id: "TEXT NOT NULL DEFAULT ''",
-          payload: "TEXT NOT NULL DEFAULT '{}'",
-          cached_at: "INTEGER NOT NULL DEFAULT 0",
-          expires_at: "INTEGER NOT NULL DEFAULT 0",
-          updated_at: "INTEGER NOT NULL DEFAULT 0",
-        },
-        [kernel.DNS_IP_POOL_ITEMS_TABLE]: {
-          ip_type: "TEXT NOT NULL DEFAULT ''",
-          source_kind: "TEXT NOT NULL DEFAULT ''",
-          source_label: "TEXT",
-          line_label: "TEXT NOT NULL DEFAULT ''",
-          remark: "TEXT",
-          created_at: "TEXT NOT NULL DEFAULT ''",
-          updated_at: "TEXT NOT NULL DEFAULT ''",
-        },
-        [kernel.DNS_IP_POOL_SOURCES_TABLE]: {
-          name: "TEXT NOT NULL DEFAULT ''",
-          url: "TEXT NOT NULL DEFAULT ''",
-          source_type: "TEXT NOT NULL DEFAULT 'url'",
-          domain: "TEXT",
-          source_kind: "TEXT NOT NULL DEFAULT 'custom'",
-          preset_id: "TEXT NOT NULL DEFAULT ''",
-          builtin_id: "TEXT NOT NULL DEFAULT ''",
-          enabled: "INTEGER NOT NULL DEFAULT 1",
-          sort_order: "INTEGER NOT NULL DEFAULT 0",
-          ip_limit: "INTEGER NOT NULL DEFAULT 5",
-          last_fetch_at: "TEXT",
-          last_fetch_status: "TEXT",
-          last_fetch_count: "INTEGER NOT NULL DEFAULT 0",
-          created_at: "TEXT NOT NULL DEFAULT ''",
-          updated_at: "TEXT NOT NULL DEFAULT ''",
-        },
-        [kernel.DNS_IP_POOL_FETCH_CACHE_TABLE]: {
-          items_json: "TEXT NOT NULL DEFAULT '[]'",
-          source_results_json: "TEXT NOT NULL DEFAULT '[]'",
-          imported_count: "INTEGER NOT NULL DEFAULT 0",
-          enabled_source_count: "INTEGER NOT NULL DEFAULT 0",
-          cached_at: "INTEGER NOT NULL DEFAULT 0",
-          expires_at: "INTEGER NOT NULL DEFAULT 0",
-          created_at: "TEXT NOT NULL DEFAULT ''",
-          updated_at: "TEXT NOT NULL DEFAULT ''",
-        },
-        [kernel.DNS_IP_PROBE_CACHE_TABLE]: {
-          probe_status: "TEXT NOT NULL DEFAULT ''",
-          latency_ms: "INTEGER",
-          cf_ray: "TEXT",
-          colo_code: "TEXT",
-          city_name: "TEXT",
-          country_code: "TEXT",
-          country_name: "TEXT",
-          probed_at: "TEXT NOT NULL DEFAULT ''",
-          expires_at: "INTEGER NOT NULL DEFAULT 0",
-        },
-        [kernel.LOGS_TABLE]: {
-          timestamp: "INTEGER NOT NULL DEFAULT 0",
-          node_name: "TEXT NOT NULL DEFAULT ''",
-          request_path: "TEXT NOT NULL DEFAULT ''",
-          request_method: "TEXT NOT NULL DEFAULT ''",
-          status_code: "INTEGER NOT NULL DEFAULT 0",
-          response_time: "INTEGER NOT NULL DEFAULT 0",
-          client_ip: "TEXT NOT NULL DEFAULT ''",
-          inbound_colo: "TEXT",
-          outbound_colo: "TEXT",
-          user_agent: "TEXT",
-          referer: "TEXT",
-          category: "TEXT DEFAULT 'api'",
-          error_detail: "TEXT",
-          detail_json: "TEXT",
-          created_at: "TEXT NOT NULL DEFAULT ''",
-          inbound_ip: "TEXT",
-          outbound_ip: "TEXT",
-        },
-        [kernel.STATS_HOURLY_TABLE]: {
-          request_count: "INTEGER NOT NULL DEFAULT 0",
-          play_count: "INTEGER NOT NULL DEFAULT 0",
-          playback_info_count: "INTEGER NOT NULL DEFAULT 0",
-          updated_at: "TEXT NOT NULL DEFAULT ''",
-        },
-      };
+      return Object.fromEntries(
+        Object.entries(buildD1TableSchemas()).map(([tableName, schema]) => [
+          tableName,
+          Object.fromEntries(
+            schema.cols.map(([name, createDef, addDef]) => [name, addDef || createDef]),
+          ),
+        ]),
+      );
     },
     getD1RequiredPrimaryKeyContract() {
-      return {
-        [kernel.D1_SCHEMA_META_TABLE]: ["scope"],
-        [kernel.SYS_STATUS_TABLE]: ["scope"],
-        [kernel.SCHEDULED_LOCKS_TABLE]: ["scope"],
-        [kernel.AUTH_FAILURES_TABLE]: ["ip"],
-        [kernel.CF_DASH_CACHE_TABLE]: ["cache_key"],
-        [kernel.CF_RUNTIME_CACHE_TABLE]: ["cache_key"],
-        [kernel.DNS_IP_POOL_ITEMS_TABLE]: ["id"],
-        [kernel.DNS_IP_POOL_SOURCES_TABLE]: ["id"],
-        [kernel.DNS_IP_POOL_FETCH_CACHE_TABLE]: ["signature"],
-        [kernel.DNS_IP_PROBE_CACHE_TABLE]: ["ip", "entry_colo"],
-        [kernel.LOGS_TABLE]: ["id"],
-        [kernel.STATS_HOURLY_TABLE]: ["bucket_date", "bucket_hour"],
-      };
+      return Object.fromEntries(
+        Object.entries(buildD1TableSchemas()).map(([tableName, schema]) => [
+          tableName,
+          [...schema.pk],
+        ]),
+      );
     },
     getD1SchemaReadyState(db) {
       if (!db || typeof db.prepare !== "function") return null;
@@ -33360,35 +24264,26 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
     async isLogsFtsReady(db) {
       return (await kernel.getLogsFtsReadiness(db)).ready === true;
     },
-    async hasLogsBaseTable(db) {
+    async hasD1TableCached(db, tableName, cacheScope) {
       if (!db) return false;
-      if (kernel.isD1SchemaReadyCached(db, "logsTableExists")) return true;
+      if (kernel.isD1SchemaReadyCached(db, cacheScope)) return true;
       try {
         const row = await db
           .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-          .bind(kernel.LOGS_TABLE)
+          .bind(tableName)
           .first();
-        const ready = String(row?.name || "") === kernel.LOGS_TABLE;
-        if (ready) kernel.markD1SchemaReady(db, "logsTableExists");
+        const ready = String(row?.name || "") === tableName;
+        if (ready) kernel.markD1SchemaReady(db, cacheScope);
         return ready;
       } catch {
         return false;
       }
     },
+    async hasLogsBaseTable(db) {
+      return kernel.hasD1TableCached(db, kernel.LOGS_TABLE, "logsTableExists");
+    },
     async hasStatsHourlyTable(db) {
-      if (!db) return false;
-      if (kernel.isD1SchemaReadyCached(db, "statsTableExists")) return true;
-      try {
-        const row = await db
-          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-          .bind(kernel.STATS_HOURLY_TABLE)
-          .first();
-        const ready = String(row?.name || "") === kernel.STATS_HOURLY_TABLE;
-        if (ready) kernel.markD1SchemaReady(db, "statsTableExists");
-        return ready;
-      } catch {
-        return false;
-      }
+      return kernel.hasD1TableCached(db, kernel.STATS_HOURLY_TABLE, "statsTableExists");
     },
     async getTableColumnDefinitions(db, tableName) {
       if (!db || !tableName) return [];
@@ -33410,70 +24305,20 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
           }))
           .filter((column) => column.name);
       } catch (cause) {
-        const error = /* @__PURE__ */ new Error(`D1 schema inspection failed for ${tableName}`);
-        error.code = "D1_SCHEMA_INSPECTION_FAILED";
-        error.status = 503;
-        error.details = {
-          tableName: String(tableName),
-          cause: getErrorMessage(cause, "d1_pragma_failed"),
-        };
-        throw error;
+        throw createStructuredConfigError(
+          "D1_SCHEMA_INSPECTION_FAILED",
+          `D1 schema inspection failed for ${tableName}`,
+          503,
+          {
+            tableName: String(tableName),
+            cause: getErrorMessage(cause, "d1_pragma_failed"),
+          },
+        );
       }
     },
     async getTableColumns(db, tableName) {
       const definitions = await kernel.getTableColumnDefinitions(db, tableName);
       return new Set(definitions.map((column) => column.name));
-    },
-    async getIndexKeyColumns(db, indexName) {
-      if (!db || !indexName) return [];
-      try {
-        return (
-          (await db.prepare(`PRAGMA index_xinfo(${quoteSqlIdentifier(indexName)})`).all())
-            ?.results || []
-        )
-          .map((row) => ({
-            order: Math.max(0, Number(row?.seqno) || 0),
-            name: String(row?.name || "").toLowerCase(),
-            key: row?.key === void 0 || Number(row.key) === 1,
-            expression: Number(row?.cid) === -2 || !String(row?.name || "").trim(),
-          }))
-          .filter((column) => column.key)
-          .sort((left, right) => left.order - right.order)
-          .map((column) => (column.expression ? "<expression>" : column.name));
-      } catch (cause) {
-        const error = /* @__PURE__ */ new Error(`D1 schema inspection failed for ${indexName}`);
-        error.code = "D1_SCHEMA_INSPECTION_FAILED";
-        error.status = 503;
-        error.details = {
-          indexName: String(indexName),
-          cause: getErrorMessage(cause, "d1_pragma_failed"),
-        };
-        throw error;
-      }
-    },
-    async getTableIndexDefinitions(db, tableName) {
-      if (!db || !tableName) return [];
-      try {
-        return (
-          (await db.prepare(`PRAGMA index_list(${quoteSqlIdentifier(tableName)})`).all())
-            ?.results || []
-        )
-          .map((row) => ({
-            name: String(row?.name || ""),
-            unique: Number(row?.unique) === 1,
-            partial: Number(row?.partial) === 1,
-          }))
-          .filter((index) => index.name);
-      } catch (cause) {
-        const error = /* @__PURE__ */ new Error(`D1 schema inspection failed for ${tableName}`);
-        error.code = "D1_SCHEMA_INSPECTION_FAILED";
-        error.status = 503;
-        error.details = {
-          tableName: String(tableName),
-          cause: getErrorMessage(cause, "d1_pragma_failed"),
-        };
-        throw error;
-      }
     },
     async getD1TableNameSet(db) {
       if (!db) return new Set();
@@ -33519,34 +24364,31 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
       };
     },
     getD1CurrentSchemaContract() {
-      const primaryKeys = kernel.getD1RequiredPrimaryKeyContract();
-      const primaryKeyTypes = {
-        [kernel.D1_SCHEMA_META_TABLE]: { scope: "TEXT" },
-        [kernel.SYS_STATUS_TABLE]: { scope: "TEXT" },
-        [kernel.SCHEDULED_LOCKS_TABLE]: { scope: "TEXT" },
-        [kernel.AUTH_FAILURES_TABLE]: { ip: "TEXT" },
-        [kernel.CF_DASH_CACHE_TABLE]: { cache_key: "TEXT" },
-        [kernel.CF_RUNTIME_CACHE_TABLE]: { cache_key: "TEXT" },
-        [kernel.DNS_IP_POOL_ITEMS_TABLE]: { id: "TEXT", ip: "TEXT" },
-        [kernel.DNS_IP_POOL_SOURCES_TABLE]: { id: "TEXT" },
-        [kernel.DNS_IP_POOL_FETCH_CACHE_TABLE]: { signature: "TEXT" },
-        [kernel.DNS_IP_PROBE_CACHE_TABLE]: { ip: "TEXT", entry_colo: "TEXT" },
-        [kernel.LOGS_TABLE]: { id: "INTEGER" },
-        [kernel.STATS_HOURLY_TABLE]: { bucket_date: "TEXT", bucket_hour: "INTEGER" },
-      };
+      const tableSchemas = kernel.getD1TableSchemas();
+      const extractType = (definition) =>
+        String(definition || "")
+          .trim()
+          .split(/\s+/, 1)[0]
+          .toUpperCase();
+      const mapTypes = (record) =>
+        Object.fromEntries(
+          Object.entries(record).map(([name, definition]) => [name, extractType(definition)]),
+        );
+      const primaryKeys = Object.fromEntries(
+        Object.entries(tableSchemas).map(([tableName, schema]) => [tableName, [...schema.pk]]),
+      );
       const columnTypes = Object.fromEntries(
-        Object.entries(kernel.getD1RuntimeColumnAdditions()).map(([tableName, definitions]) => {
-          const runtimeTypes = Object.fromEntries(
-            Object.entries(definitions).map(([name, definition]) => [
-              name,
-              String(definition || "")
-                .trim()
-                .split(/\s+/, 1)[0]
-                .toUpperCase(),
-            ]),
-          );
-          return [tableName, { ...primaryKeyTypes[tableName], ...runtimeTypes }];
-        }),
+        Object.entries(tableSchemas).map(([tableName, schema]) => [
+          tableName,
+          {
+            ...mapTypes(schema.fixed),
+            ...mapTypes(
+              Object.fromEntries(
+                schema.cols.map(([name, createDef, addDef]) => [name, addDef || createDef]),
+              ),
+            ),
+          },
+        ]),
       );
       const columns = Object.fromEntries(
         Object.entries(columnTypes).map(([tableName, definitions]) => [
@@ -34168,17 +25010,9 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
       };
     },
     async createD1SchemaRepairToken(env, plan, options = {}) {
-      const secret = String(env?.JWT_SECRET || "").trim();
-      if (!secret) {
-        const error = new Error("JWT_SECRET is required to sign the D1 schema repair plan");
-        error.code = "SERVER_MISCONFIGURED";
-        error.status = 503;
-        throw error;
-      }
-      const issuedAt = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
-      const expiresAt = issuedAt + Math.floor(D1_SCHEMA_REPAIR_TOKEN_TTL_MS / 1e3);
-      const payloadPart = encodeBase64UrlUtf8(
-        JSON.stringify({
+      const signed = await signSignedPayloadToken(
+        env,
+        {
           version: D1_SCHEMA_REPAIR_PLAN_VERSION,
           scope: "d1_schema_repair",
           phase: String(plan?.phase || ""),
@@ -34190,47 +25024,35 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
           destructiveTargets: (plan?.steps || [])
             .filter((step) => step?.risk === "high")
             .map((step) => String(step?.target || "")),
-          issuedAt,
-          expiresAt,
-        }),
+        },
+        {
+          nowMs: options.nowMs,
+          ttlSeconds: Math.floor(D1_SCHEMA_REPAIR_TOKEN_TTL_MS / 1e3),
+          missingSecretMessage: "JWT_SECRET is required to sign the D1 schema repair plan",
+        },
       );
-      return { token: `${payloadPart}.${await signHmac(secret, payloadPart)}`, expiresAt };
+      return { token: signed.token, expiresAt: signed.expiresAt };
     },
     async verifyD1SchemaRepairToken(env, token, plan, options = {}) {
-      const secret = String(env?.JWT_SECRET || "").trim();
-      const rawToken = String(token || "").trim();
-      const stale = (reason, details = {}) => {
-        const error = new Error("D1 schema repair plan is stale");
-        error.code = "D1_SCHEMA_REPAIR_PLAN_STALE";
-        error.status = 409;
-        error.details = { reason, ...details };
-        return error;
-      };
-      if (!secret) {
-        const error = new Error("JWT_SECRET is required to verify the D1 schema repair plan");
-        error.code = "SERVER_MISCONFIGURED";
-        error.status = 503;
-        throw error;
-      }
-      const dotIndex = rawToken.indexOf(".");
-      if (dotIndex <= 0 || dotIndex === rawToken.length - 1) throw stale("invalid_token");
-      const payloadPart = rawToken.slice(0, dotIndex);
-      if (rawToken.slice(dotIndex + 1) !== (await signHmac(secret, payloadPart)))
-        throw stale("invalid_signature");
-      let payload = null;
-      try {
-        payload = JSON.parse(decodeBase64UrlUtf8(payloadPart));
-      } catch {}
-      if (
-        !isPlainObject(payload) ||
-        payload.version !== D1_SCHEMA_REPAIR_PLAN_VERSION ||
-        payload.scope !== "d1_schema_repair" ||
-        payload.phase !== "destructive"
-      )
-        throw stale("invalid_payload");
-      const nowSeconds = Math.max(0, Math.floor(Number(options.nowMs ?? nowMs()) / 1e3));
-      if (Number(payload.expiresAt) <= nowSeconds)
-        throw stale("expired", { expiresAt: Number(payload.expiresAt) || 0 });
+      const stale = (reason, details = {}) =>
+        createStructuredConfigError(
+          "D1_SCHEMA_REPAIR_PLAN_STALE",
+          "D1 schema repair plan is stale",
+          409,
+          {
+            reason,
+            ...details,
+          },
+        );
+      const payload = await verifySignedPayloadToken(env, token, {
+        nowMs: options.nowMs,
+        missingSecretMessage: "JWT_SECRET is required to verify the D1 schema repair plan",
+        createError: stale,
+        isValidPayload: (candidate) =>
+          candidate.version === D1_SCHEMA_REPAIR_PLAN_VERSION &&
+          candidate.scope === "d1_schema_repair" &&
+          candidate.phase === "destructive",
+      });
       if (
         String(payload.planHash || "") !== String(plan?.planHash || "") ||
         String(payload.schemaFingerprint || "") !== String(plan?.schemaFingerprint || "") ||
@@ -34257,13 +25079,13 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
       }
     },
     async getD1TimeTravelBookmark(db) {
-      if (!db || typeof db.withSession !== "function") {
-        const error = new Error("D1 Time Travel bookmark is unavailable on this binding");
-        error.code = "D1_SCHEMA_REPAIR_RECOVERY_UNAVAILABLE";
-        error.status = 409;
-        error.details = { reason: "sessions_api_unavailable" };
-        throw error;
-      }
+      if (!db || typeof db.withSession !== "function")
+        throw createStructuredConfigError(
+          "D1_SCHEMA_REPAIR_RECOVERY_UNAVAILABLE",
+          "D1 Time Travel bookmark is unavailable on this binding",
+          409,
+          { reason: "sessions_api_unavailable" },
+        );
       try {
         const session = db.withSession("first-primary");
         if (
@@ -34282,96 +25104,16 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
         };
       } catch (cause) {
         if (String(cause?.code || "") === "D1_SCHEMA_REPAIR_RECOVERY_UNAVAILABLE") throw cause;
-        const error = new Error("Unable to capture a D1 Time Travel bookmark");
-        error.code = "D1_SCHEMA_REPAIR_RECOVERY_UNAVAILABLE";
-        error.status = 409;
-        error.details = {
-          reason: "bookmark_failed",
-          cause: getErrorMessage(cause, "bookmark_failed"),
-        };
-        throw error;
+        throw createStructuredConfigError(
+          "D1_SCHEMA_REPAIR_RECOVERY_UNAVAILABLE",
+          "Unable to capture a D1 Time Travel bookmark",
+          409,
+          {
+            reason: "bookmark_failed",
+            cause: getErrorMessage(cause, "bookmark_failed"),
+          },
+        );
       }
-    },
-    async ensureD1KnownColumns(db, options = {}) {
-      const tableNames = await kernel.getD1TableNameSet(db);
-      const skippedTables = new Set(Array.isArray(options.skipTables) ? options.skipTables : []);
-      const addedColumns = [];
-      for (const [tableName, additions] of Object.entries(kernel.getD1RuntimeColumnAdditions())) {
-        if (!tableNames.has(tableName) || skippedTables.has(tableName)) continue;
-        const columns = await kernel.getTableColumns(db, tableName);
-        for (const [columnName, definition] of Object.entries(additions)) {
-          if (columns.has(columnName)) continue;
-          await db
-            .prepare(
-              `ALTER TABLE ${quoteSqlIdentifier(tableName)} ADD COLUMN ${quoteSqlIdentifier(columnName)} ${definition}`,
-            )
-            .run();
-          columns.add(columnName);
-          addedColumns.push(`${tableName}.${columnName}`);
-        }
-      }
-      return addedColumns;
-    },
-    async repairD1RuntimeIndexes(db, options = {}) {
-      const tableNames = await kernel.getD1TableNameSet(db);
-      const skippedTables = new Set(Array.isArray(options.skipTables) ? options.skipTables : []);
-      const createdIndexes = [];
-      const repairedIndexes = [];
-      for (const [indexName, definition] of Object.entries(kernel.getD1RuntimeIndexContract())) {
-        if (!tableNames.has(definition.table)) continue;
-        if (skippedTables.has(definition.table)) continue;
-        const owner = await db
-          .prepare("SELECT tbl_name FROM sqlite_master WHERE type = 'index' AND name = ? LIMIT 1")
-          .bind(indexName)
-          .first();
-        let valid = false;
-        if (owner) {
-          const listed = (await kernel.getTableIndexDefinitions(db, definition.table)).find(
-            (item) => item.name === indexName,
-          );
-          valid =
-            String(owner?.tbl_name || "") === definition.table &&
-            listed?.unique === false &&
-            listed?.partial === false &&
-            serializeConfigValue(await kernel.getIndexKeyColumns(db, indexName)) ===
-              serializeConfigValue(definition.columns);
-        }
-        if (valid) continue;
-        if (owner) {
-          await db.prepare(`DROP INDEX IF EXISTS ${quoteSqlIdentifier(indexName)}`).run();
-          repairedIndexes.push(indexName);
-        } else createdIndexes.push(indexName);
-        await db.prepare(definition.createSql).run();
-      }
-      return { createdIndexes, repairedIndexes };
-    },
-    async ensureD1UniqueIndexes(db) {
-      const uniqueIndexesCreated = [];
-      for (const [indexName, definition] of Object.entries(kernel.getD1UniqueIndexContract())) {
-        const tableNames = await kernel.getD1TableNameSet(db);
-        if (!tableNames.has(definition.table)) continue;
-        let ready = false;
-        for (const index of (await kernel.getTableIndexDefinitions(db, definition.table)).filter(
-          (item) => item.unique && !item.partial,
-        )) {
-          if (
-            serializeConfigValue(await kernel.getIndexKeyColumns(db, index.name)) ===
-            serializeConfigValue(definition.columns)
-          ) {
-            ready = true;
-            break;
-          }
-        }
-        if (ready) continue;
-        const owner = await db
-          .prepare("SELECT tbl_name FROM sqlite_master WHERE type = 'index' AND name = ? LIMIT 1")
-          .bind(indexName)
-          .first();
-        if (owner) await db.prepare(`DROP INDEX IF EXISTS ${quoteSqlIdentifier(indexName)}`).run();
-        await db.prepare(definition.createSql).run();
-        uniqueIndexesCreated.push(indexName);
-      }
-      return uniqueIndexesCreated;
     },
     async rebuildD1TableWithShadow(db, tableName, plan) {
       const contract = kernel.getD1CurrentSchemaContract();
@@ -34386,16 +25128,16 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
       const tempTable = `__d1_repair_${tableName}_${suffix}`;
       const backupTable = `__d1_backup_${tableName}_${suffix}`;
       const existing = await kernel.getD1TableNameSet(db);
-      if (existing.has(tempTable) || existing.has(backupTable)) {
-        const error = new Error("D1 schema repair temporary table already exists");
-        error.code = "D1_SCHEMA_REPAIR_BLOCKED";
-        error.status = 409;
-        error.details = {
-          phase: "preflight",
-          blockingIssues: [`repair_artifact_present:${tableName}`],
-        };
-        throw error;
-      }
+      if (existing.has(tempTable) || existing.has(backupTable))
+        throw createStructuredConfigError(
+          "D1_SCHEMA_REPAIR_BLOCKED",
+          "D1 schema repair temporary table already exists",
+          409,
+          {
+            phase: "preflight",
+            blockingIssues: [`repair_artifact_present:${tableName}`],
+          },
+        );
       const columns = contract.columns[tableName];
       const quotedColumns = columns.map((column) => quoteSqlIdentifier(column)).join(", ");
       const originalIndexes =
@@ -34519,28 +25261,8 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
           await kernel.ensureLogsFtsSchema(db, { forceRecreate: true }).catch(() => {});
       }
     },
-    async assertD1CurrentSchema(db) {
-      const plan = await kernel.buildD1SchemaRepairPlan(db);
-      if (plan.blockingIssues.length) {
-        const error = new Error("D1 schema repair is blocked by incompatible data or table shape");
-        error.code = "D1_SCHEMA_REPAIR_BLOCKED";
-        error.status = 409;
-        error.details = {
-          phase: "preflight",
-          blockingIssues: plan.blockingIssues,
-          repairPlan: plan,
-        };
-        throw error;
-      }
-      return plan;
-    },
     async initializeD1Database(db, options = {}) {
-      if (!db) {
-        const error = new Error("D1 not configured");
-        error.code = "D1_NOT_CONFIGURED";
-        error.status = 503;
-        throw error;
-      }
+      if (!db) throw createStructuredConfigError("D1_NOT_CONFIGURED", "D1 not configured", 503);
       const profile = options.includeFts === false ? "logs-core" : "logs-fts";
       let state = databaseReadinessState.D1DatabaseInitReady.get(db);
       if (!state || !(state.inFlight instanceof Map)) {
@@ -34577,45 +25299,44 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
           .map(([name]) => name),
       );
       if (plan.status?.fts?.tableReady === true) tablesBefore.add(kernel.LOGS_FTS_TABLE);
-      if (plan.blockingIssues.length) {
-        const error = new Error("D1 schema repair is blocked by incompatible data or table shape");
-        error.code = "D1_SCHEMA_REPAIR_BLOCKED";
-        error.status = 409;
-        error.details = {
-          phase: "preflight",
-          blockingIssues: plan.blockingIssues,
-          repairPlan: plan,
-        };
-        throw error;
-      }
-      let bookmarkState = null;
-      if (plan.phase === "safe" && repairMode === "confirmed-destructive") {
-        const error = new Error(
-          "D1 schema repair must complete safe preparation before destructive repair",
+      if (plan.blockingIssues.length)
+        throw createStructuredConfigError(
+          "D1_SCHEMA_REPAIR_BLOCKED",
+          "D1 schema repair is blocked by incompatible data or table shape",
+          409,
+          {
+            phase: "preflight",
+            blockingIssues: plan.blockingIssues,
+            repairPlan: plan,
+          },
         );
-        error.code = "D1_SCHEMA_REPAIR_PREPARATION_REQUIRED";
-        error.status = 409;
-        error.details = { repairPlan: plan };
-        throw error;
-      }
+      let bookmarkState = null;
+      if (plan.phase === "safe" && repairMode === "confirmed-destructive")
+        throw createStructuredConfigError(
+          "D1_SCHEMA_REPAIR_PREPARATION_REQUIRED",
+          "D1 schema repair must complete safe preparation before destructive repair",
+          409,
+          { repairPlan: plan },
+        );
       if (plan.phase === "destructive") {
         if (options.confirmHighRisk !== true || !String(options.repairToken || "").trim()) {
           const tokenState = options.env
             ? await kernel.createD1SchemaRepairToken(options.env, plan)
             : { token: "", expiresAt: 0 };
-          const error = new Error("D1 schema repair requires explicit confirmation");
-          error.code = "D1_SCHEMA_REPAIR_CONFIRMATION_REQUIRED";
-          error.status = 428;
-          error.details = {
-            repairPlan: {
-              ...plan,
-              repairToken: tokenState.token,
-              expiresAt: tokenState.expiresAt
-                ? new Date(tokenState.expiresAt * 1e3).toISOString()
-                : "",
+          throw createStructuredConfigError(
+            "D1_SCHEMA_REPAIR_CONFIRMATION_REQUIRED",
+            "D1 schema repair requires explicit confirmation",
+            428,
+            {
+              repairPlan: {
+                ...plan,
+                repairToken: tokenState.token,
+                expiresAt: tokenState.expiresAt
+                  ? new Date(tokenState.expiresAt * 1e3).toISOString()
+                  : "",
+              },
             },
-          };
-          throw error;
+          );
         }
         await kernel.verifyD1SchemaRepairToken(options.env, options.repairToken, plan);
         bookmarkState = await kernel.getD1TimeTravelBookmark(db);
@@ -34750,13 +25471,13 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
         );
         const nextPlan = status.schemaReady ? null : await kernel.buildD1SchemaRepairPlan(db);
         const pendingHighRisk = nextPlan?.phase === "destructive";
-        if (!status.schemaReady && !pendingHighRisk) {
-          const error = new Error("D1 schema repair did not produce the current contract");
-          error.code = "D1_SCHEMA_REPAIR_FAILED";
-          error.status = 503;
-          error.details = { phase: "final_status", issues: status.issues };
-          throw error;
-        }
+        if (!status.schemaReady && !pendingHighRisk)
+          throw createStructuredConfigError(
+            "D1_SCHEMA_REPAIR_FAILED",
+            "D1 schema repair did not produce the current contract",
+            503,
+            { phase: "final_status", issues: status.issues },
+          );
         const backupTables = rebuiltTables.filter((rebuilt) => rebuilt?.backupTable);
         if (backupTables.length)
           await db.batch(
@@ -35565,7 +26286,7 @@ function buildD1TidyPlanner() {
         [context.nowTimestamp],
       );
       const statsHourly = await this.readBoundedCount(db, database.STATS_HOURLY_TABLE);
-      const statsRetentionBoundaryDate = buildOffsetClockParts(
+      const statsRetentionBoundaryDate = buildScheduleLocalContext(
         context.retentionCutoffMs,
         context.utcOffsetMinutes,
       ).dateKey;
@@ -36070,6 +26791,43 @@ function buildCacheServices(dependencies = {}) {
 //#endregion
 //#region worker/features/storage/kv/node-index-methods.js
 function defineNodeIndexMethods(dependencies = {}, kernel = {}) {
+  const readNodesSummaryIndex = async (kv, options = {}, strict = false) => {
+    if (!kv) return null;
+    const state = getNodeBindingCacheState(kv);
+    if (
+      options.useCache !== false &&
+      state.NodesListCache?.exp > nowMs() &&
+      Array.isArray(state.NodesListCache.data)
+    )
+      return state.NodesListCache.data;
+    const cacheGeneration = state.NodesRevisionCacheGeneration;
+    let stored = null;
+    if (strict) stored = await kvGetStrict(kv, kernel.NODES_SUMMARY_INDEX_KEY, { type: "json" });
+    else
+      try {
+        stored = await kv.get(kernel.NODES_SUMMARY_INDEX_KEY, { type: "json" });
+      } catch {
+        return null;
+      }
+    if (state.NodesRevisionCacheGeneration !== cacheGeneration)
+      return Array.isArray(stored)
+        ? kernel.normalizeNodeSummaryIndex(stored).nodes
+        : strict
+          ? []
+          : null;
+    const rebuild = async () => {
+      const rebuilt = await (
+        strict ? kernel.rebuildNodeIndexesFromKvStrict : kernel.rebuildNodeIndexesFromKv
+      )(kv, { ctx: options.ctx });
+      return Array.isArray(rebuilt?.summaries) ? rebuilt.summaries : [];
+    };
+    if (!Array.isArray(stored)) return strict ? rebuild() : null;
+    const normalized = kernel.normalizeNodeSummaryIndex(stored);
+    if (normalized.requiresRebuild === true) return rebuild();
+    return state.NodesRevisionCacheGeneration === cacheGeneration
+      ? kernel.primeNodeSummaryCaches(normalized.nodes, kv)
+      : normalized.nodes;
+  };
   return {
     normalizeNodeIndex(index = []) {
       return [
@@ -36272,58 +27030,10 @@ function defineNodeIndexMethods(dependencies = {}, kernel = {}) {
       return normalizedNodes;
     },
     async getNodesSummaryIndex(kv, options = {}) {
-      if (!kv) return null;
-      const state = getNodeBindingCacheState(kv);
-      if (
-        options.useCache !== false &&
-        state.NodesListCache?.exp > nowMs() &&
-        Array.isArray(state.NodesListCache.data)
-      )
-        return state.NodesListCache.data;
-      const cacheGeneration = state.NodesRevisionCacheGeneration;
-      let stored = null;
-      try {
-        stored = await kv.get(kernel.NODES_SUMMARY_INDEX_KEY, { type: "json" });
-      } catch {
-        return null;
-      }
-      if (state.NodesRevisionCacheGeneration !== cacheGeneration)
-        return Array.isArray(stored) ? kernel.normalizeNodeSummaryIndex(stored).nodes : null;
-      if (!Array.isArray(stored)) return null;
-      const normalized = kernel.normalizeNodeSummaryIndex(stored);
-      if (normalized.requiresRebuild === true) {
-        const rebuilt = await kernel.rebuildNodeIndexesFromKv(kv, { ctx: options.ctx });
-        return Array.isArray(rebuilt?.summaries) ? rebuilt.summaries : [];
-      }
-      return state.NodesRevisionCacheGeneration === cacheGeneration
-        ? kernel.primeNodeSummaryCaches(normalized.nodes, kv)
-        : normalized.nodes;
+      return readNodesSummaryIndex(kv, options, false);
     },
     async getNodesSummaryIndexStrict(kv, options = {}) {
-      if (!kv) return null;
-      const state = getNodeBindingCacheState(kv);
-      if (
-        options.useCache !== false &&
-        state.NodesListCache?.exp > nowMs() &&
-        Array.isArray(state.NodesListCache.data)
-      )
-        return state.NodesListCache.data;
-      const cacheGeneration = state.NodesRevisionCacheGeneration;
-      const stored = await kvGetStrict(kv, kernel.NODES_SUMMARY_INDEX_KEY, { type: "json" });
-      if (state.NodesRevisionCacheGeneration !== cacheGeneration)
-        return Array.isArray(stored) ? kernel.normalizeNodeSummaryIndex(stored).nodes : [];
-      if (!Array.isArray(stored)) {
-        const rebuilt = await kernel.rebuildNodeIndexesFromKvStrict(kv, { ctx: options.ctx });
-        return Array.isArray(rebuilt?.summaries) ? rebuilt.summaries : [];
-      }
-      const normalized = kernel.normalizeNodeSummaryIndex(stored);
-      if (normalized.requiresRebuild === true) {
-        const rebuilt = await kernel.rebuildNodeIndexesFromKvStrict(kv, { ctx: options.ctx });
-        return Array.isArray(rebuilt?.summaries) ? rebuilt.summaries : [];
-      }
-      return state.NodesRevisionCacheGeneration === cacheGeneration
-        ? kernel.primeNodeSummaryCaches(normalized.nodes, kv)
-        : normalized.nodes;
+      return readNodesSummaryIndex(kv, options, true);
     },
     async loadNodeSummariesForMutation(kv, options = {}) {
       const stored = await kv.get(kernel.NODES_SUMMARY_INDEX_KEY, { type: "json" });
@@ -36394,16 +27104,6 @@ function defineNodeIndexMethods(dependencies = {}, kernel = {}) {
         ).summaries;
       }, kv);
     },
-    async listNodeEntityKeys(kv) {
-      return (await kernel.listKvKeys(kv, { prefix: kernel.PREFIX }))
-        .map((key) =>
-          String(key || "")
-            .replace(kernel.PREFIX, "")
-            .toLowerCase()
-            .trim(),
-        )
-        .filter(Boolean);
-    },
     async listNodeEntityKeysStrict(kv) {
       return (await kernel.listKvKeysStrict(kv, { prefix: kernel.PREFIX }))
         .map((key) =>
@@ -36413,37 +27113,6 @@ function defineNodeIndexMethods(dependencies = {}, kernel = {}) {
             .trim(),
         )
         .filter(Boolean);
-    },
-    async loadAllNodeEntitiesFromKv(kv, options = {}) {
-      const { ctx } = options;
-      if (!kv) return [];
-      return (
-        await runWithConcurrency(
-          await kernel.listNodeEntityKeys(kv),
-          Config.Defaults.NodesReadConcurrency,
-          async (name) => {
-            try {
-              const stored = await kv.get(`${kernel.PREFIX}${name}`, { type: "json" });
-              if (!stored) return null;
-              const normalizedNode = kernel.normalizeNode(name, stored);
-              if (
-                normalizedNode.changed &&
-                !getNodeResourceLimitViolation(name, normalizedNode.data)
-              ) {
-                const task = kv.put(`${kernel.PREFIX}${name}`, JSON.stringify(normalizedNode.data));
-                if (ctx) ctx.waitUntil(task);
-                else await task;
-              }
-              return {
-                name,
-                ...normalizedNode.data,
-              };
-            } catch {
-              return null;
-            }
-          },
-        )
-      ).filter(Boolean);
     },
     async loadAllNodeEntitiesFromKvStrict(kv, options = {}) {
       if (!kv) return [];
@@ -36560,58 +27229,6 @@ function defineNodeIndexMethods(dependencies = {}, kernel = {}) {
           ) || normalizedNode
         );
       }, kv);
-    },
-    async removeNodeSummaryEntry(nodeName, options = {}) {
-      const { kv, ctx } = options;
-      if (!kv) return [];
-      const name = String(nodeName || "")
-        .toLowerCase()
-        .trim();
-      return await runNodeIndexMutation(async () => {
-        const nextNodes = (await kernel.loadNodeSummariesForMutation(kv, { ctx })).filter(
-          (node) =>
-            String(node?.name || "")
-              .toLowerCase()
-              .trim() !== name,
-        );
-        return (
-          await kernel.commitNodesSummaryIndexMutation(nextNodes, {
-            kv,
-            ctx,
-          })
-        ).summaries;
-      }, kv);
-    },
-    async getNodesIndex(kv) {
-      if (!kv) return [];
-      const state = getNodeBindingCacheState(kv);
-      if (state.NodesIndexCache?.exp > nowMs() && Array.isArray(state.NodesIndexCache.data))
-        return [...state.NodesIndexCache.data];
-      if (state.NodesListCache?.exp > nowMs() && Array.isArray(state.NodesListCache.data)) {
-        const cachedIndex = kernel.normalizeNodeIndex(
-          state.NodesListCache.data.map((node) => node?.name),
-        );
-        state.NodesIndexCache = {
-          data: cachedIndex,
-          exp: nowMs() + 6e4,
-        };
-        return [...cachedIndex];
-      }
-      const cacheGeneration = state.NodesRevisionCacheGeneration;
-      const index = kernel.normalizeNodeIndex(
-        (await kv.get(kernel.NODES_INDEX_KEY, { type: "json" })) || [],
-      );
-      if (state.NodesRevisionCacheGeneration !== cacheGeneration) return [...index];
-      if (!index.length) {
-        const rebuilt = await kernel.rebuildNodeIndexesFromKv(kv);
-        return [...kernel.normalizeNodeIndex(rebuilt.index)];
-      }
-      if (state.NodesRevisionCacheGeneration === cacheGeneration)
-        state.NodesIndexCache = {
-          data: index,
-          exp: nowMs() + 6e4,
-        };
-      return [...index];
     },
     buildPlaybackRouteHotSignature(nodeName, nodeData = {}) {
       const name = String(nodeName || "")
@@ -37010,7 +27627,7 @@ function defineDnsHistoryMethods(dependencies = {}, kernel = {}) {
       now = /* @__PURE__ */ new Date(),
       utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
     ) {
-      return buildOffsetClockParts(now, utcOffsetMinutes).dateKey;
+      return buildScheduleLocalContext(now, utcOffsetMinutes).dateKey;
     },
   };
 }
@@ -37033,6 +27650,7 @@ function defineKvSafetyMethods(dependencies = {}, kernel = {}) {
     async listKvKeys(kv, options = {}) {
       if (!kv || typeof kv.list !== "function") return [];
       const prefix = String(options.prefix || "");
+      const strict = options.strict === true;
       const collected = [];
       let cursor = "";
       let guard = 0;
@@ -37040,12 +27658,8 @@ function defineKvSafetyMethods(dependencies = {}, kernel = {}) {
       const seenCursors = /* @__PURE__ */ new Set();
       while (guard < 1e3) {
         guard += 1;
-        const page = cursor
-          ? await kv.list({
-              prefix,
-              cursor,
-            })
-          : await kv.list({ prefix });
+        const listOptions = cursor ? { prefix, cursor } : { prefix };
+        const page = strict ? await kvListStrict(kv, listOptions) : await kv.list(listOptions);
         for (const item of page?.keys || []) {
           const name = String(item?.name || "").trim();
           if (name) collected.push(name);
@@ -37056,90 +27670,38 @@ function defineKvSafetyMethods(dependencies = {}, kernel = {}) {
           break;
         }
         if (!nextCursor || nextCursor === cursor || seenCursors.has(nextCursor)) {
-          const error = /* @__PURE__ */ new Error("KV key scan did not complete");
-          error.code = "KV_SCAN_INCOMPLETE";
-          error.status = 409;
-          error.details = {
-            prefix,
-            pageCount: guard,
-            cursor: nextCursor,
-            reason: !nextCursor ? "missing_cursor" : "repeated_cursor",
-          };
-          throw error;
+          throw createStructuredConfigError(
+            "KV_SCAN_INCOMPLETE",
+            "KV key scan did not complete",
+            409,
+            {
+              prefix,
+              pageCount: guard,
+              cursor: nextCursor,
+              reason: !nextCursor ? "missing_cursor" : "repeated_cursor",
+            },
+          );
         }
         seenCursors.add(nextCursor);
         cursor = nextCursor;
       }
       if (!completed) {
-        const error = /* @__PURE__ */ new Error("KV key scan exceeded the page safety limit");
-        error.code = "KV_SCAN_INCOMPLETE";
-        error.status = 409;
-        error.details = {
-          prefix,
-          pageCount: guard,
-          cursor,
-          reason: "page_limit",
-        };
-        throw error;
+        throw createStructuredConfigError(
+          "KV_SCAN_INCOMPLETE",
+          "KV key scan exceeded the page safety limit",
+          409,
+          {
+            prefix,
+            pageCount: guard,
+            cursor,
+            reason: "page_limit",
+          },
+        );
       }
       return [...new Set(collected)];
     },
     async listKvKeysStrict(kv, options = {}) {
-      if (!kv || typeof kv.list !== "function") return [];
-      const prefix = String(options.prefix || "");
-      const collected = [];
-      let cursor = "";
-      let guard = 0;
-      let completed = false;
-      const seenCursors = /* @__PURE__ */ new Set();
-      while (guard < 1e3) {
-        guard += 1;
-        const page = await kvListStrict(
-          kv,
-          cursor
-            ? {
-                prefix,
-                cursor,
-              }
-            : { prefix },
-        );
-        for (const item of page?.keys || []) {
-          const name = String(item?.name || "").trim();
-          if (name) collected.push(name);
-        }
-        const nextCursor = typeof page?.cursor === "string" ? page.cursor : "";
-        if (page?.list_complete === true) {
-          completed = true;
-          break;
-        }
-        if (!nextCursor || nextCursor === cursor || seenCursors.has(nextCursor)) {
-          const error = /* @__PURE__ */ new Error("KV key scan did not complete");
-          error.code = "KV_SCAN_INCOMPLETE";
-          error.status = 409;
-          error.details = {
-            prefix,
-            pageCount: guard,
-            cursor: nextCursor,
-            reason: !nextCursor ? "missing_cursor" : "repeated_cursor",
-          };
-          throw error;
-        }
-        seenCursors.add(nextCursor);
-        cursor = nextCursor;
-      }
-      if (!completed) {
-        const error = /* @__PURE__ */ new Error("KV key scan exceeded the page safety limit");
-        error.code = "KV_SCAN_INCOMPLETE";
-        error.status = 409;
-        error.details = {
-          prefix,
-          pageCount: guard,
-          cursor,
-          reason: "page_limit",
-        };
-        throw error;
-      }
-      return [...new Set(collected)];
+      return kernel.listKvKeys(kv, { ...options, strict: true });
     },
     async readRepairableRuntimeConfig(kv) {
       if (!kv)
@@ -37154,14 +27716,15 @@ function defineKvSafetyMethods(dependencies = {}, kernel = {}) {
       try {
         rawText = await kv.get(kernel.CONFIG_KEY);
       } catch (cause) {
-        const error = /* @__PURE__ */ new Error("KV tidy could not read the runtime config");
-        error.code = "KV_TIDY_CONFIG_READ_FAILED";
-        error.status = 503;
-        error.details = {
-          key: kernel.CONFIG_KEY,
-          cause: getErrorMessage(cause, "kv_read_failed"),
-        };
-        throw error;
+        throw createStructuredConfigError(
+          "KV_TIDY_CONFIG_READ_FAILED",
+          "KV tidy could not read the runtime config",
+          503,
+          {
+            key: kernel.CONFIG_KEY,
+            cause: getErrorMessage(cause, "kv_read_failed"),
+          },
+        );
       }
       if (rawText === null || rawText === void 0 || rawText === "")
         return {
@@ -37475,28 +28038,27 @@ function defineNodeKvTidyMethods(dependencies = {}, kernel = {}) {
         try {
           rawNode = await kvGetStrict(kv, key, { type: "json" });
         } catch (cause) {
-          const error = /* @__PURE__ */ new Error(`KV tidy could not read node ${nodeName}`);
-          error.code = "KV_TIDY_NODE_READ_FAILED";
-          error.status = 503;
-          error.details = {
-            key,
-            nodeName,
-            cause: getErrorMessage(cause, "kv_read_failed"),
-          };
-          throw error;
-        }
-        if (!isPlainObject(rawNode)) {
-          const error = /* @__PURE__ */ new Error(
-            `KV tidy found an invalid node entity: ${nodeName}`,
+          throw createStructuredConfigError(
+            "KV_TIDY_NODE_READ_FAILED",
+            `KV tidy could not read node ${nodeName}`,
+            503,
+            {
+              key,
+              nodeName,
+              cause: getErrorMessage(cause, "kv_read_failed"),
+            },
           );
-          error.code = "KV_TIDY_NODE_INVALID";
-          error.status = 409;
-          error.details = {
-            key,
-            nodeName,
-          };
-          throw error;
         }
+        if (!isPlainObject(rawNode))
+          throw createStructuredConfigError(
+            "KV_TIDY_NODE_INVALID",
+            `KV tidy found an invalid node entity: ${nodeName}`,
+            409,
+            {
+              key,
+              nodeName,
+            },
+          );
         const legacyNodeState = collectLegacyNodeState(rawNode);
         if (legacyNodeState.shouldAddToSourceDirectNodes)
           sourceDirectNodesSelection = normalizeNodeNameList([
@@ -37548,26 +28110,6 @@ function defineNodeKvTidyMethods(dependencies = {}, kernel = {}) {
         migratedDefaultPortLineCount,
         rollbackKvEntries: [...rollbackKvEntries, ...nodeRollbackEntries],
       };
-    },
-    buildKvTidyNoteParts(payload = {}, options = {}) {
-      const noteParts = [];
-      if (Array.isArray(payload.legacyKeysPresent) && payload.legacyKeysPresent.length)
-        noteParts.push(`legacy_keys=${payload.legacyKeysPresent.join(",")}`);
-      if (Number(payload.rewrittenNodeCount) > 0)
-        noteParts.push(`rewritten_nodes=${payload.rewrittenNodeCount}`);
-      if (Number(payload.migratedTopLevelPortNodeCount) > 0)
-        noteParts.push(`top_level_port_nodes=${payload.migratedTopLevelPortNodeCount}`);
-      if (Number(payload.migratedLinePortCount) > 0)
-        noteParts.push(`line_ports=${payload.migratedLinePortCount}`);
-      if (Number(payload.migratedDefaultPortNodeCount) > 0)
-        noteParts.push(`default_port_nodes=${payload.migratedDefaultPortNodeCount}`);
-      if (Number(payload.migratedDefaultPortLineCount) > 0)
-        noteParts.push(`default_port_lines=${payload.migratedDefaultPortLineCount}`);
-      if (options.includeRepairSource === true && options.repairedConfig?.hadMalformedValue)
-        noteParts.push(
-          `${options.repairLabel || "config_source"}=${options.repairedConfig.source}`,
-        );
-      return noteParts;
     },
     buildKvTidyPlanHash(plan = {}) {
       const mutationPlan = (Array.isArray(plan?.mutationPlan) ? plan.mutationPlan : []).map(
@@ -37674,11 +28216,9 @@ var NodeProxyFacade = class {
     return this.httpService.isPlaybackCriticalSegments(segments, 2);
   }
 
-  async #resolveProxyRouteContext(routeContext, env, ctx, request) {
-    if (!routeContext.root) return null;
-    const playbackHotEligible = this.#isPlaybackCriticalRouteContext(routeContext);
-    let playbackRouteHotSnapshot = playbackHotEligible
-      ? await this.nodeRouteReader.getVerifiedPlaybackRouteHotSnapshot(routeContext.root, env)
+  async #loadRouteNodeState(nodeName, env, ctx, playbackHotEligible) {
+    const playbackRouteHotSnapshot = playbackHotEligible
+      ? await this.nodeRouteReader.getVerifiedPlaybackRouteHotSnapshot(nodeName, env)
       : null;
     let targetHotCacheState = playbackHotEligible
       ? playbackRouteHotSnapshot
@@ -37687,15 +28227,52 @@ var NodeProxyFacade = class {
       : "skip";
     const nodeData =
       playbackRouteHotSnapshot?.nodeData ||
-      (await this.nodeRouteReader.getNode(routeContext.root, env, ctx));
+      (await this.nodeRouteReader.getNode(nodeName, env, ctx));
     if (!nodeData) return null;
-    const nodeCacheState = getNodeResourceLimitViolation(routeContext.root, nodeData)
+    const nodeCacheState = getNodeResourceLimitViolation(nodeName, nodeData)
       ? "oversized_bypass"
       : "";
     if (nodeCacheState) targetHotCacheState = nodeCacheState;
-    if (isHostPrefixEntryMode(nodeData?.entryMode)) return null;
-    const secret = nodeData.secret;
-    const routePrefix = buildProxyPrefix(routeContext.root, secret);
+    return {
+      nodeData,
+      nodeCacheState,
+      targetHotCacheState,
+      playbackRouteHotSnapshot,
+    };
+  }
+
+  async #finalizeRouteNodeState(nodeName, nodeState, playbackHotEligible, env) {
+    if (playbackHotEligible && !nodeState.playbackRouteHotSnapshot)
+      nodeState.playbackRouteHotSnapshot = await this.nodeRouteReader.primePlaybackRouteHotSnapshot(
+        nodeName,
+        nodeState.nodeData,
+        env,
+      );
+    return nodeState;
+  }
+
+  async #resolveRootPathProxyRoute(routeContext, env, ctx, request, options = {}) {
+    const compatMode = options.compatMode === true;
+    if (
+      !routeContext?.root ||
+      (compatMode && !this.#isHostPrefixPathCompatHostRequest(routeContext))
+    )
+      return null;
+    const nodeName = routeContext.root;
+    const playbackHotEligible = this.#isPlaybackCriticalRouteContext(routeContext);
+    const nodeState = await this.#loadRouteNodeState(nodeName, env, ctx, playbackHotEligible);
+    if (!nodeState) return null;
+    const { nodeData } = nodeState;
+    if (
+      compatMode
+        ? !isHostPrefixEntryMode(nodeData?.entryMode)
+        : isHostPrefixEntryMode(nodeData?.entryMode)
+    )
+      return null;
+    const secret = compatMode ? "" : nodeData.secret;
+    const routePrefix = compatMode
+      ? buildProxyPrefix(nodeName, "", { entryMode: "kv_route" })
+      : buildProxyPrefix(nodeName, secret);
     const rootPrefixLen = 1 + routeContext.rootRaw.length;
     const rawPathAfterRoot = routeContext.normalizedPathname.substring(rootPrefixLen);
     const pathNormalizationState = tryNormalizeEmbeddedSameOriginPlaybackProxyPath(
@@ -37705,11 +28282,11 @@ var NodeProxyFacade = class {
     );
     const normalizedPathAfterRoot = pathNormalizationState?.normalizedPath || rawPathAfterRoot;
     const normalizedPathname = `/${routeContext.rootRaw}${normalizedPathAfterRoot === "/" ? "/" : normalizedPathAfterRoot}`;
-    const normalizedSegments = pathNormalizationState
-      ? normalizedPathname.split("/").filter(Boolean)
-      : routeContext.segments;
     let prefixLen = rootPrefixLen;
-    if (secret) {
+    if (!compatMode && secret) {
+      const normalizedSegments = pathNormalizationState
+        ? normalizedPathname.split("/").filter(Boolean)
+        : routeContext.segments;
       const secretRaw = normalizedSegments[1] || "";
       if (safeDecodeSegment(secretRaw) !== secret) return null;
       prefixLen += 1 + secretRaw.length;
@@ -37723,30 +28300,31 @@ var NodeProxyFacade = class {
         })()
       : routeContext.requestUrl;
     const linkVariantState = consumeProxyLinkVariantPrefix(normalizedRemainingInput);
-    let remaining = linkVariantState.remaining;
+    const remaining = linkVariantState.remaining || "/";
     if (
       (normalizedRemainingInput === "" && !normalizedRequestUrl.pathname.endsWith("/")) ||
       linkVariantState.needsTrailingSlashRedirect === true
     )
       return { response: this.#buildTrailingSlashRedirectResponse(request, normalizedPathname) };
-    if (remaining === "") remaining = "/";
-    if (playbackHotEligible && !playbackRouteHotSnapshot)
-      playbackRouteHotSnapshot = await this.nodeRouteReader.primePlaybackRouteHotSnapshot(
-        routeContext.root,
-        nodeData,
-        env,
-      );
+    await this.#finalizeRouteNodeState(nodeName, nodeState, playbackHotEligible, env);
     return {
-      nodeData,
+      ...nodeState,
+      nodeName,
       secret,
       remaining: sanitizeProxyPath(remaining),
       linkVariant: linkVariantState.linkVariant,
       requestUrl: normalizedRequestUrl,
       pathNormalizationState,
-      playbackRouteHotSnapshot,
-      targetHotCacheState,
-      nodeCacheState,
       entryMode: "kv_route",
+      ...(compatMode
+        ? {
+            routeKindOverride:
+              options.isLegacyHostRequest === true
+                ? "legacy_host_prefix_path_compat"
+                : "host_prefix_path_compat",
+            attachLegacyProxyContext: options.isLegacyHostRequest === true,
+          }
+        : {}),
     };
   }
 
@@ -37758,28 +28336,12 @@ var NodeProxyFacade = class {
   }
 
   async #resolveHostPrefixProxyRouteContext(routeContext, env, ctx, request) {
-    const hostPrefixMatch = routeContext?.hostPrefixMatch;
-    if (!hostPrefixMatch?.prefix) return null;
-    const nodeName = hostPrefixMatch.prefix;
+    const nodeName = routeContext?.hostPrefixMatch?.prefix;
+    if (!nodeName) return null;
     const playbackHotEligible = this.#isHostPrefixPlaybackCriticalRouteContext(routeContext);
-    let playbackRouteHotSnapshot = playbackHotEligible
-      ? await this.nodeRouteReader.getVerifiedPlaybackRouteHotSnapshot(nodeName, env)
-      : null;
-    let targetHotCacheState = playbackHotEligible
-      ? playbackRouteHotSnapshot
-        ? "hit"
-        : "miss"
-      : "skip";
-    const nodeData =
-      playbackRouteHotSnapshot?.nodeData ||
-      (await this.nodeRouteReader.getNode(nodeName, env, ctx));
-    if (!nodeData || !isHostPrefixEntryMode(nodeData?.entryMode)) return null;
-    const nodeCacheState = getNodeResourceLimitViolation(nodeName, nodeData)
-      ? "oversized_bypass"
-      : "";
-    if (nodeCacheState) targetHotCacheState = nodeCacheState;
+    const nodeState = await this.#loadRouteNodeState(nodeName, env, ctx, playbackHotEligible);
+    if (!nodeState || !isHostPrefixEntryMode(nodeState.nodeData?.entryMode)) return null;
     const linkVariantState = consumeProxyLinkVariantPrefix(routeContext.normalizedPathname);
-    let remaining = linkVariantState.remaining;
     if (linkVariantState.needsTrailingSlashRedirect === true)
       return {
         response: this.#buildTrailingSlashRedirectResponse(
@@ -37787,22 +28349,14 @@ var NodeProxyFacade = class {
           routeContext.normalizedPathname,
         ),
       };
-    if (remaining === "") remaining = "/";
-    if (playbackHotEligible && !playbackRouteHotSnapshot)
-      playbackRouteHotSnapshot = await this.nodeRouteReader.primePlaybackRouteHotSnapshot(
-        nodeName,
-        nodeData,
-        env,
-      );
+    await this.#finalizeRouteNodeState(nodeName, nodeState, playbackHotEligible, env);
     return {
-      nodeData,
+      ...nodeState,
+      nodeName,
       secret: "",
-      remaining: sanitizeProxyPath(remaining),
+      remaining: sanitizeProxyPath(linkVariantState.remaining || "/"),
       linkVariant: linkVariantState.linkVariant,
       requestUrl: routeContext.requestUrl,
-      playbackRouteHotSnapshot,
-      targetHotCacheState,
-      nodeCacheState,
       entryMode: "host_prefix",
     };
   }
@@ -37820,128 +28374,33 @@ var NodeProxyFacade = class {
     );
   }
 
-  async #resolveHostPrefixPathCompatRouteContext(routeContext, env, ctx, request, options = {}) {
-    if (!this.#isHostPrefixPathCompatHostRequest(routeContext) || !routeContext?.root) return null;
-    const nodeName = routeContext.root;
-    const playbackHotEligible = this.#isPlaybackCriticalRouteContext(routeContext);
-    let playbackRouteHotSnapshot = playbackHotEligible
-      ? await this.nodeRouteReader.getVerifiedPlaybackRouteHotSnapshot(nodeName, env)
-      : null;
-    let targetHotCacheState = playbackHotEligible
-      ? playbackRouteHotSnapshot
-        ? "hit"
-        : "miss"
-      : "skip";
-    const nodeData =
-      playbackRouteHotSnapshot?.nodeData ||
-      (await this.nodeRouteReader.getNode(nodeName, env, ctx));
-    if (!nodeData || !isHostPrefixEntryMode(nodeData?.entryMode)) return null;
-    const nodeCacheState = getNodeResourceLimitViolation(nodeName, nodeData)
-      ? "oversized_bypass"
-      : "";
-    if (nodeCacheState) targetHotCacheState = nodeCacheState;
-    const routePrefix = buildProxyPrefix(nodeName, "", { entryMode: "kv_route" });
-    const rootPrefixLen = 1 + routeContext.rootRaw.length;
-    const rawPathAfterRoot = routeContext.normalizedPathname.substring(rootPrefixLen);
-    const pathNormalizationState = tryNormalizeEmbeddedSameOriginPlaybackProxyPath(
-      rawPathAfterRoot,
-      routeContext.requestUrl,
-      routePrefix,
-    );
-    const normalizedPathAfterRoot = pathNormalizationState?.normalizedPath || rawPathAfterRoot;
-    const normalizedPathname = `/${routeContext.rootRaw}${normalizedPathAfterRoot === "/" ? "/" : normalizedPathAfterRoot}`;
-    const normalizedRemainingInput = normalizedPathname.substring(rootPrefixLen);
-    const normalizedRequestUrl = pathNormalizationState
-      ? (() => {
-          const nextUrl = new URL(routeContext.requestUrl.toString());
-          nextUrl.pathname = normalizedPathname;
-          return nextUrl;
-        })()
-      : routeContext.requestUrl;
-    const linkVariantState = consumeProxyLinkVariantPrefix(normalizedRemainingInput);
-    let remaining = linkVariantState.remaining;
-    if (
-      (normalizedRemainingInput === "" && !normalizedRequestUrl.pathname.endsWith("/")) ||
-      linkVariantState.needsTrailingSlashRedirect === true
-    )
-      return { response: this.#buildTrailingSlashRedirectResponse(request, normalizedPathname) };
-    if (remaining === "") remaining = "/";
-    if (playbackHotEligible && !playbackRouteHotSnapshot)
-      playbackRouteHotSnapshot = await this.nodeRouteReader.primePlaybackRouteHotSnapshot(
-        nodeName,
-        nodeData,
-        env,
-      );
-    return {
-      nodeData,
-      nodeName,
-      secret: "",
-      remaining: sanitizeProxyPath(remaining),
-      linkVariant: linkVariantState.linkVariant,
-      requestUrl: normalizedRequestUrl,
-      pathNormalizationState,
-      playbackRouteHotSnapshot,
-      targetHotCacheState,
-      nodeCacheState,
-      entryMode: "kv_route",
-      routeKindOverride:
-        options.isLegacyHostRequest === true
-          ? "legacy_host_prefix_path_compat"
-          : "host_prefix_path_compat",
-      attachLegacyProxyContext: options.isLegacyHostRequest === true,
-    };
-  }
-
   async #resolveLegacyHostCookieRouteContext(routeContext, env, ctx, request) {
     if (!isLegacyProxyContextFallbackPath(routeContext?.normalizedPathname)) return null;
-    const cookieHeader = request.headers.get("Cookie") || "";
     const cookieValue = String(
-      parseCookieHeader(cookieHeader).get("legacy_proxy_ctx") || "",
+      parseCookieHeader(request.headers.get("Cookie") || "").get("legacy_proxy_ctx") || "",
     ).trim();
     if (!cookieValue) return null;
     const parsedContext = await parseLegacyProxyContextCookieValue(cookieValue, env, {
       requestHost: routeContext.requestHost,
     });
-    if (parsedContext?.ok !== true)
-      return { response: this.#buildLegacyProxyContextNotFoundResponse(request, env) };
-    const nodeName = String(parsedContext.payload?.node || "")
+    const nodeName = String(parsedContext?.payload?.node || "")
       .trim()
       .toLowerCase();
-    if (!nodeName) return { response: this.#buildLegacyProxyContextNotFoundResponse(request, env) };
+    if (parsedContext?.ok !== true || !nodeName)
+      return { response: this.#buildLegacyProxyContextNotFoundResponse(request, env) };
     const playbackHotEligible = isPlaybackCriticalProxyPath(routeContext.normalizedPathname);
-    let playbackRouteHotSnapshot = playbackHotEligible
-      ? await this.nodeRouteReader.getVerifiedPlaybackRouteHotSnapshot(nodeName, env)
-      : null;
-    let targetHotCacheState = playbackHotEligible
-      ? playbackRouteHotSnapshot
-        ? "hit"
-        : "miss"
-      : "skip";
-    const nodeData =
-      playbackRouteHotSnapshot?.nodeData ||
-      (await this.nodeRouteReader.getNode(nodeName, env, ctx));
-    if (!nodeData) return { response: this.#buildLegacyProxyContextNotFoundResponse(request, env) };
-    const nodeCacheState = getNodeResourceLimitViolation(nodeName, nodeData)
-      ? "oversized_bypass"
-      : "";
-    if (nodeCacheState) targetHotCacheState = nodeCacheState;
-    const hostPrefixCompat = isHostPrefixEntryMode(nodeData?.entryMode);
-    if (playbackHotEligible && !playbackRouteHotSnapshot)
-      playbackRouteHotSnapshot = await this.nodeRouteReader.primePlaybackRouteHotSnapshot(
-        nodeName,
-        nodeData,
-        env,
-      );
+    const nodeState = await this.#loadRouteNodeState(nodeName, env, ctx, playbackHotEligible);
+    if (!nodeState)
+      return { response: this.#buildLegacyProxyContextNotFoundResponse(request, env) };
+    const hostPrefixCompat = isHostPrefixEntryMode(nodeState.nodeData?.entryMode);
+    await this.#finalizeRouteNodeState(nodeName, nodeState, playbackHotEligible, env);
     return {
-      nodeData,
+      ...nodeState,
       nodeName,
-      secret: hostPrefixCompat ? "" : nodeData.secret,
+      secret: hostPrefixCompat ? "" : nodeState.nodeData.secret,
       remaining: routeContext.normalizedPathname,
       linkVariant: "main",
       requestUrl: routeContext.requestUrl,
-      playbackRouteHotSnapshot,
-      targetHotCacheState,
-      nodeCacheState,
       entryMode: "kv_route",
       routeKindOverride: hostPrefixCompat
         ? "legacy_host_context_cookie_host_prefix_compat"
@@ -37949,26 +28408,48 @@ var NodeProxyFacade = class {
     };
   }
 
+  #dispatchProxyRoute(request, env, ctx, routeContext, runtimeConfig, routeState) {
+    return this.proxyApi.handle(
+      request,
+      routeState.nodeData,
+      routeState.remaining,
+      routeState.nodeName,
+      routeState.secret,
+      env,
+      ctx,
+      {
+        requestUrl: routeState.requestUrl || routeContext.requestUrl,
+        linkVariant: routeState.linkVariant,
+        ...(routeState.pathNormalizationState
+          ? { pathNormalizationState: routeState.pathNormalizationState }
+          : {}),
+        targetHotCacheState: routeState.targetHotCacheState,
+        nodeCacheState: routeState.nodeCacheState,
+        cachedTargetRecords: Array.isArray(routeState.playbackRouteHotSnapshot?.targetRecords)
+          ? routeState.playbackRouteHotSnapshot.targetRecords
+          : null,
+        nodeCacheRevision: routeState.playbackRouteHotSnapshot?.nodeCacheRevision || "",
+        runtimeConfig,
+        runtimeRouteContext: routeContext,
+        entryMode: routeState.entryMode,
+        ...(routeState.routeKindOverride
+          ? { routeKindOverride: routeState.routeKindOverride }
+          : {}),
+      },
+    );
+  }
+
   async handle(request, env, ctx, routeContext) {
     if (!routeContext) throw new TypeError("NodeProxyFacade.handle requires routeContext");
-    const { requestHost, configuredHost, configuredLegacyHost } = routeContext;
-    const runtimeConfig = await this.configReader.getRuntimeConfig(env);
-    const isLegacyHostRequest = !!(
-      configuredLegacyHost &&
-      configuredLegacyHost !== configuredHost &&
-      requestHost === configuredLegacyHost
-    );
-    const hostPrefixProxyActive =
-      runtimeConfig.enableHostPrefixProxy === true && !!configuredHost && !isLegacyHostRequest;
-    routeContext.hostPrefixMatch = hostPrefixProxyActive
-      ? resolveHostPrefixMatch(requestHost, configuredHost)
-      : null;
-    const isConfiguredHostSubdomain = !!(
-      hostPrefixProxyActive &&
-      requestHost !== configuredHost &&
-      requestHost.endsWith(`.${configuredHost}`)
-    );
-    if (routeContext.hostPrefixMatch) {
+    const cached = resolvedFetchRoutingByRequest.get(request);
+    const matchedCached =
+      cached?.env === env && cached.routeContext === routeContext ? cached : null;
+    const runtimeConfig =
+      matchedCached?.runtimeConfig || (await this.configReader.getRuntimeConfig(env));
+    const hostRouting =
+      matchedCached?.hostRouting || resolveHostRoutingState(routeContext, runtimeConfig);
+    routeContext.hostPrefixMatch = hostRouting.hostPrefixMatch;
+    if (hostRouting.hostPrefixMatch) {
       const hostPrefixRoute = await this.#resolveHostPrefixProxyRouteContext(
         routeContext,
         env,
@@ -37977,115 +28458,69 @@ var NodeProxyFacade = class {
       );
       if (hostPrefixRoute?.response) return hostPrefixRoute.response;
       if (hostPrefixRoute?.nodeData)
-        return this.proxyApi.handle(
+        return this.#dispatchProxyRoute(
           request,
-          hostPrefixRoute.nodeData,
-          hostPrefixRoute.remaining,
-          routeContext.hostPrefixMatch.prefix,
-          hostPrefixRoute.secret,
           env,
           ctx,
-          {
-            requestUrl: hostPrefixRoute.requestUrl || routeContext.requestUrl,
-            linkVariant: hostPrefixRoute.linkVariant,
-            targetHotCacheState: hostPrefixRoute.targetHotCacheState,
-            nodeCacheState: hostPrefixRoute.nodeCacheState,
-            cachedTargetRecords: Array.isArray(
-              hostPrefixRoute.playbackRouteHotSnapshot?.targetRecords,
-            )
-              ? hostPrefixRoute.playbackRouteHotSnapshot.targetRecords
-              : null,
-            nodeCacheRevision: hostPrefixRoute.playbackRouteHotSnapshot?.nodeCacheRevision || "",
-            runtimeConfig,
-            runtimeRouteContext: routeContext,
-            entryMode: hostPrefixRoute.entryMode,
-          },
+          routeContext,
+          runtimeConfig,
+          hostPrefixRoute,
         );
       return this.#buildRouteCorsResponse(request, env, "Not Found", 404);
     }
-    if (isConfiguredHostSubdomain)
+    if (hostRouting.isConfiguredHostSubdomain)
       return this.#buildRouteCorsResponse(request, env, "Not Found", 404);
-    const hostPrefixCompatRoute = await this.#resolveHostPrefixPathCompatRouteContext(
+    const { requestHost } = routeContext;
+    const hostPrefixCompatRoute = await this.#resolveRootPathProxyRoute(
       routeContext,
       env,
       ctx,
       request,
-      { isLegacyHostRequest },
+      { compatMode: true, isLegacyHostRequest: hostRouting.isLegacyHostRequest },
     );
     if (hostPrefixCompatRoute?.response) return hostPrefixCompatRoute.response;
     if (hostPrefixCompatRoute?.nodeData) {
-      const hostPrefixCompatResponse = await this.proxyApi.handle(
+      const response = this.#dispatchProxyRoute(
         request,
-        hostPrefixCompatRoute.nodeData,
-        hostPrefixCompatRoute.remaining,
-        hostPrefixCompatRoute.nodeName,
-        hostPrefixCompatRoute.secret,
         env,
         ctx,
-        {
-          requestUrl: hostPrefixCompatRoute.requestUrl || routeContext.requestUrl,
-          linkVariant: hostPrefixCompatRoute.linkVariant,
-          pathNormalizationState: hostPrefixCompatRoute.pathNormalizationState,
-          targetHotCacheState: hostPrefixCompatRoute.targetHotCacheState,
-          nodeCacheState: hostPrefixCompatRoute.nodeCacheState,
-          cachedTargetRecords: Array.isArray(
-            hostPrefixCompatRoute.playbackRouteHotSnapshot?.targetRecords,
-          )
-            ? hostPrefixCompatRoute.playbackRouteHotSnapshot.targetRecords
-            : null,
-          nodeCacheRevision:
-            hostPrefixCompatRoute.playbackRouteHotSnapshot?.nodeCacheRevision || "",
-          runtimeConfig,
-          runtimeRouteContext: routeContext,
-          entryMode: hostPrefixCompatRoute.entryMode,
-          routeKindOverride: hostPrefixCompatRoute.routeKindOverride,
-        },
+        routeContext,
+        runtimeConfig,
+        hostPrefixCompatRoute,
       );
       return hostPrefixCompatRoute.attachLegacyProxyContext === true
         ? await this.#maybeAttachLegacyProxyContextResponse(
-            hostPrefixCompatResponse,
+            await response,
             requestHost,
             hostPrefixCompatRoute.nodeName,
             env,
           )
-        : hostPrefixCompatResponse;
+        : response;
     }
-    const proxyRoute = await this.#resolveProxyRouteContext(routeContext, env, ctx, request);
+    const proxyRoute = await this.#resolveRootPathProxyRoute(routeContext, env, ctx, request);
     if (proxyRoute?.response) return proxyRoute.response;
     if (proxyRoute?.nodeData) {
-      const proxyResponse = await this.proxyApi.handle(
+      const response = await this.#dispatchProxyRoute(
         request,
-        proxyRoute.nodeData,
-        proxyRoute.remaining,
-        routeContext.root,
-        proxyRoute.secret,
         env,
         ctx,
-        {
-          requestUrl: proxyRoute.requestUrl || routeContext.requestUrl,
-          linkVariant: proxyRoute.linkVariant,
-          pathNormalizationState: proxyRoute.pathNormalizationState,
-          targetHotCacheState: proxyRoute.targetHotCacheState,
-          nodeCacheState: proxyRoute.nodeCacheState,
-          cachedTargetRecords: Array.isArray(proxyRoute.playbackRouteHotSnapshot?.targetRecords)
-            ? proxyRoute.playbackRouteHotSnapshot.targetRecords
-            : null,
-          nodeCacheRevision: proxyRoute.playbackRouteHotSnapshot?.nodeCacheRevision || "",
-          runtimeConfig,
-          runtimeRouteContext: routeContext,
-          entryMode: proxyRoute.entryMode,
-        },
+        routeContext,
+        runtimeConfig,
+        proxyRoute,
       );
-      return isLegacyHostRequest
+      return hostRouting.isLegacyHostRequest
         ? await this.#maybeAttachLegacyProxyContextResponse(
-            proxyResponse,
+            response,
             requestHost,
             routeContext.root,
             env,
           )
-        : proxyResponse;
+        : response;
     }
-    if (isLegacyHostRequest && isLegacyProxyContextFallbackPath(routeContext.normalizedPathname)) {
+    if (
+      hostRouting.isLegacyHostRequest &&
+      isLegacyProxyContextFallbackPath(routeContext.normalizedPathname)
+    ) {
       const legacyCookieRoute = await this.#resolveLegacyHostCookieRouteContext(
         routeContext,
         env,
@@ -38093,46 +28528,24 @@ var NodeProxyFacade = class {
         request,
       );
       if (legacyCookieRoute?.response) return legacyCookieRoute.response;
-      if (legacyCookieRoute?.nodeData) {
-        const legacyCookieResponse = await this.proxyApi.handle(
-          request,
-          legacyCookieRoute.nodeData,
-          legacyCookieRoute.remaining,
-          legacyCookieRoute.nodeName,
-          legacyCookieRoute.secret,
-          env,
-          ctx,
-          {
-            requestUrl: legacyCookieRoute.requestUrl || routeContext.requestUrl,
-            linkVariant: legacyCookieRoute.linkVariant,
-            targetHotCacheState: legacyCookieRoute.targetHotCacheState,
-            nodeCacheState: legacyCookieRoute.nodeCacheState,
-            cachedTargetRecords: Array.isArray(
-              legacyCookieRoute.playbackRouteHotSnapshot?.targetRecords,
-            )
-              ? legacyCookieRoute.playbackRouteHotSnapshot.targetRecords
-              : null,
-            nodeCacheRevision: legacyCookieRoute.playbackRouteHotSnapshot?.nodeCacheRevision || "",
-            runtimeConfig,
-            runtimeRouteContext: routeContext,
-            entryMode: legacyCookieRoute.entryMode,
-            routeKindOverride: legacyCookieRoute.routeKindOverride,
-          },
-        );
+      if (legacyCookieRoute?.nodeData)
         return this.#maybeAttachLegacyProxyContextResponse(
-          legacyCookieResponse,
+          await this.#dispatchProxyRoute(
+            request,
+            env,
+            ctx,
+            routeContext,
+            runtimeConfig,
+            legacyCookieRoute,
+          ),
           requestHost,
           legacyCookieRoute.nodeName,
           env,
         );
-      }
     }
     return this.#buildRouteCorsResponse(request, env, "Not Found", 404);
   }
 };
-//#endregion
-//#region worker/features/maintenance/api.js
-
 //#endregion
 //#region worker/runtime/application-facades.js
 /**
@@ -38370,39 +28783,6 @@ function createWorkerApplication({ includeTestingSupport = false } = {}) {
     logger,
     service: kernel,
   });
-  const buildNodeRouteContext = (request, env) => {
-    const requestUrl = new URL(request.url);
-    const requestHost = normalizeHostnameText(requestUrl.hostname);
-    const normalizedPathname = sanitizeProxyPath(requestUrl.pathname);
-    const pathnameLower = normalizedPathname.toLowerCase();
-    const adminPath = getAdminPath(env);
-    const adminPathLower = adminPath.toLowerCase();
-    const adminLoginPath = buildAdminLoginPath(adminPath);
-    const adminLoginPathLower = adminLoginPath.toLowerCase();
-    const initHealth = warnInitHealthOnce(env, {
-      adminPath,
-      loginPath: adminLoginPath,
-    });
-    const segments = normalizedPathname.split("/").filter(Boolean);
-    const rootRaw = segments[0] || "";
-    const root = safeDecodeSegment(rootRaw).toLowerCase();
-    return {
-      initHealth,
-      requestUrl,
-      requestHost,
-      configuredHost: resolveConfiguredHost(env),
-      configuredLegacyHost: resolveConfiguredLegacyHost(env),
-      normalizedPathname,
-      pathnameLower,
-      adminPath,
-      adminPathLower,
-      adminLoginPath,
-      adminLoginPathLower,
-      segments,
-      rootRaw,
-      root,
-    };
-  };
   const isPotentialAdminWorkflowRoute = (routeContext, requestMethod) => {
     const isGetOrHead = requestMethod === "GET" || requestMethod === "HEAD";
     if (isGetOrHead && routeContext.pathnameLower === "/favicon.ico") return true;
@@ -38430,28 +28810,29 @@ function createWorkerApplication({ includeTestingSupport = false } = {}) {
       const isFaviconRoute =
         (requestMethod === "GET" || requestMethod === "HEAD") &&
         routeContext.pathnameLower === "/favicon.ico";
+      let runtimeConfig = null;
+      let hostRouting = null;
       if (!isFaviconRoute) {
-        const runtimeConfig = await configReader.getRuntimeConfig(env);
-        const isLegacyHostRequest = !!(
-          routeContext.configuredLegacyHost &&
-          routeContext.configuredLegacyHost !== routeContext.configuredHost &&
-          routeContext.requestHost === routeContext.configuredLegacyHost
-        );
-        const hostPrefixProxyActive =
-          runtimeConfig.enableHostPrefixProxy === true &&
-          !!routeContext.configuredHost &&
-          !isLegacyHostRequest;
-        const isConfiguredHostSubdomain =
-          hostPrefixProxyActive &&
-          routeContext.requestHost !== routeContext.configuredHost &&
-          routeContext.requestHost.endsWith(`.${routeContext.configuredHost}`);
-        if (isConfiguredHostSubdomain) return nodeProxy.handle(request, env, ctx, routeContext);
+        runtimeConfig = await configReader.getRuntimeConfig(env);
+        hostRouting = resolveHostRoutingState(routeContext, runtimeConfig);
       }
-      if (isPotentialAdminWorkflowRoute(routeContext, requestMethod)) {
-        const adminResponse = await adminConsole.handle(request, env, ctx);
-        if (adminResponse) return adminResponse;
+      resolvedFetchRoutingByRequest.set(request, {
+        env,
+        routeContext,
+        runtimeConfig,
+        hostRouting,
+      });
+      try {
+        if (hostRouting?.isConfiguredHostSubdomain)
+          return await nodeProxy.handle(request, env, ctx, routeContext);
+        if (isPotentialAdminWorkflowRoute(routeContext, requestMethod)) {
+          const adminResponse = await adminConsole.handle(request, env, ctx);
+          if (adminResponse) return adminResponse;
+        }
+        return await nodeProxy.handle(request, env, ctx, routeContext);
+      } finally {
+        resolvedFetchRoutingByRequest.delete(request);
       }
-      return nodeProxy.handle(request, env, ctx, routeContext);
     },
     scheduled(event, env, ctx) {
       return scheduledMaintenance.handle(event, env, ctx);
@@ -38463,7 +28844,7 @@ function createWorkerApplication({ includeTestingSupport = false } = {}) {
     scheduledMaintenance,
     workerHandler,
   };
-  if (includeTestingSupport === true) {
+  if (import.meta.env?.WORKER_PRODUCTION !== true && includeTestingSupport === true) {
     application.testingSupport = Object.freeze({
       cacheManager,
       kernel,
@@ -38494,58 +28875,32 @@ function createWorkerApplication({ includeTestingSupport = false } = {}) {
 
 export {
   AdminConsoleFacade,
-  Config,
   NodeProxyFacade,
   ScheduledMaintenanceFacade,
-  buildCanonicalWorkerMetadataCacheKey,
   buildDailyTelegramSummaryMessage,
-  buildDnsIpWorkspaceSummary,
-  buildFastSegmentUpstreamUrlText,
-  buildProbeUpstreamUrl,
   buildProxyAccessRuleProfile,
-  buildResolvedAdminIndexState,
-  buildUpstreamProxyUrl,
-  buildWorkerMetadataCacheIdentityPartition,
-  buildWorkerMetadataCacheLookupRequest,
-  buildWorkerMetadataCachePolicyRevision,
-  buildWorkerMetadataPrewarmIdentityPartition,
   cacheState,
   convertTmdbRequestFromUrl,
   defineAnalyticsCacheMethods,
   defineDatabaseStatusMethods,
   defineKvTidyMethods,
   defineNodeRepositoryMethods,
-  defineNodeProxyKernel,
-  defineSchemaInspectionMethods,
   defineSnapshotMethods,
   createProxyRequestLifecycle,
-  createTargetRecord,
   createWorkerApplication,
   databaseReadinessState,
   fetchDnsIpItemsFromUrlSource,
   fetchRequest,
-  getDueScheduledClockSlots,
   getRuntimeConfig,
-  hasWorkerMetadataPrivateIdentity,
-  hashStableStringParts,
   getNodeBindingCacheState,
   invalidateNodesRevisionCache,
   invalidateRuntimeConfigCache,
-  isEmbyWebProxyPath,
-  isTargetRecord,
   isolateState,
-  resolveEffectiveRoutingDecisionMode,
-  resolvePlaybackInfoRewriteUrlMode,
-  resolveRoutingDecisionMode,
   runKvDataMutation,
   runSingleFlight,
-  runWithConcurrency,
   resetNodeBindingCacheStates,
   resetRuntimeBindingStates,
   logBindingStates,
   runtimeState,
-  sanitizeRuntimeConfig,
-  serializeBoundedJson as serializeBoundedLogDetailJson,
-  shouldUseSegmentFastUpstreamBuilder,
   serveMedbItemsCounts,
 };

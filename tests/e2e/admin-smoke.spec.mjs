@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+
 import { expect, test } from "@playwright/test";
+
 import { loginAndWaitForAdminBoot } from "./support.mjs";
 
 // 管理台是单文件交付：这里刻意只用生产 HTML 里真实存在的选择器，

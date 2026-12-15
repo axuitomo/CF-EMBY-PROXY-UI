@@ -2,58 +2,66 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { createTestApplication } from "../worker/testing/hooks.js";
+import { serializeBoundedJson as serializeBoundedLogDetailJson } from "../worker/core/bounded-json.js";
+import { hashStableStringParts, hashStableText } from "../worker/core/hashing.js";
+import { runWithConcurrency } from "../worker/core/primitives.js";
+import { buildResolvedAdminIndexState } from "../worker/runtime/admin/index-source.js";
+import { detectCloudflareWorkerScriptUploadSyntax } from "../worker/runtime/admin/worker-upload.js";
 import {
   AdminConsoleFacade,
-  Config,
   NodeProxyFacade,
   ScheduledMaintenanceFacade,
-  buildCanonicalWorkerMetadataCacheKey,
   buildDailyTelegramSummaryMessage,
-  buildDnsIpWorkspaceSummary,
-  buildProbeUpstreamUrl,
   buildProxyAccessRuleProfile,
-  buildResolvedAdminIndexState,
-  buildUpstreamProxyUrl,
-  buildWorkerMetadataCacheIdentityPartition,
-  buildWorkerMetadataCacheLookupRequest,
-  buildWorkerMetadataCachePolicyRevision,
-  buildWorkerMetadataPrewarmIdentityPartition,
   fetchDnsIpItemsFromUrlSource,
   createProxyRequestLifecycle,
-  createTargetRecord,
   createWorkerApplication,
   convertTmdbRequestFromUrl,
   defineAnalyticsCacheMethods,
   defineDatabaseStatusMethods,
   defineNodeRepositoryMethods,
-  getDueScheduledClockSlots,
   logBindingStates,
   getNodeBindingCacheState,
   getRuntimeConfig,
-  hasWorkerMetadataPrivateIdentity,
-  hashStableStringParts,
   invalidateNodesRevisionCache,
   invalidateRuntimeConfigCache,
-  isEmbyWebProxyPath,
   isolateState,
-  resolveEffectiveRoutingDecisionMode,
-  resolvePlaybackInfoRewriteUrlMode,
-  resolveRoutingDecisionMode,
   runKvDataMutation,
   runSingleFlight,
-  runWithConcurrency,
   resetRuntimeBindingStates,
-  sanitizeRuntimeConfig,
-  serializeBoundedLogDetailJson,
   serveMedbItemsCounts,
 } from "../worker/runtime/application-facades.js";
+import { Config } from "../worker/runtime/config/defaults.js";
+import { sanitizeRuntimeConfig } from "../worker/runtime/config/model.js";
+import {
+  resolveEffectiveRoutingDecisionMode,
+  resolveRoutingDecisionMode,
+} from "../worker/runtime/config/routing-model.js";
+import { buildDnsIpWorkspaceSummary } from "../worker/runtime/dns/pool-model.js";
+import { getDueScheduledClockSlots } from "../worker/runtime/maintenance/time-model.js";
+import { resolveEffectiveNodeRealClientIpMode } from "../worker/runtime/nodes/legacy-model.js";
+import { normalizeNodeRealClientIpMode } from "../worker/runtime/nodes/policy-model.js";
+import { createTargetRecord } from "../worker/runtime/nodes/target-model.js";
+import {
+  buildCanonicalWorkerMetadataCacheKey,
+  buildWorkerMetadataCacheIdentityPartition,
+  buildWorkerMetadataCacheLookupRequest,
+  buildWorkerMetadataCachePolicyRevision,
+  buildWorkerMetadataPrewarmIdentityPartition,
+  hasWorkerMetadataPrivateIdentity,
+} from "../worker/runtime/proxy/metadata-cache/model.js";
+import { PlaybackInfoCacheStore } from "../worker/runtime/proxy/playback/cache.js";
 import {
   createPlaybackInfoRepresentation,
   inspectPlaybackInfoResponse,
 } from "../worker/runtime/proxy/playback/contract.js";
-import { PlaybackInfoCacheStore } from "../worker/runtime/proxy/playback/cache.js";
-import { hashStableText } from "../worker/core/hashing.js";
+import { isEmbyWebProxyPath } from "../worker/runtime/proxy/routing/path-model.js";
+import {
+  buildProbeUpstreamUrl,
+  buildUpstreamProxyUrl,
+  resolvePlaybackInfoRewriteUrlMode,
+} from "../worker/runtime/proxy/routing/url-model.js";
+import { createTestApplication } from "../worker/testing/hooks.js";
 // 与 frontend/scripts/build-admin-vendor.mjs 的 pins 一致：vendor 产物文件名 = hashStableText(upstreamUrl)。
 const BUNDLED_VENDOR_PINS = [
   "https://cdn.jsdelivr.net/npm/vue@3.5.32/dist/vue.runtime.global.prod.js",
@@ -8302,6 +8310,102 @@ test("Worker and HTML update accepts uploads whose files are not named worker.js
   }
 });
 
+test("Worker upload detects minified ESM bundles as module and binds body_part uploads to filename", async () => {
+  assert.equal(detectCloudflareWorkerScriptUploadSyntax("var a=1;export{a as default};"), "module");
+  assert.equal(
+    detectCloudflareWorkerScriptUploadSyntax('import{x}from"./dep.js";self.x=x;'),
+    "module",
+  );
+  assert.equal(
+    detectCloudflareWorkerScriptUploadSyntax(
+      "addEventListener('fetch', e => e.respondWith(new Response('ok')));",
+    ),
+    "service-worker",
+  );
+
+  const builtWorker = await readFile(new URL("../worker.js", import.meta.url), "utf8");
+  assert.equal(detectCloudflareWorkerScriptUploadSyntax(builtWorker), "module");
+  assert.equal(/(^|\n)\s*export\s+/m.test(builtWorker), true);
+
+  const { kv } = createInMemoryKvStore({
+    [kernel.CONFIG_KEY]: {
+      cfAccountId: "account-id",
+      cfZoneId: "zone-id",
+      cfApiToken: "api-token",
+    },
+  });
+  const env = { ENI_KV: kv, __CONFIG_CACHE_NAMESPACE: "worker-html-minified-esm-and-sw" };
+  const uploads = [];
+  invalidateRuntimeConfigCache();
+
+  try {
+    for (const workerScriptContent of [
+      "function f(){return new Response('esm')}export{f as default};",
+      "addEventListener('fetch', e => e.respondWith(new Response('sw')));",
+    ]) {
+      const response = await withWorkerGlobals(
+        {
+          fetch: async (input, init = {}) => {
+            const url = String(input);
+            if (url.includes("/workers/domains")) {
+              return Response.json({
+                success: true,
+                result: [{ hostname: "current.example", service: "current-worker" }],
+              });
+            }
+            if (url.includes("/workers/scripts/")) {
+              const metadata = JSON.parse(await init.body.get("metadata").text());
+              const partName = metadata.main_module ? "files" : metadata.body_part;
+              const uploadedPart = init.body.get(partName);
+              uploads.push({
+                metadata,
+                partName,
+                fileName: uploadedPart?.name,
+                contentType: uploadedPart?.type,
+              });
+              return Response.json({ success: true, result: {} });
+            }
+            throw new Error(`unexpected Cloudflare request: ${url}`);
+          },
+        },
+        () =>
+          adminActions.updateWorkerAndAdminIndex(
+            {
+              workerFileName: "worker.js",
+              workerScriptContent,
+              indexFileName: "index.html",
+              indexHtml: adminShellDocument({ body: '<div id="app"></div>' }),
+            },
+            {
+              env,
+              kv,
+              ctx: null,
+              request: new Request("https://current.example/admin"),
+            },
+          ),
+      );
+      assert.equal(response.status, 200);
+    }
+
+    assert.deepEqual(uploads, [
+      {
+        metadata: { main_module: "worker.js" },
+        partName: "files",
+        fileName: "worker.js",
+        contentType: "application/javascript+module",
+      },
+      {
+        metadata: { body_part: "worker.js" },
+        partName: "worker.js",
+        fileName: "worker.js",
+        contentType: "application/javascript",
+      },
+    ]);
+  } finally {
+    invalidateRuntimeConfigCache();
+  }
+});
+
 test("local index source persists in KV and renders through the same-origin vendor path", async () => {
   const { kv } = createInMemoryKvStore({ "sys:theme": {} });
   const env = { ADMIN_PATH: "/admin", ENI_KV: kv };
@@ -9449,7 +9553,10 @@ for (const cancellation of ["client", "consumer"]) {
           const outcome =
             cancellation === "client"
               ? assert.rejects(read, { code: "CLIENT_ABORTED" })
-              : read.then(({ done }) => assert.equal(done, true));
+              : (async () => {
+                  const { done } = await read;
+                  assert.equal(done, true);
+                })();
           await new Promise((resolve) => setImmediate(resolve));
           if (cancellation === "client") client.abort();
           else await reader.cancel();
@@ -11911,4 +12018,210 @@ test("compatible /api/stream route supports entry direct offload when enabled", 
     response.headers.get("Location"),
     "https://origin.test/emby/api/stream/fb671a66-088f-4196-87ad-b4a4a9a5fc28?api_key=tok&ApiKey=tok",
   );
+});
+
+test("realClientIpMode missing or empty defaults to inherit and follows global defaultRealClientIpMode", () => {
+  assert.equal(normalizeNodeRealClientIpMode(), "inherit");
+  assert.equal(normalizeNodeRealClientIpMode(""), "inherit");
+  assert.equal(normalizeNodeRealClientIpMode("invalid"), "inherit");
+  assert.equal(normalizeNodeRealClientIpMode("none"), "disable");
+  assert.equal(normalizeNodeRealClientIpMode("forward"), "forward");
+
+  assert.equal(resolveEffectiveNodeRealClientIpMode({}, {}), "forward");
+  assert.equal(
+    resolveEffectiveNodeRealClientIpMode({}, { defaultRealClientIpMode: "disable" }),
+    "disable",
+  );
+  assert.equal(
+    resolveEffectiveNodeRealClientIpMode(
+      { realClientIpMode: "" },
+      { defaultRealClientIpMode: "strip" },
+    ),
+    "strip",
+  );
+  assert.equal(
+    resolveEffectiveNodeRealClientIpMode(
+      { realClientIpMode: "forward" },
+      { defaultRealClientIpMode: "disable" },
+    ),
+    "forward",
+  );
+});
+
+test("realClientIpMode disable and strip sanitize CF geolocation and proxy client IP headers", async () => {
+  const mainlandHeaders = {
+    "User-Agent": "EmbyClient/1.0",
+    "X-Real-IP": "114.114.114.114",
+    "X-Forwarded-For": "114.114.114.114",
+    Forwarded: "for=114.114.114.114",
+    "CF-Connecting-IP": "114.114.114.114",
+    "CF-Connecting-IPv6": "240e::1",
+    "CF-Connecting-O2O": "1",
+    "CF-IPCountry": "CN",
+    "CF-IPContinent": "AS",
+    "CF-IPCity": "Beijing",
+    "CF-IPLatitude": "39.9042",
+    "CF-IPLongitude": "116.4074",
+    "CF-Region": "Beijing",
+    "CF-Region-Code": "BJ",
+    "CF-City": "Beijing",
+    "CF-Timezone": "Asia/Shanghai",
+    "CF-EW-Via": "15",
+    "CF-Worker": "spoofed.example",
+    "CF-Ray": "8a1234-HKG",
+    "CF-Visitor": '{"scheme":"https"}',
+    "CDN-Loop": "cloudflare",
+    "True-Client-IP": "114.114.114.114",
+    "Client-IP": "114.114.114.114",
+    "X-Client-IP": "114.114.114.114",
+    "X-Real-Client-IP": "114.114.114.114",
+    "X-Original-Forwarded-For": "114.114.114.114",
+    "X-Forwarded": "114.114.114.114",
+    "X-Forwarded-Client-IP": "114.114.114.114",
+    "X-Original-IP": "114.114.114.114",
+    "X-Originating-IP": "114.114.114.114",
+    "X-Remote-IP": "114.114.114.114",
+    "X-Remote-Addr": "114.114.114.114",
+    "X-Cluster-Client-IP": "114.114.114.114",
+    "X-ProxyUser-IP": "114.114.114.114",
+    "Fastly-Client-IP": "114.114.114.114",
+    "Fly-Client-IP": "114.114.114.114",
+    "DO-Connecting-IP": "114.114.114.114",
+    "EO-Connecting-IP": "114.114.114.114",
+    "Ali-CDN-Real-IP": "114.114.114.114",
+    "CDN-Src-IP": "114.114.114.114",
+    "Incap-Client-IP": "114.114.114.114",
+    Via: "1.1 edge-cn",
+  };
+  const nodeWithCustomHeaders = {
+    mediaAuthMode: "auto",
+    headers: {
+      "X-Proxy-Secret": "keep-me",
+      "CF-Connecting-IP": "114.114.114.114",
+      "X-Forwarded-For": "114.114.114.114",
+    },
+  };
+  const makeRequest = () =>
+    new Request("https://worker.test/paul/emby/Users/Public?api_key=tok", {
+      headers: mainlandHeaders,
+    });
+
+  const disabledTransport = await proxyService.buildProxyRequestState(
+    makeRequest(),
+    nodeWithCustomHeaders,
+    "/emby/Users/Public",
+    new URL("https://worker.test/paul/emby/Users/Public?api_key=tok"),
+    "114.114.114.114",
+    {},
+    false,
+    [],
+    { effectiveRealClientIpMode: "disable" },
+  );
+  for (const headerName of Object.keys(mainlandHeaders)) {
+    if (headerName === "User-Agent") continue;
+    assert.equal(
+      disabledTransport.newHeaders.has(headerName),
+      false,
+      `disable leaked ${headerName}`,
+    );
+  }
+  assert.equal(disabledTransport.newHeaders.get("User-Agent"), "EmbyClient/1.0");
+  assert.equal(disabledTransport.newHeaders.get("X-Proxy-Secret"), "keep-me");
+
+  const strippedTransport = await proxyService.buildProxyRequestState(
+    makeRequest(),
+    nodeWithCustomHeaders,
+    "/emby/Users/Public",
+    new URL("https://worker.test/paul/emby/Users/Public?api_key=tok"),
+    "114.114.114.114",
+    {},
+    false,
+    [],
+    { effectiveRealClientIpMode: "strip" },
+  );
+  for (const headerName of Object.keys(mainlandHeaders)) {
+    if (headerName === "User-Agent" || headerName === "X-Real-IP") continue;
+    assert.equal(strippedTransport.newHeaders.has(headerName), false, `strip leaked ${headerName}`);
+  }
+  assert.equal(strippedTransport.newHeaders.get("X-Real-IP"), "114.114.114.114");
+  assert.equal(strippedTransport.newHeaders.get("X-Proxy-Secret"), "keep-me");
+
+  const forwardedTransport = await proxyService.buildProxyRequestState(
+    new Request("https://worker.test/paul/emby/Users/Public?api_key=tok", {
+      headers: {
+        "X-Real-IP": "198.51.100.99",
+        "X-Forwarded-For": "198.51.100.99, 10.0.0.1",
+        Forwarded: "for=198.51.100.99",
+      },
+    }),
+    { mediaAuthMode: "auto" },
+    "/emby/Users/Public",
+    new URL("https://worker.test/paul/emby/Users/Public?api_key=tok"),
+    "203.0.113.10",
+    {},
+    false,
+    [],
+    { effectiveRealClientIpMode: "forward" },
+  );
+  assert.equal(forwardedTransport.newHeaders.get("X-Real-IP"), "203.0.113.10");
+  assert.equal(forwardedTransport.newHeaders.get("X-Forwarded-For"), "203.0.113.10");
+  assert.equal(forwardedTransport.newHeaders.has("Forwarded"), false);
+});
+
+test("legacy node without realClientIpMode inherits global disable setting end-to-end", async () => {
+  let sentHeaders = null;
+  const response = await withWorkerGlobals(
+    {
+      fetch: async (_url, init = {}) => {
+        sentHeaders = new Headers(init.headers);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+    async () => {
+      const request = new Request("https://worker.test/paul/emby/System/Info/Public", {
+        headers: {
+          "CF-Connecting-IP": "114.114.114.114",
+          "CF-IPCountry": "CN",
+          "CF-IPCity": "Shanghai",
+          "True-Client-IP": "114.114.114.114",
+          "X-Forwarded-For": "114.114.114.114",
+          "X-Real-IP": "114.114.114.114",
+          Via: "1.1 proxy",
+        },
+      });
+      return proxyService.handle(
+        request,
+        { target: "https://origin.test" },
+        "/emby/System/Info/Public",
+        "paul",
+        "",
+        {},
+        { waitUntil() {} },
+        {
+          requestUrl: new URL(request.url),
+          runtimeConfig: {
+            rateLimitRpm: 0,
+            defaultRealClientIpMode: "disable",
+          },
+        },
+      );
+    },
+  );
+
+  assert.equal(response.status, 200);
+  assert.ok(sentHeaders);
+  for (const name of [
+    "X-Real-IP",
+    "X-Forwarded-For",
+    "CF-Connecting-IP",
+    "CF-IPCountry",
+    "CF-IPCity",
+    "True-Client-IP",
+    "Via",
+  ]) {
+    assert.equal(sentHeaders.has(name), false, `unexpected upstream header ${name}`);
+  }
 });

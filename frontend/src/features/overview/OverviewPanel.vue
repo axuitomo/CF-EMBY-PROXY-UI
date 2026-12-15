@@ -1,5 +1,4 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   Activity,
   BadgeAlert,
@@ -10,6 +9,7 @@ import {
   ShieldAlert,
   Waypoints,
 } from "lucide-vue-next";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";
 import { destroyTrendChart, renderTrendChart } from "@/lib/chart";

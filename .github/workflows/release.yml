@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "V*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (for CDN release URL verification, e.g. V20.6)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full project checks
+        run: npm run check
+
+      - name: Build release Worker bundle and CDN frontend shell
+        run: npm run build:release
+
+      - name: Verify GitHub Release CDN asset contract
+        if: >-
+          github.repository == 'axuitomo/CF-EMBY-PROXY-UI' &&
+          (startsWith(github.ref, 'refs/tags/') || inputs.tag != '')
+        env:
+          TARGET_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag }}
+        run: >-
+          npm run check:publish --
+          --ref "$TARGET_TAG"
+          --repo "${{ github.repository }}"
+          --index-url "https://github.com/${{ github.repository }}/releases/download/${TARGET_TAG}/index.html"
+          --worker-url "https://github.com/${{ github.repository }}/releases/download/${TARGET_TAG}/worker.js"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: |
+            worker.js
+            frontend/dist/index.html
+          retention-days: 30

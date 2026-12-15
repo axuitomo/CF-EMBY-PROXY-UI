@@ -2,16 +2,23 @@ import { copyFile, cp, mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { parseArgs as parseCliArgs } from "node:util";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendDirectory = path.resolve(__dirname, "..");
 const sourcePath = path.join(frontendDirectory, "index.html");
 const vendorSourceDirectory = path.join(frontendDirectory, "vendor");
-const outFlagIndex = process.argv.indexOf("--out");
-const outDirectory =
-  outFlagIndex > 0 && process.argv[outFlagIndex + 1]
-    ? path.resolve(process.argv[outFlagIndex + 1])
-    : path.join(frontendDirectory, "dist");
+const { values: cliOptions } = parseCliArgs({
+  args: process.argv.slice(2),
+  options: {
+    out: { type: "string" },
+  },
+  strict: true,
+  allowPositionals: false,
+});
+const outDirectory = cliOptions.out
+  ? path.resolve(cliOptions.out)
+  : path.join(frontendDirectory, "dist");
 
 // 管理端仍是单文件交付：dist 里只有 index.html + vendor/（Worker 同源代理用的摇树产物）。
 // 模板没有 module script，走打包器只会原样搬运，所以这里直接覆盖输出目录，并清掉历史残留。

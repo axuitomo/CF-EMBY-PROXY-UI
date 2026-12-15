@@ -1,5 +1,4 @@
 <script setup>
-import { computed, ref } from "vue";
 import {
   Archive,
   CheckCircle2,
@@ -12,6 +11,7 @@ import {
   Upload,
   X,
 } from "lucide-vue-next";
+import { computed, ref } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";
 
