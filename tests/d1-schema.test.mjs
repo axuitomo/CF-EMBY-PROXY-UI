@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { Miniflare } from "miniflare";
 
+import { buildLogQueryPlanner } from "../worker/runtime/observability/log-query-planner.js";
 import { createTestApplication } from "../worker/testing/hooks.js";
 
 const { testPlatform, workerHandler } = createTestApplication();
@@ -1870,5 +1871,74 @@ test("D1 statistics reset never scans historical proxy logs and FTS rebuild has 
       0,
     );
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM proxy_logs").get().count, 10001);
+  });
+});
+
+test("LogQueryPlanner and getLogs align date-only boundaries with UTC offset and preserve full ISO timestamps", async () => {
+  const planner = buildLogQueryPlanner();
+  const utc8Day = planner.normalizeRequest(
+    {
+      filters: {
+        startDate: "2026-06-15",
+        endDate: "2026-06-15",
+      },
+    },
+    { scheduleUtcOffsetMinutes: 480 },
+  );
+  assert.equal(new Date(utc8Day.startTs).toISOString(), "2026-06-14T16:00:00.000Z");
+  assert.equal(new Date(utc8Day.endTs).toISOString(), "2026-06-15T15:59:59.999Z");
+
+  const fullIso = planner.normalizeRequest(
+    {
+      filters: {
+        startDate: "2026-06-15T01:02:03.000Z",
+        endDate: "2026-06-15T12:34:56.789Z",
+      },
+    },
+    { scheduleUtcOffsetMinutes: 480 },
+  );
+  assert.equal(fullIso.startTs, Date.parse("2026-06-15T01:02:03.000Z"));
+  assert.equal(fullIso.endTs, Date.parse("2026-06-15T12:34:56.789Z"));
+
+  await withDatabase(async (database, db) => {
+    await kernel.initializeD1Database(db, { includeFts: true });
+    const insideUtc8Ts = Date.parse("2026-06-14T16:30:00.000Z");
+    const outsideUtc8Ts = Date.parse("2026-06-15T16:30:00.000Z");
+    database
+      .prepare(
+        "INSERT INTO proxy_logs (timestamp, node_name, request_path, request_method, status_code, response_time, client_ip, category, created_at) VALUES (?, 'alpha', '/Items/in', 'GET', 200, 10, '1.1.1.1', 'api', '2026-06-15T00:30:00+08:00')",
+      )
+      .run(insideUtc8Ts);
+    database
+      .prepare(
+        "INSERT INTO proxy_logs (timestamp, node_name, request_path, request_method, status_code, response_time, client_ip, category, created_at) VALUES (?, 'alpha', '/Items/out', 'GET', 200, 10, '1.1.1.1', 'api', '2026-06-16T00:30:00+08:00')",
+      )
+      .run(outsideUtc8Ts);
+
+    const response = await adminActions.getLogs(
+      {
+        filters: {
+          startDate: "2026-06-15",
+          endDate: "2026-06-15",
+        },
+      },
+      {
+        db,
+        env: {
+          DB: db,
+          ENI_KV: {
+            async get(key) {
+              if (key === "sys:theme") return { scheduleUtcOffsetMinutes: 480, logEnabled: true };
+              return null;
+            },
+          },
+          __CONFIG_CACHE_NAMESPACE: "d1-logs-utc8-window",
+        },
+      },
+    );
+    assert.equal(response.status, 200);
+    const payload = await response.json();
+    assert.equal(payload.logs.length, 1);
+    assert.equal(payload.logs[0].request_path, "/Items/in");
   });
 });

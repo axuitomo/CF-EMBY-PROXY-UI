@@ -9,7 +9,9 @@ const ADMIN_LOCAL_INDEX_ASSET_REVISION_PREFIX = "local-";
 // 它需要一个自己的 revision 命名空间，才能复用同一套 vendor 改写与投递路径。
 export const ADMIN_BUNDLED_INDEX_ASSET_REVISION = "bundled";
 export const ADMIN_LOCAL_INDEX_KV_PREFIX = "sys:admin_index_upload:v1:";
+export const ADMIN_LOCAL_INDEX_META_KV_PREFIX = "sys:admin_index_upload_meta:v1:";
 export const ADMIN_ACTIVE_INDEX_KV_KEY = "sys:admin_index_active:v2";
+export const ADMIN_ACTIVE_INDEX_META_KV_KEY = "sys:admin_index_active_meta:v1";
 
 export function normalizeHttpUrl(value = "") {
   const rawValue = String(value || "").trim();

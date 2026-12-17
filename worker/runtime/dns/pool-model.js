@@ -90,16 +90,99 @@ export function isValidIpv4Address(value = "") {
   );
 }
 
-function isPrivateIpv4Address(value = "") {
+export function isReservedOrPrivateIpv4Address(value = "") {
   if (!isValidIpv4Address(value)) return false;
-  const [first = 0, second = 0] = String(value || "")
+  const [first = 0, second = 0, third = 0] = String(value || "")
     .trim()
     .split(".")
     .map((part) => Number(part));
-  if (first === 10 || first === 127) return true;
+  if (first === 0 || first === 10 || first === 127) return true;
+  if (first === 100 && second >= 64 && second <= 127) return true;
   if (first === 169 && second === 254) return true;
   if (first === 172 && second >= 16 && second <= 31) return true;
-  return first === 192 && second === 168;
+  if (first === 192 && second === 0 && (third === 0 || third === 2)) return true;
+  if (first === 192 && second === 168) return true;
+  if (first === 198 && (second === 18 || second === 19)) return true;
+  if (first === 198 && second === 51 && third === 100) return true;
+  if (first === 203 && second === 0 && third === 113) return true;
+  return first >= 224;
+}
+
+function parseIpv6Hextets(value = "") {
+  const raw = String(value || "")
+    .trim()
+    .toLowerCase();
+  if (!isValidIpv6Address(raw)) return null;
+  let working = raw;
+  const lastColon = working.lastIndexOf(":");
+  if (lastColon >= 0 && working.slice(lastColon + 1).includes(".")) {
+    const ipv4Tail = working.slice(lastColon + 1);
+    if (!isValidIpv4Address(ipv4Tail)) return null;
+    const octets = ipv4Tail.split(".").map((part) => Number(part));
+    const high = ((octets[0] << 8) | octets[1]).toString(16);
+    const low = ((octets[2] << 8) | octets[3]).toString(16);
+    working = `${working.slice(0, lastColon)}:${high}:${low}`;
+  }
+  const doubleColonParts = working.split("::");
+  if (doubleColonParts.length > 2) return null;
+  const parseSide = (segment = "") => {
+    if (!segment) return [];
+    const groups = segment.split(":");
+    const result = [];
+    for (const group of groups) {
+      if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+      result.push(Number.parseInt(group, 16));
+    }
+    return result;
+  };
+  const left = parseSide(doubleColonParts[0] || "");
+  const right = doubleColonParts.length === 2 ? parseSide(doubleColonParts[1] || "") : [];
+  if (!left || !right) return null;
+  if (doubleColonParts.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array.from({ length: missing }, () => 0), ...right];
+}
+
+export function isReservedOrPrivateIpv6Address(value = "") {
+  const h = parseIpv6Hextets(value);
+  if (!h) return false;
+  const prefixZeros6 =
+    h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0;
+  // Unspecified ::/128 or loopback ::1/128
+  if (prefixZeros6 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true;
+  // Deprecated IPv4-compatible ::/96 or IPv4-mapped ::ffff:0:0/96
+  if (
+    h[0] === 0 &&
+    h[1] === 0 &&
+    h[2] === 0 &&
+    h[3] === 0 &&
+    h[4] === 0 &&
+    (h[5] === 0 || h[5] === 0xffff)
+  ) {
+    const mappedIpv4 = `${(h[6] >> 8) & 0xff}.${h[6] & 0xff}.${(h[7] >> 8) & 0xff}.${h[7] & 0xff}`;
+    return isReservedOrPrivateIpv4Address(mappedIpv4);
+  }
+  // Discard prefix 100::/64
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
+  // Documentation 2001:db8::/32
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return true;
+  // Benchmarking 2001:2::/48
+  if (h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0) return true;
+  // Unique local fc00::/7
+  if ((h[0] & 0xfe00) === 0xfc00) return true;
+  // Link-local fe80::/10 & deprecated site-local fec0::/10
+  if ((h[0] & 0xffc0) === 0xfe80 || (h[0] & 0xffc0) === 0xfec0) return true;
+  // Multicast ff00::/8
+  if ((h[0] & 0xff00) === 0xff00) return true;
+  return false;
+}
+
+export function isReservedOrPrivateIpAddress(value = "") {
+  const type = detectIpType(value);
+  if (type === "IPv4") return isReservedOrPrivateIpv4Address(value);
+  if (type === "IPv6") return isReservedOrPrivateIpv6Address(value);
+  return false;
 }
 
 export function isValidIpv6Address(value = "") {
@@ -139,7 +222,7 @@ export function extractIpListFromText(value = "", options = {}) {
     const normalizedIp = String(ip || "").trim();
     if (!normalizedIp) return false;
     const type = detectIpType(normalizedIp);
-    if (!type) return false;
+    if (!type || isReservedOrPrivateIpAddress(normalizedIp)) return false;
     const key = normalizedIp.toLowerCase();
     if (seen.has(key)) return false;
     seen.add(key);
@@ -162,7 +245,7 @@ export function extractIpListFromDnsAnswers(payload = null) {
   for (const answer of answers) {
     const ip = String(answer?.data || "").trim();
     const ipType = detectIpType(ip);
-    if (!ipType) continue;
+    if (!ipType || isReservedOrPrivateIpAddress(ip)) continue;
     const key = ip.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -231,7 +314,7 @@ export function extractStructuredDnsIpCandidatesFromCarrierHtml(text = "", reque
   const addStructuredCandidate = (ipValue, lineLabel = "") => {
     const ip = String(ipValue || "").trim();
     const ipType = detectIpType(ip);
-    if (!ipType || isPrivateIpv4Address(ip)) return;
+    if (!ipType || isReservedOrPrivateIpAddress(ip)) return;
     const key = ip.toLowerCase();
     const normalizedLineLabel = normalizeDnsIpPoolLineLabel(lineLabel);
     const existing = deduped.get(key);
@@ -546,6 +629,7 @@ export function normalizeDnsIpPoolItemRecord(item = {}, options = {}) {
   const rawIp = String(item?.ip || item?.content || "").trim();
   const ipType = detectIpType(rawIp);
   if (!rawIp || !ipType) return null;
+  if (options.rejectPrivate === true && isReservedOrPrivateIpAddress(rawIp)) return null;
   const nowIso = String(options.updatedAt || new Date().toISOString());
   const sourceKind =
     String(item?.sourceKind || item?.source_kind || options.sourceKind || "manual")

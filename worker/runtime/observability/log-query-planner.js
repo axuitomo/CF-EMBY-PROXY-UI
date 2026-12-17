@@ -6,6 +6,10 @@ import {
   isLikelyIpAddress,
 } from "../../core/primitives.js";
 import { Config } from "../config/defaults.js";
+import {
+  buildOffsetDayWindow,
+  normalizeScheduleUtcOffsetMinutes,
+} from "../maintenance/time-model.js";
 import { D1_LIKE_PATTERN_MAX_BYTES } from "../proxy/constants.js";
 import {
   LOGS_FTS_TABLE,
@@ -30,7 +34,7 @@ export function buildLogQueryPlanner() {
         endDate: new Date(endTs).toISOString(),
       };
     },
-    normalizeRequest(data = {}) {
+    normalizeRequest(data = {}, options = {}) {
       const { page = 1, pageSize = 50, filters = {} } = data;
       const safePage = Math.max(1, parseInt(page, 10) || 1);
       const safePageSize = Math.min(200, Math.max(1, parseInt(pageSize, 10) || 50));
@@ -43,18 +47,35 @@ export function buildLogQueryPlanner() {
       const offset = (safePage - 1) * safePageSize;
       const now = Date.now();
       const defaultWindowMs = Config.Defaults.LogQueryDefaultDays * 24 * 60 * 60 * 1e3;
-      const parseStartDate = (value) => {
-        if (!value) return null;
-        const ts = new Date(String(value)).getTime();
+      const utcOffsetMinutes = normalizeScheduleUtcOffsetMinutes(
+        options?.scheduleUtcOffsetMinutes ?? options?.utcOffsetMinutes,
+      );
+      const parseDateBoundary = (value, boundary = "start") => {
+        if (value === void 0 || value === null || value === "") return null;
+        if (typeof value === "number") return Number.isFinite(value) ? value : null;
+        const text = String(value).trim();
+        if (!text) return null;
+        const dateOnlyMatch = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (dateOnlyMatch) {
+          const year = Number(dateOnlyMatch[1]);
+          const month = Number(dateOnlyMatch[2]);
+          const day = Number(dateOnlyMatch[3]);
+          const probe = new Date(Date.UTC(year, month - 1, day));
+          if (
+            probe.getUTCFullYear() !== year ||
+            probe.getUTCMonth() !== month - 1 ||
+            probe.getUTCDate() !== day
+          )
+            return null;
+          const anchorTs = Date.UTC(year, month - 1, day) - utcOffsetMinutes * 60 * 1e3;
+          const dayWindow = buildOffsetDayWindow(anchorTs, utcOffsetMinutes);
+          return boundary === "end" ? dayWindow.endTs : dayWindow.startTs;
+        }
+        const ts = new Date(text).getTime();
         return Number.isFinite(ts) ? ts : null;
       };
-      const parseEndDate = (value) => {
-        if (!value) return null;
-        const ts = new Date(String(value) + "T23:59:59.999").getTime();
-        return Number.isFinite(ts) ? ts : null;
-      };
-      let startTs = parseStartDate(filters.startDate);
-      let endTs = parseEndDate(filters.endDate);
+      let startTs = parseDateBoundary(filters.startDate, "start");
+      let endTs = parseDateBoundary(filters.endDate, "end");
       if (!Number.isFinite(endTs)) endTs = now;
       if (!Number.isFinite(startTs)) startTs = Math.max(0, endTs - defaultWindowMs);
       // oxlint-disable-next-line no-self-assign -- array destructuring swap, not a self-assignment

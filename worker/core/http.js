@@ -18,6 +18,69 @@ export const corsHeaders = Object.freeze({
     "Content-Type, Authorization, X-Emby-Authorization, X-Emby-Token, X-Emby-Client, X-Emby-Device-Id, X-Emby-Device-Name, X-Emby-Client-Version, X-MediaBrowser-Authorization, X-MediaBrowser-Token",
 });
 
+export const ADMIN_CORS_ALLOWED_METHODS = "GET, POST, OPTIONS, HEAD";
+export const ADMIN_CORS_ALLOWED_HEADERS = "Content-Type, Authorization, X-Admin-Confirm";
+
+const PROXY_CORS_HEADER_NAMES = Object.freeze([
+  "Access-Control-Allow-Origin",
+  "Access-Control-Allow-Methods",
+  "Access-Control-Allow-Headers",
+  "Access-Control-Expose-Headers",
+  "Access-Control-Max-Age",
+  "Access-Control-Allow-Credentials",
+]);
+
+function normalizeOriginValue(value = "") {
+  const raw = String(value || "").trim();
+  if (!raw || raw === "null") return "";
+  try {
+    const parsed = new URL(raw);
+    if (!["http:", "https:"].includes(parsed.protocol)) return "";
+    return parsed.origin;
+  } catch {
+    return "";
+  }
+}
+
+export function resolveAdminAllowedOrigin(request, env = null, runtimeConfig = null) {
+  const requestOrigin = normalizeOriginValue(request?.headers?.get("Origin") || "");
+  if (!requestOrigin) return "";
+  if (request?.url) {
+    const sameOrigin = normalizeOriginValue(request.url);
+    if (sameOrigin && sameOrigin === requestOrigin) return requestOrigin;
+  }
+  const whitelistRaw = [
+    env?.ADMIN_CORS_ORIGINS,
+    env?.ADMIN_ALLOWED_ORIGINS,
+    runtimeConfig?.adminCorsOrigins,
+  ]
+    .filter((item) => typeof item === "string" && item.trim())
+    .join(",");
+  if (!whitelistRaw) return "";
+  for (const token of whitelistRaw.split(/[\s,]+/)) {
+    const candidateOrigin = normalizeOriginValue(token);
+    if (candidateOrigin && candidateOrigin === requestOrigin) return requestOrigin;
+  }
+  return "";
+}
+
+export function buildAdminCorsHeaders(request, env = null, options = {}) {
+  const headers = new Headers();
+  applySecurityHeaders(headers);
+  mergeVaryHeader(headers, "Origin");
+  const allowedOrigin = resolveAdminAllowedOrigin(request, env, options?.runtimeConfig || null);
+  if (allowedOrigin) {
+    headers.set("Access-Control-Allow-Origin", allowedOrigin);
+    headers.set("Access-Control-Allow-Credentials", "true");
+    if (options?.includePreflight === true) {
+      headers.set("Access-Control-Allow-Methods", ADMIN_CORS_ALLOWED_METHODS);
+      headers.set("Access-Control-Allow-Headers", ADMIN_CORS_ALLOWED_HEADERS);
+      headers.set("Access-Control-Max-Age", "86400");
+    }
+  }
+  return headers;
+}
+
 export function mergeVaryHeader(headers, value) {
   const current = headers.get("Vary");
   if (!current) {
@@ -40,7 +103,6 @@ export function applySecurityHeaders(headers) {
 export function jsonHeaders(extra = {}) {
   return {
     ...SECURITY_RESPONSE_HEADERS,
-    ...corsHeaders,
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store, max-age=0",
     ...extra,
@@ -66,11 +128,23 @@ export function jsonError(code, message, status = 400, details = null, extraHead
   return jsonResponse(body, status, extraHeaders);
 }
 
-export async function normalizeJsonApiResponse(response) {
+export async function normalizeJsonApiResponse(response, options = {}) {
   const headers = new Headers(response.headers || {});
+  for (const name of PROXY_CORS_HEADER_NAMES) headers.delete(name);
   headers.set("Content-Type", "application/json; charset=utf-8");
   headers.set("Cache-Control", "no-store, max-age=0");
-  for (const [key, value] of Object.entries(corsHeaders)) headers.set(key, value);
+  mergeVaryHeader(headers, "Origin");
+  if (options?.request) {
+    const allowedOrigin = resolveAdminAllowedOrigin(
+      options.request,
+      options.env || null,
+      options.runtimeConfig || null,
+    );
+    if (allowedOrigin) {
+      headers.set("Access-Control-Allow-Origin", allowedOrigin);
+      headers.set("Access-Control-Allow-Credentials", "true");
+    }
+  }
   applySecurityHeaders(headers);
   if (response.ok)
     return new Response(response.body, {
@@ -93,5 +167,18 @@ export async function normalizeJsonApiResponse(response) {
       ? payload.error
       : fallbackText || response.statusText || "request_failed");
   const details = payload?.error?.details ?? payload?.details ?? null;
-  return jsonError(code, message, response.status || 500, details);
+  const errorResponse = jsonError(code, message, response.status || 500, details);
+  const errorHeaders = new Headers(errorResponse.headers);
+  mergeVaryHeader(errorHeaders, "Origin");
+  const allowedOrigin = options?.request
+    ? resolveAdminAllowedOrigin(options.request, options.env || null, options.runtimeConfig || null)
+    : "";
+  if (allowedOrigin) {
+    errorHeaders.set("Access-Control-Allow-Origin", allowedOrigin);
+    errorHeaders.set("Access-Control-Allow-Credentials", "true");
+  }
+  return new Response(errorResponse.body, {
+    status: errorResponse.status,
+    headers: errorHeaders,
+  });
 }

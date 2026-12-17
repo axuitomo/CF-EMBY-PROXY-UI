@@ -27,7 +27,6 @@ const NODE_LEGACY_METADATA_KEYS = ["wangpanMode", "videoThrottling", "interceptM
 
 export const PLAYBACK_RELAY_SEGMENT = "__playback-relay";
 export const PLAYBACK_RELAY_QUERY_PARAM = "__pb_target";
-export const PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM = "__pb_abs";
 
 const PROXY_LINK_VARIANT_SEGMENTS = Object.freeze({
   main: "",

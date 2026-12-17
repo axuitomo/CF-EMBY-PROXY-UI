@@ -31,11 +31,13 @@ import {
 } from "../core/http-body.js";
 import {
   applySecurityHeaders,
+  buildAdminCorsHeaders,
   jsonError,
   jsonHeaders,
   jsonResponse,
   mergeVaryHeader,
   normalizeJsonApiResponse,
+  resolveAdminAllowedOrigin,
   REMOTE_ERROR_RESPONSE_MAX_BYTES,
   REMOTE_JSON_RESPONSE_MAX_BYTES,
 } from "../core/http.js";
@@ -67,8 +69,10 @@ import { getCryptoSubtle, getDefaultCacheHandle } from "../core/runtime-globals.
 import { defineActionRegistry } from "./admin/action-registry.js";
 import {
   ADMIN_ACTIVE_INDEX_KV_KEY,
+  ADMIN_ACTIVE_INDEX_META_KV_KEY,
   ADMIN_BUNDLED_INDEX_ASSET_REVISION,
   ADMIN_LOCAL_INDEX_KV_PREFIX,
+  ADMIN_LOCAL_INDEX_META_KV_PREFIX,
   assertAdminIndexSourceConfigValid,
   assertHostPrefixDnsSyncReady,
   assertHostPrefixProxyConfigReady,
@@ -168,6 +172,7 @@ import {
 import { normalizeCloudflareQuotaPlanOverride } from "./config/cloudflare-model.js";
 import { Config } from "./config/defaults.js";
 import { getDnsContentValidationError, isEditableDnsRecordType } from "./config/dns-model.js";
+import { LEGACY_MIGRATION_POLICY } from "./config/legacy-migration.js";
 import {
   assertExpectedRuntimeConfigRevision,
   assertNoUnconfirmedConfigMassReset,
@@ -179,6 +184,7 @@ import {
   migrateLegacyRuntimeConfig,
   redactRuntimeConfigSecrets,
   sanitizeRuntimeConfig,
+  sanitizeRuntimeConfigHot,
 } from "./config/model.js";
 import {
   normalizeNodeRoutingDecisionMode,
@@ -210,6 +216,7 @@ import {
   extractIpListFromText,
   extractStructuredDnsIpCandidatesFromCarrierHtml,
   hasDnsIpPoolSourceTarget,
+  isReservedOrPrivateIpAddress,
   normalizeCfColoMeta,
   normalizeDnsIpPoolBuiltInSourceId,
   normalizeDnsIpPoolDeleteIpEntries,
@@ -266,7 +273,6 @@ import {
   NODE_LEGACY_DIRECT_BOOLEAN_KEYS,
   NODE_LEGACY_DIRECT_MODE_KEYS,
   normalizeProxyLinkVariant,
-  PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM,
   PLAYBACK_RELAY_QUERY_PARAM,
   resolveEffectiveNodeHedgeProbePath,
   resolveEffectiveNodeMediaAuthMode,
@@ -384,6 +390,7 @@ import {
   ENTRY_DIRECT_RANGE_PROBE_CACHE_TTL_MS,
   FALLBACK_NODE_LINE_HEAD_PROBE_PATH,
   IMAGE_FILE_EXTENSION_REGEX,
+  IMAGE_MISS_CACHE_TTL_SEC,
   INTERNAL_PROXY_COOKIE_NAMES,
   METADATA_PREWARM_MAX_IN_FLIGHT,
   METADATA_PREWARM_MAX_PREFETCH_BYTES,
@@ -432,7 +439,6 @@ import {
 } from "./proxy/playback/rewrite.js";
 import {
   isPlaybackCriticalProxyPath,
-  isPlaybackInfoMediaProxyPath,
   isPlaybackInfoPath,
   isPlaybackSessionProgressPath,
   isPlaybackSessionStartedPath,
@@ -460,7 +466,6 @@ import {
 import {
   buildAbsoluteProxyUrl,
   buildFastSegmentUpstreamUrlText,
-  buildPlaybackAbsoluteFallbackRelativeLocation,
   buildPlaybackRelayProxyUrl,
   buildProbeUrlCandidates,
   buildProxyPrefix,
@@ -487,7 +492,10 @@ import {
   parseCookieHeader,
   stripCookieHeaderNames,
 } from "./proxy/transport/cookies.js";
-import { normalizeWorkerCacheParamName } from "./proxy/transport/header-model.js";
+import {
+  matchPrivateMediaAuthHeaderName,
+  normalizeWorkerCacheParamName,
+} from "./proxy/transport/header-model.js";
 import {
   appendMediaRedirectAuthToUrl,
   buildMutableHeadersFromLoose,
@@ -502,7 +510,7 @@ import {
   resolveExternalRedirectAuth,
   stripSensitiveProxyAuthHeaders,
 } from "./proxy/transport/media-auth.js";
-import { normalizeTargetUrlWithPort, toGraphQLString } from "./proxy/transport/url-model.js";
+import { normalizeTargetUrlWithPort } from "./proxy/transport/url-model.js";
 
 //#region worker/kernel/isolate-state.js
 function createNodeBindingCacheState() {
@@ -531,88 +539,136 @@ function resetNodeBindingCacheStates() {
 const logBindingStates = makeLogBindingStateManager();
 const runtimeConfigBindingStates = makeRuntimeConfigBindingStateManager();
 const kvMutationBindingStates = makeKvMutationBindingStateManager();
+const adminIndexBindingStates = createBindingStateManager(() => ({
+  ActiveMeta: null,
+  UploadMetaCache: /* @__PURE__ */ new Map(),
+}));
+const ADMIN_INDEX_UPLOAD_META_CACHE_MAX = 32;
+function getAdminIndexBindingState(kv = null) {
+  return adminIndexBindingStates.get(kv);
+}
+function invalidateAdminIndexCache(kv) {
+  if (arguments.length === 0) {
+    adminIndexBindingStates.reset();
+    return;
+  }
+  const state = getAdminIndexBindingState(kv);
+  state.ActiveMeta = null;
+}
+function primeAdminIndexUploadMetaCache(kv, meta = null) {
+  if (!meta?.revision) return;
+  const state = getAdminIndexBindingState(kv);
+  setBoundedMapEntry(state.UploadMetaCache, meta.revision, meta, ADMIN_INDEX_UPLOAD_META_CACHE_MAX);
+}
+function primeAdminActiveIndexMetaCache(kv, meta = null) {
+  const state = getAdminIndexBindingState(kv);
+  state.ActiveMeta = {
+    loaded: true,
+    record: meta || null,
+    exp: nowMs() + Config.Defaults.CacheTTL,
+  };
+  if (meta?.revision) primeAdminIndexUploadMetaCache(kv, meta);
+}
+const envExecutionStateInstances = /* @__PURE__ */ new WeakSet();
+function createExecutionBindingCacheState() {
+  const state = {
+    ProxyFailoverStateCache: /* @__PURE__ */ new Map(),
+    CryptoKeyCache: /* @__PURE__ */ new Map(),
+    PlaybackInfoResponseCache: /* @__PURE__ */ new Map(),
+    PlaybackProgressRelay: /* @__PURE__ */ new Map(),
+    MetadataPrewarmTasks: /* @__PURE__ */ new Map(),
+    // 键自带会话鉴权，故按插入顺序淘汰 + 读时校验 TTL，不并入清理周期（同 MedbItemsCountsCache）。
+    EntryDirectRangeProbeCache: /* @__PURE__ */ new Map(),
+    TmdbLookupCache: /* @__PURE__ */ new Map(),
+    MedbItemsCountsCache: /* @__PURE__ */ new Map(),
+    DashboardMonthlyTrafficCache: /* @__PURE__ */ new Map(),
+    SingleFlightTasks: /* @__PURE__ */ new Map(),
+    AdminRemoteShellCacheMutationChains: /* @__PURE__ */ new Map(),
+    RateLimitCache: /* @__PURE__ */ new Map(),
+    TmdbCredentialOverrideWarned: false,
+  };
+  envExecutionStateInstances.add(state);
+  return state;
+}
+const executionBindingStates = createBindingStateManager(createExecutionBindingCacheState);
+function getExecutionBindingCacheState(scope = null) {
+  if (scope && typeof scope === "object") {
+    if (envExecutionStateInstances.has(scope)) return scope;
+    if (scope.envState && envExecutionStateInstances.has(scope.envState)) return scope.envState;
+    const targetEnv = scope.env && typeof scope.env === "object" ? scope.env : scope;
+    return executionBindingStates.get(targetEnv);
+  }
+  return executionBindingStates.get(null);
+}
+function resetExecutionBindingCacheStates() {
+  executionBindingStates.reset();
+}
+function buildRequestIsolationContext(env = null) {
+  const kv = getKvBinding(env);
+  return {
+    env,
+    kv,
+    db: getD1Binding(env),
+    envState: getExecutionBindingCacheState(env),
+    nodeState: getNodeBindingCacheState(kv),
+    configState: getRuntimeConfigCacheState(env),
+  };
+}
 const { runDataMutation: runKvDataMutation, runTidyMutation: runKvTidyMutation } =
   makeKvMutationQueueRunner(kvMutationBindingStates);
 function resetRuntimeBindingStates() {
   runtimeConfigBindingStates.reset();
   kvMutationBindingStates.reset();
+  adminIndexBindingStates.reset();
+  executionBindingStates.reset();
 }
+const defaultExecutionState = getExecutionBindingCacheState(null);
+const defaultNodeCacheState = getNodeBindingCacheState(null);
+const defaultRuntimeConfigState = getRuntimeConfigCacheState(null);
+const defaultKvMutationState = kvMutationBindingStates.get(null);
 var cacheState = {
-  ProxyFailoverStateCache: /* @__PURE__ */ new Map(),
-  CryptoKeyCache: /* @__PURE__ */ new Map(),
-  PlaybackInfoResponseCache: /* @__PURE__ */ new Map(),
-  PlaybackProgressRelay: /* @__PURE__ */ new Map(),
-  MetadataPrewarmTasks: /* @__PURE__ */ new Map(),
-  // 键自带会话鉴权，故按插入顺序淘汰 + 读时校验 TTL，不并入清理周期（同 MedbItemsCountsCache）。
-  EntryDirectRangeProbeCache: /* @__PURE__ */ new Map(),
-  TmdbLookupCache: /* @__PURE__ */ new Map(),
-  MedbItemsCountsCache: /* @__PURE__ */ new Map(),
-  DashboardMonthlyTrafficCache: /* @__PURE__ */ new Map(),
-  SingleFlightTasks: /* @__PURE__ */ new Map(),
-  AdminRemoteShellCacheMutationChains: /* @__PURE__ */ new Map(),
+  ProxyFailoverStateCache: defaultExecutionState.ProxyFailoverStateCache,
+  CryptoKeyCache: defaultExecutionState.CryptoKeyCache,
+  PlaybackInfoResponseCache: defaultExecutionState.PlaybackInfoResponseCache,
+  PlaybackProgressRelay: defaultExecutionState.PlaybackProgressRelay,
+  MetadataPrewarmTasks: defaultExecutionState.MetadataPrewarmTasks,
+  EntryDirectRangeProbeCache: defaultExecutionState.EntryDirectRangeProbeCache,
+  TmdbLookupCache: defaultExecutionState.TmdbLookupCache,
+  MedbItemsCountsCache: defaultExecutionState.MedbItemsCountsCache,
+  DashboardMonthlyTrafficCache: defaultExecutionState.DashboardMonthlyTrafficCache,
+  SingleFlightTasks: defaultExecutionState.SingleFlightTasks,
+  AdminRemoteShellCacheMutationChains: defaultExecutionState.AdminRemoteShellCacheMutationChains,
   LogsReadinessProbeCache: /* @__PURE__ */ new WeakMap(),
   ProxyAccessRuleProfileCache: /* @__PURE__ */ new WeakMap(),
+  NodeCache: defaultNodeCacheState.NodeCache,
+  PlaybackRouteHotCache: defaultNodeCacheState.PlaybackRouteHotCache,
+  NodesListCache: defaultNodeCacheState.NodesListCache,
+  NodesRevisionCache: defaultNodeCacheState.NodesRevisionCache,
+  NodesIndexCache: defaultNodeCacheState.NodesIndexCache,
+  NodesRevisionCacheGeneration: defaultNodeCacheState.NodesRevisionCacheGeneration,
+  NodeCacheResetGeneration: defaultNodeCacheState.NodeCacheResetGeneration,
+  NodeCacheGenerationNonce: defaultNodeCacheState.NodeCacheGenerationNonce,
+  NodeCacheGenerationEvictionEpoch: defaultNodeCacheState.NodeCacheGenerationEvictionEpoch,
+  NodeCacheGenerations: defaultNodeCacheState.NodeCacheGenerations,
+  ConfigCache: defaultRuntimeConfigState.ConfigCache,
+  RuntimeConfigCacheGeneration: defaultRuntimeConfigState.RuntimeConfigCacheGeneration,
 };
-for (const key of [
-  "NodeCache",
-  "PlaybackRouteHotCache",
-  "NodesListCache",
-  "NodesRevisionCache",
-  "NodesIndexCache",
-  "NodesRevisionCacheGeneration",
-  "NodeCacheResetGeneration",
-  "NodeCacheGenerationNonce",
-  "NodeCacheGenerationEvictionEpoch",
-  "NodeCacheGenerations",
-])
-  Object.defineProperty(cacheState, key, {
-    enumerable: true,
-    configurable: false,
-    get: () => nodeBindingCacheStates.current()[key],
-    set: (value) => {
-      nodeBindingCacheStates.current()[key] = value;
-    },
-  });
-for (const key of ["ConfigCache", "RuntimeConfigCacheGeneration"])
-  Object.defineProperty(cacheState, key, {
-    enumerable: true,
-    configurable: false,
-    get: () => runtimeConfigBindingStates.current()[key],
-    set: (value) => {
-      runtimeConfigBindingStates.current()[key] = value;
-    },
-  });
 var runtimeState = {
   LogQueue: [],
   LogDedupe: /* @__PURE__ */ new Map(),
-  RateLimitCache: /* @__PURE__ */ new Map(),
+  RateLimitCache: defaultExecutionState.RateLimitCache,
   LogFlushPending: false,
   LogFlushTask: null,
   LogClearEpochMs: 0,
   LogLastFlushAt: 0,
   OpsStatusWriteChain: Promise.resolve(),
-  NodeIndexMutationChain: Promise.resolve(),
+  NodeIndexMutationChain: defaultNodeCacheState.NodeIndexMutationChain,
   InitCheckWarnedFingerprints: /* @__PURE__ */ new Set(),
   TmdbCredentialOverrideWarned: false,
+  CleanupState: defaultNodeCacheState.CleanupState,
+  KvDataMutationChain: defaultKvMutationState.KvDataMutationChain,
+  KvTidyMutationChain: defaultKvMutationState.KvTidyMutationChain,
 };
-for (const key of ["CleanupState"])
-  Object.defineProperty(runtimeState, key, {
-    enumerable: true,
-    configurable: false,
-    get: () => nodeBindingCacheStates.current()[key],
-    set: (value) => {
-      nodeBindingCacheStates.current()[key] = value;
-    },
-  });
-for (const key of ["KvDataMutationChain", "KvTidyMutationChain"])
-  Object.defineProperty(runtimeState, key, {
-    enumerable: true,
-    configurable: false,
-    get: () => kvMutationBindingStates.current()[key],
-    set: (value) => {
-      kvMutationBindingStates.current()[key] = value;
-    },
-  });
 var databaseReadinessState = {
   D1SchemaReadyState: /* @__PURE__ */ new WeakMap(),
   D1DatabaseInitReady: /* @__PURE__ */ new WeakMap(),
@@ -769,8 +825,12 @@ function buildSingleFlightKey(parts = []) {
     .filter(Boolean)
     .join(":");
 }
-async function runSingleFlight(key, loader) {
-  return await runSingleFlightWithTasks(cacheState.SingleFlightTasks, key, loader);
+async function runSingleFlight(key, loader, scopeOrTasks = null) {
+  const tasks =
+    scopeOrTasks instanceof Map
+      ? scopeOrTasks
+      : getExecutionBindingCacheState(scopeOrTasks).SingleFlightTasks;
+  return await runSingleFlightWithTasks(tasks, key, loader);
 }
 async function runSingleFlightWithTasks(tasks, key, loader) {
   const dedupeKey = String(key || "").trim();
@@ -800,11 +860,13 @@ function getCachedRuntimeConfig(env) {
 function invalidateRuntimeConfigCache(env) {
   if (arguments.length === 0) {
     runtimeConfigBindingStates.reset();
+    adminIndexBindingStates.reset();
     return;
   }
   const state = getRuntimeConfigCacheState(env);
   state.RuntimeConfigCacheGeneration += 1;
   state.ConfigCache = null;
+  invalidateAdminIndexCache(getKvBinding(env));
 }
 function primeRuntimeConfigCache(env, config) {
   const state = getRuntimeConfigCacheState(env);
@@ -817,18 +879,16 @@ function primeRuntimeConfigCache(env, config) {
 }
 //#endregion
 //#region worker/features/maintenance/mutation-queues.js
-async function runAdminRemoteShellCacheMutation(cacheKeyUrl, mutation) {
+async function runAdminRemoteShellCacheMutation(cacheKeyUrl, mutation, scope = null) {
+  const chains = getExecutionBindingCacheState(scope).AdminRemoteShellCacheMutationChains;
   const mutationKey = String(cacheKeyUrl);
-  const nextMutation = (
-    cacheState.AdminRemoteShellCacheMutationChains.get(mutationKey) || Promise.resolve()
-  )
+  const nextMutation = (chains.get(mutationKey) || Promise.resolve())
     .catch(() => null)
     .then(() => mutation())
     .finally(() => {
-      if (cacheState.AdminRemoteShellCacheMutationChains.get(mutationKey) === nextMutation)
-        cacheState.AdminRemoteShellCacheMutationChains.delete(mutationKey);
+      if (chains.get(mutationKey) === nextMutation) chains.delete(mutationKey);
     });
-  cacheState.AdminRemoteShellCacheMutationChains.set(mutationKey, nextMutation);
+  chains.set(mutationKey, nextMutation);
   return await nextMutation;
 }
 //#endregion
@@ -1424,47 +1484,53 @@ function defineAdminShellCache(dependencies = {}, shell = {}) {
     bootstrap,
     initHealth,
     releaseOptions = {},
+    scope = null,
   ) {
     return runSingleFlight(
       buildSingleFlightKey(["admin_remote_shell_cold_load", cacheKey.url]),
       () =>
-        runAdminRemoteShellCacheMutation(cacheKey.url, async () => {
-          if (edgeCache && typeof edgeCache.match === "function") {
-            const cacheResponseBeforeFetch = await edgeCache.match(cacheKey);
-            if (cacheResponseBeforeFetch) {
-              const materializedBeforeFetch =
-                await shell.materializeAdminRemoteShellCachedResponse(cacheResponseBeforeFetch);
-              if (materializedBeforeFetch)
-                return {
-                  storedResponse: materializedBeforeFetch,
-                  vendorManifest: null,
-                  loadedFromCache: true,
-                };
+        runAdminRemoteShellCacheMutation(
+          cacheKey.url,
+          async () => {
+            if (edgeCache && typeof edgeCache.match === "function") {
+              const cacheResponseBeforeFetch = await edgeCache.match(cacheKey);
+              if (cacheResponseBeforeFetch) {
+                const materializedBeforeFetch =
+                  await shell.materializeAdminRemoteShellCachedResponse(cacheResponseBeforeFetch);
+                if (materializedBeforeFetch)
+                  return {
+                    storedResponse: materializedBeforeFetch,
+                    vendorManifest: null,
+                    loadedFromCache: true,
+                  };
+              }
             }
-          }
-          const remoteShellPayload = await fetchAdminRemoteShellStoredResponse(
-            remoteShellIndexUrl,
-            bootstrap,
-            initHealth,
-            null,
-            releaseOptions,
-          );
-          const storedResponse = remoteShellPayload?.storedResponse || null;
-          if (!storedResponse) return remoteShellPayload;
-          if (edgeCache && typeof edgeCache.put === "function") {
-            await edgeCache.put(cacheKey, storedResponse.clone());
-            if (remoteShellPayload?.vendorManifest?.entries?.length)
-              await cacheAdminReleaseVendorManifest(
-                edgeCache,
-                remoteShellPayload.vendorManifest,
-                null,
-              );
-          }
-          return {
-            ...remoteShellPayload,
-            loadedFromCache: false,
-          };
-        }),
+            const remoteShellPayload = await fetchAdminRemoteShellStoredResponse(
+              remoteShellIndexUrl,
+              bootstrap,
+              initHealth,
+              null,
+              releaseOptions,
+            );
+            const storedResponse = remoteShellPayload?.storedResponse || null;
+            if (!storedResponse) return remoteShellPayload;
+            if (edgeCache && typeof edgeCache.put === "function") {
+              await edgeCache.put(cacheKey, storedResponse.clone());
+              if (remoteShellPayload?.vendorManifest?.entries?.length)
+                await cacheAdminReleaseVendorManifest(
+                  edgeCache,
+                  remoteShellPayload.vendorManifest,
+                  null,
+                );
+            }
+            return {
+              ...remoteShellPayload,
+              loadedFromCache: false,
+            };
+          },
+          scope,
+        ),
+      scope,
     );
   }
   return {
@@ -1519,7 +1585,7 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
   function buildBundledShellStoredResponse(entry) {
     return new Response(entry.html, { status: 200, headers: new Headers(entry.headers) });
   }
-  async function renderBundledAdminPage(
+  async function resolveBundledAdminPagePayload(
     request,
     env,
     ctx,
@@ -1555,14 +1621,17 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
     const bootstrapKey = hashStableText(serializeInlineJson(bootstrap));
     const cachedEntry = readBundledShellPageCacheEntry(assets, sourceUrl);
     let storedResponse = null;
+    let vendorManifest = null;
     if (
       cachedEntry &&
       (assetEtag || assetLastModified) &&
       cachedEntry.bootstrapKey === bootstrapKey &&
       cachedEntry.assetEtag === assetEtag &&
       cachedEntry.assetLastModified === assetLastModified
-    )
+    ) {
       storedResponse = buildBundledShellStoredResponse(cachedEntry);
+      vendorManifest = cachedEntry.vendorManifest || null;
+    }
     if (!storedResponse) {
       const assetBody = await readResponseTextWithLimit(
         assetResponse,
@@ -1590,6 +1659,7 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
         throw new Error("bundled admin shell response is unavailable");
       const html = await shellPayload.storedResponse.clone().text();
       const headers = [...shellPayload.storedResponse.headers.entries()];
+      vendorManifest = shellPayload.vendorManifest || null;
       if (assetEtag || assetLastModified)
         writeBundledShellPageCacheEntry(assets, sourceUrl, {
           bootstrapKey,
@@ -1597,6 +1667,7 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
           assetLastModified,
           html,
           headers,
+          vendorManifest,
         });
       storedResponse = new Response(html, { status: 200, headers: new Headers(headers) });
     }
@@ -1627,12 +1698,32 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
     );
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(statusPatchTask);
     else await statusPatchTask;
-    if (shell.requestMatchesAdminHtmlResponse(request, storedResponse))
-      return shell.buildConditionalNotModifiedResponseFromStoredResponse(
-        storedResponse,
-        shell.ADMIN_REMOTE_SHELL_BROWSER_CACHE_CONTROL,
-      );
-    return shell.buildAdminRemoteShellClientResponse(storedResponse, request.method);
+    const response = shell.requestMatchesAdminHtmlResponse(request, storedResponse)
+      ? shell.buildConditionalNotModifiedResponseFromStoredResponse(
+          storedResponse,
+          shell.ADMIN_REMOTE_SHELL_BROWSER_CACHE_CONTROL,
+        )
+      : shell.buildAdminRemoteShellClientResponse(storedResponse, request.method);
+    return { response, vendorManifest };
+  }
+  async function renderBundledAdminPage(
+    request,
+    env,
+    ctx,
+    initHealth = buildInitHealth(env),
+    config = {},
+  ) {
+    const result = await resolveBundledAdminPagePayload(request, env, ctx, initHealth, config);
+    return result ? result.response : null;
+  }
+  async function renderBundledAdminShellWarmResult(
+    request,
+    env,
+    ctx,
+    initHealth = buildInitHealth(env),
+    config = {},
+  ) {
+    return await resolveBundledAdminPagePayload(request, env, ctx, initHealth, config);
   }
   async function renderAdminIndexSetupPage(
     request,
@@ -1794,33 +1885,40 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
             null,
           );
           if (!migratedResponse) return null;
-          return await runAdminRemoteShellCacheMutation(cacheKey.url, async () => {
-            const cacheResponseBeforeMigration = await edgeCache.match(cacheKey);
-            if (cacheResponseBeforeMigration) {
-              const materializedBeforeMigration =
-                await shell.materializeAdminRemoteShellCachedResponse(cacheResponseBeforeMigration);
-              if (materializedBeforeMigration)
-                return {
-                  storedResponse: materializedBeforeMigration,
-                  legacyCacheMigrated: false,
-                };
-            }
-            if (typeof edgeCache.put === "function")
-              await withNonCriticalFallback(
-                edgeCache.put(cacheKey, migratedResponse.clone()),
-                "admin.remote_shell_legacy_cache_migrate",
-                {
-                  path: requestPath,
-                  remoteShellIndexUrl,
-                },
-                null,
-              );
-            return {
-              storedResponse: migratedResponse,
-              legacyCacheMigrated: true,
-            };
-          });
+          return await runAdminRemoteShellCacheMutation(
+            cacheKey.url,
+            async () => {
+              const cacheResponseBeforeMigration = await edgeCache.match(cacheKey);
+              if (cacheResponseBeforeMigration) {
+                const materializedBeforeMigration =
+                  await shell.materializeAdminRemoteShellCachedResponse(
+                    cacheResponseBeforeMigration,
+                  );
+                if (materializedBeforeMigration)
+                  return {
+                    storedResponse: materializedBeforeMigration,
+                    legacyCacheMigrated: false,
+                  };
+              }
+              if (typeof edgeCache.put === "function")
+                await withNonCriticalFallback(
+                  edgeCache.put(cacheKey, migratedResponse.clone()),
+                  "admin.remote_shell_legacy_cache_migrate",
+                  {
+                    path: requestPath,
+                    remoteShellIndexUrl,
+                  },
+                  null,
+                );
+              return {
+                storedResponse: migratedResponse,
+                legacyCacheMigrated: true,
+              };
+            },
+            env,
+          );
         },
+        env,
       );
       const cachedResponse =
         remoteShellCacheState === null ? null : remoteShellCacheState.storedResponse.clone();
@@ -1835,18 +1933,21 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
             buildSingleFlightKey(["admin_remote_shell_revalidate", cacheKey.url]),
             async () =>
               withNonCriticalFallback(
-                runAdminRemoteShellCacheMutation(cacheKey.url, () =>
-                  shell.revalidateAdminRemoteShellCache(
-                    request,
-                    edgeCache,
-                    cacheKey,
-                    remoteShellIndexUrl,
-                    bootstrap,
-                    initHealth,
-                    revalidationSourceResponse,
-                    shellSourceOptions,
-                    ctx,
-                  ),
+                runAdminRemoteShellCacheMutation(
+                  cacheKey.url,
+                  () =>
+                    shell.revalidateAdminRemoteShellCache(
+                      request,
+                      edgeCache,
+                      cacheKey,
+                      remoteShellIndexUrl,
+                      bootstrap,
+                      initHealth,
+                      revalidationSourceResponse,
+                      shellSourceOptions,
+                      ctx,
+                    ),
+                  env,
                 ),
                 "admin.remote_shell_revalidate",
                 {
@@ -1855,6 +1956,7 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
                 },
                 null,
               ),
+            env,
           );
         }
         const statusPatchTask = shell.patchAdminShellRuntimeStatus(
@@ -1907,6 +2009,7 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
       bootstrap,
       initHealth,
       shellSourceOptions,
+      env,
     );
     const storedResponse =
       (sharedRemoteShellPayload?.storedResponse
@@ -1941,6 +2044,7 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
           },
           null,
         ),
+      env,
     );
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(coldStatusPatchTask);
     else await coldStatusPatchTask;
@@ -1988,35 +2092,37 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
     const localRevision = parseAdminLocalIndexAssetRevision(releaseTag);
     if (!localRevision)
       return buildAdminReleaseVendorErrorResponse("Local index vendor asset not found", 404);
-    const localRecord = await indexRepository.getAdminIndexUploadRecord(
-      indexRepository.getKV(env),
-      localRevision,
-    );
-    if (!localRecord)
-      return buildAdminReleaseVendorErrorResponse("Local index vendor asset not found", 404);
-    const releaseIndexUrl = localRecord?.sourceUrl || "";
-    if (!releaseIndexUrl)
-      return buildAdminReleaseVendorErrorResponse("Release vendor asset not found", 404);
-    let manifest = null;
-    if (localRecord?.manifest) {
+    const kv = indexRepository.getKV(env);
+    const releaseIndexUrl = buildAdminLocalIndexSourceUrl(localRevision);
+    let manifest =
+      getAdminIndexBindingState(kv).UploadMetaCache.get(localRevision)?.manifest || null;
+    if (!manifest?.entries?.length)
       manifest = await shell.readAdminReleaseVendorManifestFromCache(
         edgeCache,
         releaseTag,
         releaseIndexUrl,
       );
-      if (!manifest)
-        manifest = await shell.cacheAdminReleaseVendorManifest(
+    if (manifest?.entries?.length)
+      primeAdminIndexUploadMetaCache(kv, { revision: localRevision, manifest });
+    if (!manifest) {
+      const localMeta = await indexRepository.getAdminIndexUploadMeta(kv, localRevision);
+      if (!localMeta)
+        return buildAdminReleaseVendorErrorResponse("Local index vendor asset not found", 404);
+      const metaSourceUrl = localMeta.sourceUrl || releaseIndexUrl;
+      if (localMeta.manifest) {
+        manifest = await shell.cacheAdminReleaseVendorManifest(edgeCache, localMeta.manifest, ctx);
+        primeAdminIndexUploadMetaCache(kv, {
+          ...localMeta,
+          manifest,
+        });
+      } else
+        manifest = await shell.getOrCreateAdminReleaseVendorManifest(
           edgeCache,
-          localRecord.manifest,
+          releaseTag,
+          metaSourceUrl,
           ctx,
         );
-    } else
-      manifest = await shell.getOrCreateAdminReleaseVendorManifest(
-        edgeCache,
-        releaseTag,
-        releaseIndexUrl,
-        ctx,
-      );
+    }
     const manifestEntry = shell.resolveAdminReleaseVendorManifestEntry(manifest, assetKey);
     if (!manifestEntry?.upstreamUrl)
       return buildAdminReleaseVendorErrorResponse("Release vendor asset not found", 404);
@@ -2219,6 +2325,7 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
   }
   return {
     renderBundledAdminPage,
+    renderBundledAdminShellWarmResult,
     renderAdminIndexSetupPage,
     isAdminIndexSetupForced,
     renderAdminRemoteShellErrorPage,
@@ -2230,18 +2337,19 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
 //#endregion
 //#region worker/kernel/bindings.js
 function getKvBinding(env = {}) {
-  return env.ENI_KV || env.KV || env.EMBY_KV || env.EMBY_PROXY || null;
+  return env?.ENI_KV || env?.KV || env?.EMBY_KV || env?.EMBY_PROXY || null;
 }
 function getD1Binding(env = {}) {
-  return env.DB || env.D1 || env.PROXY_LOGS || null;
+  return env?.DB || env?.D1 || env?.PROXY_LOGS || null;
 }
 //#endregion
 //#region worker/features/auth/api.js
 var LOGIN_JSON_REQUEST_MAX_BYTES = 16 * 1024;
-async function signHmac(secret, data) {
+async function signHmac(secret, data, scope = null) {
+  const cryptoKeyCache = getExecutionBindingCacheState(scope).CryptoKeyCache;
   const encoder = new TextEncoder();
   const now = Date.now();
-  let entry = cacheState.CryptoKeyCache.get(secret);
+  let entry = cryptoKeyCache.get(secret);
   if (!entry || entry.exp <= now)
     entry = {
       key: await getCryptoSubtle().importKey(
@@ -2256,12 +2364,12 @@ async function signHmac(secret, data) {
       ),
       exp: now + Config.Defaults.CryptoKeyCacheTTL * 1e3,
     };
-  if (cacheState.CryptoKeyCache.has(secret)) cacheState.CryptoKeyCache.delete(secret);
-  cacheState.CryptoKeyCache.set(secret, entry);
-  while (cacheState.CryptoKeyCache.size > Config.Defaults.CryptoKeyCacheMax) {
-    const oldestKey = cacheState.CryptoKeyCache.keys().next().value;
+  if (cryptoKeyCache.has(secret)) cryptoKeyCache.delete(secret);
+  cryptoKeyCache.set(secret, entry);
+  while (cryptoKeyCache.size > Config.Defaults.CryptoKeyCacheMax) {
+    const oldestKey = cryptoKeyCache.keys().next().value;
     if (oldestKey === void 0) break;
-    cacheState.CryptoKeyCache.delete(oldestKey);
+    cryptoKeyCache.delete(oldestKey);
   }
   const signature = await getCryptoSubtle().sign("HMAC", entry.key, encoder.encode(data));
   return btoa(String.fromCharCode(...new Uint8Array(signature)))
@@ -2304,7 +2412,7 @@ async function signSignedPayloadToken(env, payload = {}, options = {}) {
   const expiresAt = issuedAt + ttlSeconds;
   const payloadPart = encodeBase64UrlUtf8(JSON.stringify({ ...payload, issuedAt, expiresAt }));
   return {
-    token: `${payloadPart}.${await signHmac(secret, payloadPart)}`,
+    token: `${payloadPart}.${await signHmac(secret, payloadPart, env)}`,
     issuedAt,
     expiresAt,
   };
@@ -2324,7 +2432,7 @@ async function verifySignedPayloadToken(env, token = "", options = {}) {
   const dotIndex = rawToken.indexOf(".");
   if (dotIndex <= 0 || dotIndex === rawToken.length - 1) fail("invalid_token");
   const payloadPart = rawToken.slice(0, dotIndex);
-  if (rawToken.slice(dotIndex + 1) !== (await signHmac(secret, payloadPart)))
+  if (rawToken.slice(dotIndex + 1) !== (await signHmac(secret, payloadPart, env)))
     fail("invalid_signature");
   let payload = null;
   try {
@@ -2363,7 +2471,7 @@ async function buildLegacyProxyContextCookieValue(
     }),
   );
   if (!payloadPart) return "";
-  const signature = await signHmac(jwtSecret, payloadPart);
+  const signature = await signHmac(jwtSecret, payloadPart, env);
   if (!signature) return "";
   return `${payloadPart}.${signature}`;
 }
@@ -2388,7 +2496,7 @@ async function parseLegacyProxyContextCookieValue(cookieValue = "", env = null, 
     };
   const payloadPart = rawCookieValue.slice(0, dotIndex);
   const signaturePart = rawCookieValue.slice(dotIndex + 1);
-  const expectedSignature = await signHmac(jwtSecret, payloadPart);
+  const expectedSignature = await signHmac(jwtSecret, payloadPart, env);
   if (!expectedSignature || signaturePart !== expectedSignature)
     return {
       ok: false,
@@ -2514,7 +2622,7 @@ var AdminConsoleFacade = class {
       return this.#renderPage(request, env, ctx, routeContext.initHealth);
     }
     if (requestMethod === "OPTIONS" && this.#isAdminPreflightRoute(routeContext))
-      return this.#buildRouteCorsResponse(request, env, null);
+      return this.#buildAdminPreflightResponse(request, env, runtimeConfig);
     if (
       requestMethod === "POST" &&
       (pathnameMatchesExactOrTrailingSlash(
@@ -2523,15 +2631,28 @@ var AdminConsoleFacade = class {
       ) ||
         this.#isLegacyAdminLoginRoute(routeContext))
     )
-      return this.#handleLogin(request, env);
+      return await normalizeJsonApiResponse(await this.#handleLogin(request, env), {
+        request,
+        env,
+        runtimeConfig,
+      });
     if (
       requestMethod !== "POST" ||
       !pathnameMatchesExactOrTrailingSlash(routeContext.pathnameLower, routeContext.adminPathLower)
     )
       return null;
-    if (!(await this.#verifyRequest(request, env))) return jsonError("UNAUTHORIZED", "未授权", 401);
+    if (!(await this.#verifyRequest(request, env)))
+      return await normalizeJsonApiResponse(jsonError("UNAUTHORIZED", "未授权", 401), {
+        request,
+        env,
+        runtimeConfig,
+      });
     try {
-      return await normalizeJsonApiResponse(await this.#handleActionRequest(request, env, ctx));
+      return await normalizeJsonApiResponse(await this.#handleActionRequest(request, env, ctx), {
+        request,
+        env,
+        runtimeConfig,
+      });
     } catch (e) {
       const normalizedError = normalizeAppErrorForResponse(e, {
         code: "INTERNAL_ERROR",
@@ -2549,11 +2670,18 @@ var AdminConsoleFacade = class {
         },
         "error",
       );
-      return jsonError(
-        normalizedError.code,
-        normalizedError.message,
-        normalizedError.status,
-        normalizedError.details,
+      return await normalizeJsonApiResponse(
+        jsonError(
+          normalizedError.code,
+          normalizedError.message,
+          normalizedError.status,
+          normalizedError.details,
+        ),
+        {
+          request,
+          env,
+          runtimeConfig,
+        },
       );
     }
   }
@@ -2641,13 +2769,17 @@ var AdminConsoleFacade = class {
     );
   }
 
-  #buildRouteCorsResponse(request, env, body, status = 200) {
-    return this.shellService.buildEdgeCorsResponse(
-      getCorsHeadersForResponse(env, request),
-      body,
-      status,
-      { mergeOriginVary: true },
-    );
+  #buildAdminPreflightResponse(request, env, runtimeConfig = null) {
+    const headers = buildAdminCorsHeaders(request, env, {
+      runtimeConfig,
+      includePreflight: true,
+    });
+    const hasOrigin = Boolean(String(request?.headers?.get("Origin") || "").trim());
+    const allowedOrigin = resolveAdminAllowedOrigin(request, env, runtimeConfig);
+    return new Response(null, {
+      status: hasOrigin && !allowedOrigin ? 403 : 204,
+      headers,
+    });
   }
 
   async #handleLogin(request, env) {
@@ -2664,8 +2796,14 @@ var AdminConsoleFacade = class {
         null,
       );
       const failCount = Math.max(0, Number(failEntry?.failCount) || 0);
-      if (failCount >= Config.Defaults.MaxLoginAttempts)
-        return jsonError("TOO_MANY_ATTEMPTS", "账户已锁定，请稍后再试", 429);
+      if (failCount >= Config.Defaults.MaxLoginAttempts) {
+        const lockMinutes = Math.ceil(Config.Defaults.LoginLockDuration / 60);
+        return jsonError(
+          "TOO_MANY_ATTEMPTS",
+          `当前访问来源登录失败次数过多，请 ${lockMinutes} 分钟后再试`,
+          429,
+        );
+      }
       let password = "";
       if ((request.headers.get("content-type") || "").includes("application/json")) {
         const bodyResult = await readResponseTextWithLimit(request, LOGIN_JSON_REQUEST_MAX_BYTES);
@@ -2683,7 +2821,7 @@ var AdminConsoleFacade = class {
             { ip },
             false,
           );
-        const jwt = await this.#generateJwt(env.JWT_SECRET, expSeconds);
+        const jwt = await this.#generateJwt(env.JWT_SECRET, expSeconds, env);
         return jsonResponse(
           {
             ok: true,
@@ -2735,13 +2873,13 @@ var AdminConsoleFacade = class {
         token = match ? match[1] : null;
       }
       if (!token) return false;
-      return await this.#verifyJwt(token, secret);
+      return await this.#verifyJwt(token, secret, env);
     } catch {
       return false;
     }
   }
 
-  async #generateJwt(secret, expiresIn) {
+  async #generateJwt(secret, expiresIn, env = null) {
     const encHeader = btoa(
       JSON.stringify({
         alg: "HS256",
@@ -2760,13 +2898,13 @@ var AdminConsoleFacade = class {
       .replace(/\+/g, "-")
       .replace(/\//g, "_")
       .replace(/=+$/, "");
-    return `${encHeader}.${encPayload}.${await this.#sign(secret, `${encHeader}.${encPayload}`)}`;
+    return `${encHeader}.${encPayload}.${await this.#sign(secret, `${encHeader}.${encPayload}`, env)}`;
   }
 
-  async #verifyJwt(token, secret) {
+  async #verifyJwt(token, secret, env = null) {
     const parts = token.split(".");
     if (parts.length !== 3) return false;
-    if (parts[2] !== (await this.#sign(secret, `${parts[0]}.${parts[1]}`))) return false;
+    if (parts[2] !== (await this.#sign(secret, `${parts[0]}.${parts[1]}`, env))) return false;
     try {
       return (
         JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/"))).exp >
@@ -2777,8 +2915,8 @@ var AdminConsoleFacade = class {
     }
   }
 
-  async #sign(secret, data) {
-    return signHmac(secret, data);
+  async #sign(secret, data, env = null) {
+    return signHmac(secret, data, env);
   }
 
   #renderLandingPage(env, initHealth) {
@@ -2928,8 +3066,12 @@ function classifyCloudflareAnalyticsError(message, options = {}) {
     };
   return result;
 }
-async function readRuntimeConfigFromKv(kv) {
-  return sanitizeRuntimeConfig((await kv.get("sys:theme", { type: "json" })) || {});
+async function readRuntimeConfigFromKv(kv, options = {}) {
+  const rawConfig = (await kv.get("sys:theme", { type: "json" })) || {};
+  // 只有管理端/定时这类非请求热路径才做 V19 别名迁移，代理请求路径保持 hot 语义。
+  return options.migrateLegacy === true
+    ? sanitizeRuntimeConfig(rawConfig)
+    : sanitizeRuntimeConfigHot(rawConfig);
 }
 async function getRuntimeConfig(env) {
   const kv = getKvBinding(env);
@@ -2976,7 +3118,7 @@ async function getRuntimeConfig(env) {
 async function getRuntimeConfigStrict(env) {
   const kv = getKvBinding(env);
   if (!kv) return {};
-  return await readRuntimeConfigFromKv(kv);
+  return await readRuntimeConfigFromKv(kv, { migrateLegacy: true });
 }
 //#endregion
 //#region worker/features/admin/shell.js
@@ -3045,251 +3187,7 @@ function defineAdminShell(dependencies = {}) {
       });
     return trackedWritePromise;
   }
-  async function renderAdminPage(
-    request,
-    env,
-    ctx,
-    initHealth = buildInitHealth(env),
-    config = null,
-  ) {
-    const storedRuntimeConfig = isPlainObject(config)
-      ? sanitizeRuntimeConfig(config)
-      : sanitizeRuntimeConfig(await getRuntimeConfigStrict(env));
-    const activeIndexRecord = await indexRepository.getAdminActiveIndexRecord(
-      indexRepository.getKV(env),
-    );
-    const runtimeConfig = activeIndexRecord
-      ? sanitizeRuntimeConfig({
-          ...storedRuntimeConfig,
-          indexUrl: activeIndexRecord.sourceUrl,
-        })
-      : storedRuntimeConfig;
-    if (shell.isAdminIndexSetupForced(request))
-      return shell.renderAdminIndexSetupPage(
-        request,
-        env,
-        ctx,
-        initHealth,
-        runtimeConfig,
-        "manual_setup_requested",
-      );
-    const adminIndexState = buildResolvedAdminIndexState(env, runtimeConfig);
-    if (!adminIndexState.indexUrl) {
-      try {
-        const bundledResponse = await shell.renderBundledAdminPage(
-          request,
-          env,
-          ctx,
-          initHealth,
-          runtimeConfig,
-        );
-        if (bundledResponse) return bundledResponse;
-      } catch (error) {
-        logRuntimeFailure("admin.bundled_shell_render", error, {
-          path: new URL(request.url).pathname,
-        });
-        return shell.renderAdminIndexSetupPage(
-          request,
-          env,
-          ctx,
-          initHealth,
-          runtimeConfig,
-          "bundled_shell_render_failed",
-        );
-      }
-      return shell.renderAdminIndexSetupPage(request, env, ctx, initHealth, runtimeConfig);
-    }
-    const remoteShellIndexUrl = adminIndexState.indexUrl;
-    if (remoteShellIndexUrl)
-      try {
-        const remoteResponse = await shell.renderRemoteAdminPage(
-          request,
-          env,
-          ctx,
-          initHealth,
-          remoteShellIndexUrl,
-          runtimeConfig,
-        );
-        if (remoteResponse) return remoteResponse;
-      } catch (error) {
-        logRuntimeFailure("admin.remote_shell_render", error, {
-          path: new URL(request.url).pathname,
-          remoteShellIndexUrl,
-        });
-        return shell.renderAdminRemoteShellErrorPage(
-          request,
-          env,
-          ctx,
-          initHealth,
-          {
-            indexState: adminIndexState,
-            remoteShellIndexUrl,
-            sourceType: "remote_error",
-            routeState: "remote_error",
-            remoteCacheState: "bypassed",
-            lastFetchStatus: "failed",
-            reason: `remote_shell_render_failed: ${String(error?.message || error || "unknown_error").trim()}`,
-          },
-          runtimeConfig,
-        );
-      }
-    return shell.renderAdminIndexSetupPage(
-      request,
-      env,
-      ctx,
-      initHealth,
-      runtimeConfig,
-      "index_url_not_configured",
-    );
-  }
-  async function warmAdminReleaseVendorEntries(entries = [], loadEntry) {
-    const normalizedEntries = Array.isArray(entries) ? entries : [];
-    if (typeof loadEntry !== "function" || normalizedEntries.length === 0) return [];
-    const responses = Array.from({ length: normalizedEntries.length });
-    let nextEntryIndex = 0;
-    const warmNextEntry = async () => {
-      while (nextEntryIndex < normalizedEntries.length) {
-        const entryIndex = nextEntryIndex;
-        nextEntryIndex += 1;
-        responses[entryIndex] = await loadEntry(normalizedEntries[entryIndex], entryIndex);
-      }
-    };
-    await Promise.all(
-      Array.from(
-        { length: Math.min(shell.ADMIN_WARM_VENDOR_CONCURRENCY, normalizedEntries.length) },
-        () => warmNextEntry(),
-      ),
-    );
-    return responses;
-  }
-  async function renderAdminWarmResponse(
-    request,
-    env,
-    initHealth = buildInitHealth(env),
-    config = null,
-  ) {
-    const runtimeConfig = isPlainObject(config)
-      ? sanitizeRuntimeConfig(config)
-      : sanitizeRuntimeConfig(await getRuntimeConfigStrict(env));
-    const indexState = buildResolvedAdminIndexState(env, runtimeConfig);
-    // 没有上传壳时 /admin 走内置 ASSETS 壳；warm 也要暖它的 4 个同源 vendor 资产。
-    const bundledShellActive = !indexState.indexUrl;
-    if (!indexState.indexUrl && !(env?.ASSETS && typeof env.ASSETS.fetch === "function"))
-      return jsonError("ADMIN_INDEX_NOT_CONFIGURED", "管理台 index.html 尚未配置", 409);
-    const backgroundTasks = [];
-    const warmContext = {
-      waitUntil(task) {
-        backgroundTasks.push(Promise.resolve(task));
-      },
-    };
-    const adminPath = getAdminPath(env);
-    const shellRequestUrl = new URL(request.url);
-    shellRequestUrl.pathname = adminPath;
-    shellRequestUrl.search = "";
-    const shellResponse = await (bundledShellActive
-      ? shell.renderBundledAdminPage(
-          buildAdminWarmSubrequest(shellRequestUrl),
-          env,
-          warmContext,
-          initHealth,
-          runtimeConfig,
-        )
-      : shell.renderRemoteAdminPage(
-          buildAdminWarmSubrequest(shellRequestUrl),
-          env,
-          warmContext,
-          initHealth,
-          indexState.indexUrl,
-          runtimeConfig,
-        ));
-    await Promise.all(backgroundTasks.splice(0));
-    const edgeCache = getDefaultCacheHandle();
-    const assetRevision = bundledShellActive
-      ? shell.ADMIN_BUNDLED_INDEX_ASSET_REVISION
-      : indexState.assetRevision || indexState.releaseTag;
-    const localRecord = indexState.isLocalUpload
-      ? await indexRepository.getAdminIndexUploadRecord(
-          indexRepository.getKV(env),
-          indexState.localUploadRevision,
-        )
-      : null;
-    // 内置壳的 manifest 从壳 HTML 里现算（4 个 CDN pin → assetKey），不进 edge 缓存。
-    let manifest = null;
-    if (bundledShellActive) {
-      const bundledShellHtml = await readResponseTextWithLimit(
-        shellResponse,
-        shell.ADMIN_REMOTE_SHELL_MAX_BYTES,
-      );
-      manifest = shell.normalizeAdminReleaseVendorManifestRecord(
-        shell.buildAdminReleaseVendorManifest(bundledShellHtml.text, {
-          releaseTag: assetRevision,
-          sourceUrl: shellRequestUrl.toString(),
-        }),
-      );
-    } else if (localRecord?.manifest) {
-      manifest = await shell.readAdminReleaseVendorManifestFromCache(
-        edgeCache,
-        assetRevision,
-        indexState.indexUrl,
-      );
-      if (!manifest)
-        manifest = await shell.cacheAdminReleaseVendorManifest(
-          edgeCache,
-          localRecord.manifest,
-          warmContext,
-        );
-    } else
-      manifest = await shell.getOrCreateAdminReleaseVendorManifest(
-        edgeCache,
-        assetRevision,
-        indexState.indexUrl,
-        warmContext,
-      );
-    const immutableEntries = (Array.isArray(manifest?.entries) ? manifest.entries : []).filter(
-      (entry) => entry?.assetKey && !shell.isMutableJsdelivrGithubAssetUrl(entry.upstreamUrl),
-    );
-    const assetResponses = await warmAdminReleaseVendorEntries(immutableEntries, async (entry) => {
-      const assetPath = shell.buildAdminReleaseVendorProxyPath(
-        adminPath,
-        assetRevision,
-        entry.assetKey,
-      );
-      const assetUrl = new URL(request.url);
-      assetUrl.pathname = assetPath;
-      assetUrl.search = "";
-      return shell.renderAdminReleaseVendorAsset(
-        buildAdminWarmSubrequest(assetUrl),
-        env,
-        warmContext,
-        {
-          releaseTag: assetRevision,
-          assetKey: entry.assetKey,
-        },
-        runtimeConfig,
-      );
-    });
-    await Promise.all(backgroundTasks.splice(0));
-    const failedAssetCount = assetResponses.filter(
-      (response) => !isAdminWarmResponseSuccessful(response),
-    ).length;
-    const shellWarmSucceeded = isAdminWarmResponseSuccessful(shellResponse);
-    const payload = JSON.stringify({
-      ok: shellWarmSucceeded && failedAssetCount === 0,
-      shellStatus: Number(shellResponse?.status) || 0,
-      warmedAssetCount: immutableEntries.length - failedAssetCount,
-      failedAssetCount,
-    });
-    const headers = new Headers({
-      "Content-Type": "application/json;charset=UTF-8",
-      "Cache-Control": "no-store, max-age=0",
-    });
-    applySecurityHeaders(headers);
-    return new Response(request.method === "HEAD" ? null : payload, {
-      status: shellWarmSucceeded && failedAssetCount === 0 ? 200 : 502,
-      headers,
-    });
-  }
-  const shell = {
+  const shellCore = Object.freeze({
     ADMIN_REMOTE_SHELL_BROWSER_CACHE_CONTROL,
     ADMIN_REMOTE_SHELL_EDGE_CACHE_CONTROL,
     ADMIN_REMOTE_SHELL_REVALIDATE_MS,
@@ -3330,24 +3228,286 @@ function defineAdminShell(dependencies = {}) {
     normalizeAdminHttpDateHeader,
     requestMatchesAdminHtmlResponse,
     buildConditionalNotModifiedResponseFromStoredResponse,
-    renderAdminPage,
-    warmAdminReleaseVendorEntries,
-    buildAdminWarmSubrequest,
-    isAdminWarmResponseSuccessful,
-    renderAdminWarmResponse,
     renderLandingPage,
     buildRequestPathRedirectResponse,
     renderAdminLoginPage,
     buildEdgeCorsResponse,
     isPlaybackCriticalSegments,
-  };
-  for (const [name, value] of Object.entries(defineAdminShellAssets(dependencies, shell)))
-    shell[name] = value;
-  for (const [name, value] of Object.entries(defineAdminShellCache(dependencies, shell)))
-    shell[name] = value;
-  for (const [name, value] of Object.entries(defineAdminShellDelivery(dependencies, shell)))
-    shell[name] = value;
-  return shell;
+  });
+  const shellAssets = Object.freeze(defineAdminShellAssets(dependencies, shellCore));
+  const shellWithAssets = Object.freeze({
+    ...shellCore,
+    ...shellAssets,
+  });
+  const shellCache = Object.freeze(defineAdminShellCache(dependencies, shellWithAssets));
+  const shellWithCache = Object.freeze({
+    ...shellWithAssets,
+    ...shellCache,
+  });
+  const shellDelivery = Object.freeze(defineAdminShellDelivery(dependencies, shellWithCache));
+  const shellRuntime = Object.freeze({
+    ...shellWithCache,
+    ...shellDelivery,
+  });
+  async function renderAdminPage(
+    request,
+    env,
+    ctx,
+    initHealth = buildInitHealth(env),
+    config = null,
+  ) {
+    const storedRuntimeConfig = isPlainObject(config)
+      ? sanitizeRuntimeConfig(config)
+      : sanitizeRuntimeConfig(await getRuntimeConfigStrict(env));
+    const activeIndexMeta = await indexRepository.getAdminActiveIndexMeta(
+      indexRepository.getKV(env),
+    );
+    const runtimeConfig = activeIndexMeta?.sourceUrl
+      ? sanitizeRuntimeConfig({
+          ...storedRuntimeConfig,
+          indexUrl: activeIndexMeta.sourceUrl,
+        })
+      : storedRuntimeConfig;
+    if (shellRuntime.isAdminIndexSetupForced(request))
+      return shellRuntime.renderAdminIndexSetupPage(
+        request,
+        env,
+        ctx,
+        initHealth,
+        runtimeConfig,
+        "manual_setup_requested",
+      );
+    const adminIndexState = buildResolvedAdminIndexState(env, runtimeConfig);
+    if (!adminIndexState.indexUrl) {
+      try {
+        const bundledResponse = await shellRuntime.renderBundledAdminPage(
+          request,
+          env,
+          ctx,
+          initHealth,
+          runtimeConfig,
+        );
+        if (bundledResponse) return bundledResponse;
+      } catch (error) {
+        logRuntimeFailure("admin.bundled_shell_render", error, {
+          path: new URL(request.url).pathname,
+        });
+        return shellRuntime.renderAdminIndexSetupPage(
+          request,
+          env,
+          ctx,
+          initHealth,
+          runtimeConfig,
+          "bundled_shell_render_failed",
+        );
+      }
+      return shellRuntime.renderAdminIndexSetupPage(request, env, ctx, initHealth, runtimeConfig);
+    }
+    const remoteShellIndexUrl = adminIndexState.indexUrl;
+    if (remoteShellIndexUrl)
+      try {
+        const remoteResponse = await shellRuntime.renderRemoteAdminPage(
+          request,
+          env,
+          ctx,
+          initHealth,
+          remoteShellIndexUrl,
+          runtimeConfig,
+        );
+        if (remoteResponse) return remoteResponse;
+      } catch (error) {
+        logRuntimeFailure("admin.remote_shell_render", error, {
+          path: new URL(request.url).pathname,
+          remoteShellIndexUrl,
+        });
+        return shellRuntime.renderAdminRemoteShellErrorPage(
+          request,
+          env,
+          ctx,
+          initHealth,
+          {
+            indexState: adminIndexState,
+            remoteShellIndexUrl,
+            sourceType: "remote_error",
+            routeState: "remote_error",
+            remoteCacheState: "bypassed",
+            lastFetchStatus: "failed",
+            reason: `remote_shell_render_failed: ${String(error?.message || error || "unknown_error").trim()}`,
+          },
+          runtimeConfig,
+        );
+      }
+    return shellRuntime.renderAdminIndexSetupPage(
+      request,
+      env,
+      ctx,
+      initHealth,
+      runtimeConfig,
+      "index_url_not_configured",
+    );
+  }
+  async function warmAdminReleaseVendorEntries(entries = [], loadEntry) {
+    const normalizedEntries = Array.isArray(entries) ? entries : [];
+    if (typeof loadEntry !== "function" || normalizedEntries.length === 0) return [];
+    const responses = Array.from({ length: normalizedEntries.length });
+    let nextEntryIndex = 0;
+    const warmNextEntry = async () => {
+      while (nextEntryIndex < normalizedEntries.length) {
+        const entryIndex = nextEntryIndex;
+        nextEntryIndex += 1;
+        responses[entryIndex] = await loadEntry(normalizedEntries[entryIndex], entryIndex);
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(shellRuntime.ADMIN_WARM_VENDOR_CONCURRENCY, normalizedEntries.length) },
+        () => warmNextEntry(),
+      ),
+    );
+    return responses;
+  }
+  async function renderAdminWarmResponse(
+    request,
+    env,
+    initHealth = buildInitHealth(env),
+    config = null,
+  ) {
+    const runtimeConfig = isPlainObject(config)
+      ? sanitizeRuntimeConfig(config)
+      : sanitizeRuntimeConfig(await getRuntimeConfigStrict(env));
+    const indexState = buildResolvedAdminIndexState(env, runtimeConfig);
+    // 没有上传壳时 /admin 走内置 ASSETS 壳；warm 也要暖它的 4 个同源 vendor 资产。
+    const bundledShellActive = !indexState.indexUrl;
+    if (!indexState.indexUrl && !(env?.ASSETS && typeof env.ASSETS.fetch === "function"))
+      return jsonError("ADMIN_INDEX_NOT_CONFIGURED", "管理台 index.html 尚未配置", 409);
+    const backgroundTasks = [];
+    const warmContext = {
+      waitUntil(task) {
+        backgroundTasks.push(Promise.resolve(task));
+      },
+    };
+    const adminPath = getAdminPath(env);
+    const shellRequestUrl = new URL(request.url);
+    shellRequestUrl.pathname = adminPath;
+    shellRequestUrl.search = "";
+    const bundledWarmResult = bundledShellActive
+      ? await shellRuntime.renderBundledAdminShellWarmResult(
+          buildAdminWarmSubrequest(shellRequestUrl),
+          env,
+          warmContext,
+          initHealth,
+          runtimeConfig,
+        )
+      : null;
+    const shellResponse = bundledShellActive
+      ? bundledWarmResult?.response || null
+      : await shellRuntime.renderRemoteAdminPage(
+          buildAdminWarmSubrequest(shellRequestUrl),
+          env,
+          warmContext,
+          initHealth,
+          indexState.indexUrl,
+          runtimeConfig,
+        );
+    await Promise.all(backgroundTasks.splice(0));
+    const edgeCache = getDefaultCacheHandle();
+    const assetRevision = bundledShellActive
+      ? shellRuntime.ADMIN_BUNDLED_INDEX_ASSET_REVISION
+      : indexState.assetRevision || indexState.releaseTag;
+    const kv = indexRepository.getKV(env);
+    let manifest = null;
+    if (bundledShellActive)
+      manifest = shellRuntime.normalizeAdminReleaseVendorManifestRecord(
+        bundledWarmResult?.vendorManifest || {},
+      );
+    else if (indexState.isLocalUpload) {
+      manifest =
+        getAdminIndexBindingState(kv).UploadMetaCache.get(indexState.localUploadRevision)
+          ?.manifest ||
+        (await shellRuntime.readAdminReleaseVendorManifestFromCache(
+          edgeCache,
+          assetRevision,
+          indexState.indexUrl,
+        ));
+      if (!manifest?.entries?.length) {
+        const localMeta = await indexRepository.getAdminIndexUploadMeta(
+          kv,
+          indexState.localUploadRevision,
+        );
+        if (localMeta?.manifest)
+          manifest = await shellRuntime.cacheAdminReleaseVendorManifest(
+            edgeCache,
+            localMeta.manifest,
+            warmContext,
+          );
+        else
+          manifest = await shellRuntime.getOrCreateAdminReleaseVendorManifest(
+            edgeCache,
+            assetRevision,
+            indexState.indexUrl,
+            warmContext,
+          );
+      }
+    } else
+      manifest = await shellRuntime.getOrCreateAdminReleaseVendorManifest(
+        edgeCache,
+        assetRevision,
+        indexState.indexUrl,
+        warmContext,
+      );
+    const immutableEntries = (Array.isArray(manifest?.entries) ? manifest.entries : []).filter(
+      (entry) =>
+        entry?.assetKey && !shellRuntime.isMutableJsdelivrGithubAssetUrl(entry.upstreamUrl),
+    );
+    const assetResponses = await warmAdminReleaseVendorEntries(immutableEntries, async (entry) => {
+      const assetPath = shellRuntime.buildAdminReleaseVendorProxyPath(
+        adminPath,
+        assetRevision,
+        entry.assetKey,
+      );
+      const assetUrl = new URL(request.url);
+      assetUrl.pathname = assetPath;
+      assetUrl.search = "";
+      return shellRuntime.renderAdminReleaseVendorAsset(
+        buildAdminWarmSubrequest(assetUrl),
+        env,
+        warmContext,
+        {
+          releaseTag: assetRevision,
+          assetKey: entry.assetKey,
+        },
+        runtimeConfig,
+      );
+    });
+    await Promise.all(backgroundTasks.splice(0));
+    const failedAssetCount = assetResponses.filter(
+      (response) => !isAdminWarmResponseSuccessful(response),
+    ).length;
+    const shellWarmSucceeded = isAdminWarmResponseSuccessful(shellResponse);
+    const payload = JSON.stringify({
+      ok: shellWarmSucceeded && failedAssetCount === 0,
+      shellStatus: Number(shellResponse?.status) || 0,
+      warmedAssetCount: immutableEntries.length - failedAssetCount,
+      failedAssetCount,
+    });
+    const headers = new Headers({
+      "Content-Type": "application/json;charset=UTF-8",
+      "Cache-Control": "no-store, max-age=0",
+    });
+    applySecurityHeaders(headers);
+    return new Response(request.method === "HEAD" ? null : payload, {
+      status: shellWarmSucceeded && failedAssetCount === 0 ? 200 : 502,
+      headers,
+    });
+  }
+  return Object.freeze({
+    ...shellRuntime,
+    renderAdminPage,
+    warmAdminReleaseVendorEntries,
+    buildAdminWarmSubrequest,
+    isAdminWarmResponseSuccessful,
+    renderAdminWarmResponse,
+  });
 }
 //#endregion
 //#region worker/features/observability/cloudflare-client.js
@@ -3860,17 +4020,24 @@ async function fetchCloudflareGraphQLZone(zoneId, apiToken, query, variables) {
   );
 }
 async function fetchCfZoneEdgeResponseBytes(cfZoneId, cfApiToken, startTs, endTs) {
+  const normalizedZoneId = String(cfZoneId || "").trim();
+  const startIso = new Date(startTs).toISOString();
+  const endIso = new Date(endTs).toISOString();
   const query = `
-            query {
+            query ($zoneTag: string!, $startIso: Time!, $endIso: Time!) {
               viewer {
-                zones(filter: { zoneTag: ${toGraphQLString(cfZoneId)} }) {
-                  series: httpRequestsAdaptiveGroups(limit: 10000, filter: { datetime_geq: ${toGraphQLString(new Date(startTs).toISOString())}, datetime_leq: ${toGraphQLString(new Date(endTs).toISOString())} }) {
+                zones(filter: { zoneTag: $zoneTag }) {
+                  series: httpRequestsAdaptiveGroups(limit: 10000, filter: { datetime_geq: $startIso, datetime_leq: $endIso }) {
                     sum { edgeResponseBytes }
                   }
                 }
               }
             }`;
-  const zoneData = await fetchCloudflareGraphQLZone(cfZoneId, cfApiToken, query);
+  const zoneData = await fetchCloudflareGraphQLZone(normalizedZoneId, cfApiToken, query, {
+    zoneTag: normalizedZoneId,
+    startIso,
+    endIso,
+  });
   if (!zoneData) throw new Error("cf_graphql_empty_zone");
   return (Array.isArray(zoneData.series) ? zoneData.series : []).reduce(
     (sum, item) => sum + Math.max(0, Number(item?.sum?.edgeResponseBytes) || 0),
@@ -3985,19 +4152,21 @@ async function fetchCloudflareKvQuotaMetrics({
   const normalizedApiToken = String(apiToken || "").trim();
   const normalizedNamespaceId = String(namespaceId || "").trim();
   if (!normalizedAccountId || !normalizedApiToken || !normalizedNamespaceId) return null;
+  const normalizedStartIso = String(startIso || "").trim();
+  const normalizedEndIso = String(endIso || "").trim();
   const accountData = await fetchCloudflareGraphQLAccount(
     normalizedAccountId,
     normalizedApiToken,
     `
-    query {
+    query ($accountTag: string!, $namespaceId: string!, $startIso: Time!, $endIso: Time!) {
       viewer {
-        accounts(filter: { accountTag: ${toGraphQLString(normalizedAccountId)} }) {
+        accounts(filter: { accountTag: $accountTag }) {
           kvOperationsAdaptiveGroups(
             limit: 1000
             filter: {
-              namespaceId: ${toGraphQLString(normalizedNamespaceId)}
-              datetime_geq: ${toGraphQLString(String(startIso || "").trim())}
-              datetime_leq: ${toGraphQLString(String(endIso || "").trim())}
+              namespaceId: $namespaceId
+              datetime_geq: $startIso
+              datetime_leq: $endIso
             }
           ) {
             dimensions { actionType }
@@ -4006,9 +4175,9 @@ async function fetchCloudflareKvQuotaMetrics({
           kvStorageAdaptiveGroups(
             limit: 1000
             filter: {
-              namespaceId: ${toGraphQLString(normalizedNamespaceId)}
-              datetime_geq: ${toGraphQLString(String(startIso || "").trim())}
-              datetime_leq: ${toGraphQLString(String(endIso || "").trim())}
+              namespaceId: $namespaceId
+              datetime_geq: $startIso
+              datetime_leq: $endIso
             }
           ) {
             max { byteCount }
@@ -4016,6 +4185,12 @@ async function fetchCloudflareKvQuotaMetrics({
         }
       }
     }`,
+    {
+      accountTag: normalizedAccountId,
+      namespaceId: normalizedNamespaceId,
+      startIso: normalizedStartIso,
+      endIso: normalizedEndIso,
+    },
   );
   if (!accountData) throw new Error("cf_graphql_empty_account");
   const operationRows = Array.isArray(accountData?.kvOperationsAdaptiveGroups)
@@ -4059,19 +4234,21 @@ async function fetchCloudflareD1QuotaMetrics({
   const normalizedApiToken = String(apiToken || "").trim();
   const normalizedDatabaseId = String(databaseId || "").trim();
   if (!normalizedAccountId || !normalizedApiToken || !normalizedDatabaseId) return null;
+  const normalizedStartIso = String(startIso || "").trim();
+  const normalizedEndIso = String(endIso || "").trim();
   const accountData = await fetchCloudflareGraphQLAccount(
     normalizedAccountId,
     normalizedApiToken,
     `
-    query {
+    query ($accountTag: string!, $databaseId: string!, $startIso: Time!, $endIso: Time!) {
       viewer {
-        accounts(filter: { accountTag: ${toGraphQLString(normalizedAccountId)} }) {
+        accounts(filter: { accountTag: $accountTag }) {
           d1AnalyticsAdaptiveGroups(
             limit: 1000
             filter: {
-              databaseId: ${toGraphQLString(normalizedDatabaseId)}
-              datetime_geq: ${toGraphQLString(String(startIso || "").trim())}
-              datetime_leq: ${toGraphQLString(String(endIso || "").trim())}
+              databaseId: $databaseId
+              datetime_geq: $startIso
+              datetime_leq: $endIso
             }
           ) {
             sum { rowsRead rowsWritten readQueries writeQueries }
@@ -4079,6 +4256,12 @@ async function fetchCloudflareD1QuotaMetrics({
         }
       }
     }`,
+    {
+      accountTag: normalizedAccountId,
+      databaseId: normalizedDatabaseId,
+      startIso: normalizedStartIso,
+      endIso: normalizedEndIso,
+    },
   );
   if (!accountData) throw new Error("cf_graphql_empty_account");
   return (
@@ -4112,19 +4295,21 @@ async function fetchCloudflareD1WriteHotspotMetrics({
   const normalizedApiToken = String(apiToken || "").trim();
   const normalizedDatabaseId = String(databaseId || "").trim();
   if (!normalizedAccountId || !normalizedApiToken || !normalizedDatabaseId) return [];
+  const normalizedStartIso = String(startIso || "").trim();
+  const normalizedEndIso = String(endIso || "").trim();
   const accountData = await fetchCloudflareGraphQLAccount(
     normalizedAccountId,
     normalizedApiToken,
     `
-    query {
+    query ($accountTag: string!, $databaseId: string!, $startIso: Time!, $endIso: Time!) {
       viewer {
-        accounts(filter: { accountTag: ${toGraphQLString(normalizedAccountId)} }) {
+        accounts(filter: { accountTag: $accountTag }) {
           d1AnalyticsAdaptiveGroups(
             limit: 10000
             filter: {
-              databaseId: ${toGraphQLString(normalizedDatabaseId)}
-              datetime_geq: ${toGraphQLString(String(startIso || "").trim())}
-              datetime_leq: ${toGraphQLString(String(endIso || "").trim())}
+              databaseId: $databaseId
+              datetime_geq: $startIso
+              datetime_leq: $endIso
             }
           ) {
             dimensions { datetimeHour }
@@ -4133,6 +4318,12 @@ async function fetchCloudflareD1WriteHotspotMetrics({
         }
       }
     }`,
+    {
+      accountTag: normalizedAccountId,
+      databaseId: normalizedDatabaseId,
+      startIso: normalizedStartIso,
+      endIso: normalizedEndIso,
+    },
   );
   if (!accountData) throw new Error("cf_graphql_empty_account");
   const rows = Array.isArray(accountData?.d1AnalyticsAdaptiveGroups)
@@ -4171,20 +4362,28 @@ async function fetchCloudflareWorkerUsageMetrics({
   utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
 }) {
   if (!cfAccountId || !cfApiToken) return null;
+  const normalizedAccountId = String(cfAccountId || "").trim();
+  const normalizedStartIso = String(startIso || "").trim();
+  const normalizedEndIso = String(endIso || "").trim();
   const accountData = await fetchCloudflareGraphQLAccount(
-    cfAccountId,
+    normalizedAccountId,
     cfApiToken,
     `
-  query {
+  query ($accountTag: string!, $startIso: Time!, $endIso: Time!) {
     viewer {
-      accounts(filter: { accountTag: ${toGraphQLString(cfAccountId)} }) {
-        workersInvocationsAdaptive(limit: 10000, filter: { datetime_geq: ${toGraphQLString(startIso)}, datetime_leq: ${toGraphQLString(endIso)} }) {
+      accounts(filter: { accountTag: $accountTag }) {
+        workersInvocationsAdaptive(limit: 10000, filter: { datetime_geq: $startIso, datetime_leq: $endIso }) {
           dimensions { datetime scriptName status }
           sum { requests }
         }
       }
     }
   }`,
+    {
+      accountTag: normalizedAccountId,
+      startIso: normalizedStartIso,
+      endIso: normalizedEndIso,
+    },
   );
   const records = Array.isArray(accountData?.workersInvocationsAdaptive)
     ? accountData.workersInvocationsAdaptive
@@ -5061,15 +5260,20 @@ async function clearCloudflareWorkerPlacementToDefault(
 }
 //#endregion
 //#region worker/features/admin/actions/dashboard.js
-function defineDashboardActions(dependencies = {}, actions = {}) {
-  const { kernel } = dependencies;
-  const { CacheManager, buildAdminShellState, buildAdminUiContract, withAdminShellRuntimeStatus } =
-    dependencies;
+function defineDashboardActions(dependencies = {}) {
+  const {
+    analyticsService,
+    CacheManager,
+    configService,
+    buildAdminShellState,
+    buildAdminUiContract,
+    withAdminShellRuntimeStatus,
+  } = dependencies;
   return {
     async getDashboardSnapshot(data, { env, ctx, kv, db }) {
       const config = await getRuntimeConfigStrict(env);
       return jsonResponse(
-        await kernel.getDashboardSnapshotPayload(env, {
+        await analyticsService.getDashboardSnapshotPayload(env, {
           ctx,
           kv,
           db,
@@ -5080,7 +5284,7 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
     },
     async getDashboardStats(data, { env, ctx, kv, db }) {
       const config = await getRuntimeConfigStrict(env);
-      const snapshot = await kernel.getDashboardSnapshotPayload(env, {
+      const snapshot = await analyticsService.getDashboardSnapshotPayload(env, {
         ctx,
         kv,
         db,
@@ -5096,7 +5300,7 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
     async getMonthlyTrafficStats(data, { env, ctx }) {
       const config = await getRuntimeConfigStrict(env);
       return jsonResponse(
-        await kernel.getDashboardMonthlyTrafficPayload(env, {
+        await analyticsService.getDashboardMonthlyTrafficPayload(env, {
           ctx,
           config,
           forceRefresh: data?.forceRefresh === true,
@@ -5105,7 +5309,7 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
     },
     async getRuntimeStatus(data, { env, db }) {
       const config = await getRuntimeConfigStrict(env);
-      const runtimeStatus = await kernel.getRuntimeStatusPayload(env, {
+      const runtimeStatus = await analyticsService.getRuntimeStatusPayload(env, {
         db,
         config,
         forceRefresh: data?.forceRefresh === true,
@@ -5128,14 +5332,14 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
         const initHealth = buildInitHealth(env);
         const [nodes, runtimeStatusPayload] = await Promise.all([
           CacheManager.getNodesListStrict(env, ctx),
-          kernel.getRuntimeStatusPayload(env, {
+          analyticsService.getRuntimeStatusPayload(env, {
             ctx,
             kv,
             db,
             config,
           }),
         ]);
-        const revisions = await kernel.getAdminRevisionsForRead(
+        const revisions = await configService.getAdminRevisionsForRead(
           {
             env,
             kv,
@@ -5203,7 +5407,7 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
         console.warn("[settings_bootstrap.nodes_degraded]", getErrorMessage(error));
       }
       try {
-        const runtimeStatusPayload = await kernel.getRuntimeStatusPayload(env, {
+        const runtimeStatusPayload = await analyticsService.getRuntimeStatusPayload(env, {
           ctx,
           kv,
           db,
@@ -5217,7 +5421,7 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
         console.warn("[settings_bootstrap.runtime_status_degraded]", getErrorMessage(error));
       }
       try {
-        revisions = await kernel.getAdminRevisionsForRead(
+        revisions = await configService.getAdminRevisionsForRead(
           {
             env,
             kv,
@@ -5454,14 +5658,25 @@ function defineDashboardActions(dependencies = {}, actions = {}) {
 }
 //#endregion
 //#region worker/features/admin/actions/config.js
-function defineConfigActions(dependencies = {}, actions = {}) {
-  const { kernel } = dependencies;
-  const { buildAdminLocalIndexUploadRecord } = dependencies;
+function defineConfigActions(dependencies = {}) {
+  const {
+    bindingService,
+    buildAdminLocalIndexUploadRecord,
+    configService,
+    nodeService,
+    tidyService,
+  } = dependencies;
+  const loadCurrentConfigForMutation = async (env, kv) =>
+    env
+      ? await getRuntimeConfigStrict(env)
+      : sanitizeRuntimeConfig(
+          (await kvGetStrict(kv, bindingService.CONFIG_KEY, { type: "json" })) || {},
+        );
   return {
     async loadConfig(data, { env, kv, db, ctx }) {
       try {
         const config = await getRuntimeConfigStrict(env);
-        const revisions = await kernel.getAdminRevisionsForRead(
+        const revisions = await configService.getAdminRevisionsForRead(
           {
             env,
             kv,
@@ -5492,7 +5707,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
           : {};
       if (!kv) return jsonError("KV_NOT_CONFIGURED", "请先绑定 ENI_KV / KV Namespace", 503);
       const currentConfig = await getRuntimeConfigStrict(env);
-      const prepared = await kernel.prepareRuntimeConfigPersistence(
+      const prepared = await configService.prepareRuntimeConfigPersistence(
         mergeAdminSettingsRuntimeConfig(rawConfig, currentConfig),
         {
           env,
@@ -5515,7 +5730,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
       try {
         if (scope === "d1") {
           if (!db) return jsonError("D1_NOT_CONFIGURED", "请先绑定 D1 / PROXY_LOGS 数据库");
-          const plan = await kernel.buildD1TidyPlan(env, {
+          const plan = await tidyService.buildD1TidyPlan(env, {
             db,
             kv,
             maintenanceMode: normalizeTidyMaintenanceMode(data?.maintenanceMode, "manual"),
@@ -5523,7 +5738,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
           const requiresSchemaInitialization = plan.schemaStatus?.schemaReady !== true;
           const planToken = requiresSchemaInitialization
             ? ""
-            : await kernel.createD1TidyPlanToken(env, plan);
+            : await tidyService.createD1TidyPlanToken(env, plan);
           return jsonResponse({
             success: true,
             scope: "d1",
@@ -5538,11 +5753,11 @@ function defineConfigActions(dependencies = {}, actions = {}) {
           });
         }
         if (!kv) return jsonError("KV_NOT_CONFIGURED", "请先绑定 ENI_KV / KV Namespace");
-        const plan = await kernel.buildKvTidyPlan(env, {
+        const plan = await tidyService.buildKvTidyPlan(env, {
           kv,
           db,
         });
-        const planToken = await kernel.createKvTidyPlanToken(env, plan);
+        const planToken = await tidyService.createKvTidyPlanToken(env, plan);
         return jsonResponse({
           success: true,
           scope: "kv",
@@ -5631,7 +5846,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
       }
       let persistedIndex;
       try {
-        persistedIndex = await kernel.persistAdminIndexUpload(indexRecord, {
+        persistedIndex = await configService.persistAdminIndexUpload(indexRecord, {
           env,
           kv,
           ctx,
@@ -5659,7 +5874,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
         let rollbackReason = "";
         let rollbackError = "";
         try {
-          const rollbackResult = await kernel.rollbackAdminIndexUploadActivation(
+          const rollbackResult = await configService.rollbackAdminIndexUploadActivation(
             persistedIndex.previousConfig,
             persistedIndex.config,
             {
@@ -5709,7 +5924,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
           uploadedAt: persistedIndex.record.uploadedAt,
         },
         config: sanitizeRuntimeConfig(persistedIndex.config),
-        revisions: await kernel.getAdminRevisions(env, {
+        revisions: await configService.getAdminRevisions(env, {
           ctx,
           config: persistedIndex.config,
         }),
@@ -5717,25 +5932,26 @@ function defineConfigActions(dependencies = {}, actions = {}) {
     },
     async saveConfig(data, { env, ctx, kv }) {
       if (!kv) return jsonError("KV_NOT_CONFIGURED", "请先绑定 ENI_KV / KV Namespace", 503);
-      const currentConfig = await getRuntimeConfigStrict(env);
-      let savedConfig = currentConfig;
-      if (data?.config) {
-        const mergedConfig = mergeAdminSettingsRuntimeConfig(data.config, currentConfig);
-        // 覆盖前先判定这次写入会抹掉多少非默认值；未确认的整份重置直接拒绝，KV 一次都不写。
-        assertNoUnconfirmedConfigMassReset(data, currentConfig, mergedConfig);
-        savedConfig = await kernel.persistRuntimeConfig(mergedConfig, {
-          env,
-          kv,
-          ctx,
-          expectedConfigRevision: data?.expectedConfigRevision,
-          mutationId: data?.mutationId,
-          forceKvCommit: true,
-        });
-      }
+      const savedConfig = data?.config
+        ? await runKvDataMutation(kv)(async () => {
+            const currentConfig = await loadCurrentConfigForMutation(env, kv);
+            const mergedConfig = mergeAdminSettingsRuntimeConfig(data.config, currentConfig);
+            // 覆盖前先判定这次写入会抹掉多少非默认值；未确认的整份重置直接拒绝，KV 一次都不写。
+            assertNoUnconfirmedConfigMassReset(data, currentConfig, mergedConfig);
+            return await configService.commitRuntimeConfig(mergedConfig, {
+              env,
+              kv,
+              ctx,
+              expectedConfigRevision: data?.expectedConfigRevision,
+              mutationId: data?.mutationId,
+              forceKvCommit: true,
+            });
+          })
+        : await getRuntimeConfigStrict(env);
       // 保存路径只需要回显 revisions：getAdminRevisions 会顺带重建节点索引并查两次 ops status，
       // 稳定态要 8 次 KV。getAdminRevisionsForRead 读同一批 meta 得出完全相同的 configRevision
       // 与 nodesRevision（只差每次现算的 logs/dns 时间戳），稳定态 2 次 KV。
-      const revisions = await kernel.getAdminRevisionsForRead(env, {
+      const revisions = await configService.getAdminRevisionsForRead(env, {
         ctx,
         config: savedConfig,
       });
@@ -5756,7 +5972,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
             .split(/[\\/]+/)
             .pop() || "";
         const record = await buildAdminLocalIndexUploadRecord(data?.indexHtml, fileName);
-        const persisted = await kernel.persistAdminIndexUpload(record, {
+        const persisted = await configService.persistAdminIndexUpload(record, {
           env,
           kv,
           ctx,
@@ -5771,7 +5987,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
           bytes: persisted.record.bytes,
           uploadedAt: persisted.record.uploadedAt,
           config: sanitizeRuntimeConfig(persisted.config),
-          revisions: await kernel.getAdminRevisions(env, {
+          revisions: await configService.getAdminRevisions(env, {
             ctx,
             config: persisted.config,
           }),
@@ -5786,7 +6002,7 @@ function defineConfigActions(dependencies = {}, actions = {}) {
       }
     },
     async exportConfig(data, { env, ctx, request }) {
-      const kv = kernel.getKV(env);
+      const kv = bindingService.getKV(env);
       const includeSecrets = data?.includeSecrets === true;
       if (
         includeSecrets &&
@@ -5801,10 +6017,10 @@ function defineConfigActions(dependencies = {}, actions = {}) {
       const indexState = buildResolvedAdminIndexState(env, config);
       const adminIndexUpload =
         kv && indexState.localUploadRevision
-          ? await kernel.getAdminIndexUploadRecord(kv, indexState.localUploadRevision)
+          ? await configService.getAdminIndexUploadRecord(kv, indexState.localUploadRevision)
           : null;
       const storedNodes = kv
-        ? (await kernel.loadAllNodeEntitiesFromKvStrict(kv, { ctx })).filter(Boolean)
+        ? (await nodeService.loadAllNodeEntitiesFromKvStrict(kv, { ctx })).filter(Boolean)
         : [];
       const backupPayload = {
         version: Config.Defaults.Version,
@@ -5881,17 +6097,19 @@ function defineConfigActions(dependencies = {}, actions = {}) {
             : null;
       if (!importedConfig)
         return jsonError("INVALID_SETTINGS_BACKUP", "设置备份文件无效，缺少 config/settings 对象");
-      const currentConfig = await getRuntimeConfigStrict(env);
-      const savedConfig = await kernel.persistRuntimeConfig(
-        mergeAdminSettingsRuntimeConfig(importedConfig, currentConfig),
-        {
-          env,
-          kv,
-          ctx,
-          forceKvCommit: true,
-        },
-      );
-      const revisions = await kernel.getAdminRevisions(env, {
+      const savedConfig = await runKvDataMutation(kv)(async () => {
+        const currentConfig = await loadCurrentConfigForMutation(env, kv);
+        return await configService.commitRuntimeConfig(
+          mergeAdminSettingsRuntimeConfig(importedConfig, currentConfig),
+          {
+            env,
+            kv,
+            ctx,
+            forceKvCommit: true,
+          },
+        );
+      });
+      const revisions = await configService.getAdminRevisions(env, {
         ctx,
         config: savedConfig,
       });
@@ -5909,37 +6127,60 @@ function defineConfigActions(dependencies = {}, actions = {}) {
     // 恢复上一次保存前的配置。恢复本身也会把「当前配置」写成新快照，所以连点两次能来回切。
     async restorePreviousConfig(data, { env, ctx, kv }) {
       if (!kv) return jsonError("KV_NOT_CONFIGURED", "请先绑定 ENI_KV / KV Namespace", 503);
-      let snapshot;
-      try {
-        snapshot = await kvGetStrict(kv, kernel.CONFIG_PREV_KEY, { type: "json" });
-      } catch (error) {
-        throw remapAdminReadKvError(
-          error,
-          "CONFIG_PREV_SNAPSHOT_READ_FAILED",
-          "读取上一次配置快照失败：KV 读取异常",
-          "admin.read.config_prev",
-        );
-      }
-      if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot))
+      const restoreResult = await runKvDataMutation(kv)(async () => {
+        let snapshot;
+        try {
+          snapshot = await kvGetStrict(kv, bindingService.CONFIG_PREV_KEY, { type: "json" });
+        } catch (error) {
+          throw remapAdminReadKvError(
+            error,
+            "CONFIG_PREV_SNAPSHOT_READ_FAILED",
+            "读取上一次配置快照失败：KV 读取异常",
+            "admin.read.config_prev",
+          );
+        }
+        if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot))
+          return { missing: true, savedConfig: null, snapshotBytes: 0 };
+        const snapshotIndexRevision = parseAdminLocalIndexSourceUrl(snapshot?.indexUrl || "");
+        let snapshotToRestore = snapshot;
+        if (snapshotIndexRevision) {
+          const retainedUpload = await configService.getAdminIndexUploadRecord(
+            kv,
+            snapshotIndexRevision,
+          );
+          if (!retainedUpload)
+            snapshotToRestore = {
+              ...snapshot,
+              indexUrl: "",
+            };
+        }
+        const savedConfig = await configService.commitRuntimeConfig(snapshotToRestore, {
+          env,
+          kv,
+          ctx,
+          forceKvCommit: true,
+        });
+        return {
+          missing: false,
+          savedConfig,
+          snapshotBytes: JSON.stringify(snapshot).length,
+        };
+      });
+      if (restoreResult.missing)
         return jsonError(
           "CONFIG_PREV_SNAPSHOT_MISSING",
           "没有可恢复的上一次配置快照（快照从本次升级后的第一次保存开始记录）",
           404,
         );
-      const savedConfig = await kernel.persistRuntimeConfig(snapshot, {
-        env,
-        kv,
-        ctx,
-        forceKvCommit: true,
-      });
+      const savedConfig = restoreResult.savedConfig;
       logAdminEvent("config.write.restored", {
-        bytes: JSON.stringify(snapshot).length,
+        bytes: restoreResult.snapshotBytes,
         mutationId: String(data?.mutationId || ""),
       });
       return jsonResponse({
         success: true,
         config: sanitizeRuntimeConfig(savedConfig),
-        revisions: await kernel.getAdminRevisionsForRead(env, {
+        revisions: await configService.getAdminRevisionsForRead(env, {
           ctx,
           config: savedConfig,
         }),
@@ -5953,27 +6194,25 @@ function defineConfigActions(dependencies = {}, actions = {}) {
       const language = normalizeTmdbLanguage(data?.language);
       if (!readToken && !apiKey)
         return jsonError("MISSING_PARAMS", "请先填写 TMDB API Read Token 或 API Key（v3）");
-      const probeUrl = new URL("https://api.themoviedb.org/3/movie/78");
-      probeUrl.searchParams.set("language", language);
-      if (apiKey && !readToken) probeUrl.searchParams.set("api_key", apiKey);
-      const headers = new Headers({ accept: "application/json" });
-      if (readToken) headers.set("Authorization", `Bearer ${readToken}`);
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort("tmdb_probe_timeout"), 8e3);
       try {
-        const response = await fetch(probeUrl, { headers, signal: controller.signal });
-        if (!response.ok)
+        const result = await fetchTmdbApiJson("/movie/78", {
+          readToken,
+          apiKey,
+          language,
+          timeoutMs: 8e3,
+          abortReason: "tmdb_probe_timeout",
+        });
+        if (!result.ok)
           return jsonError(
             "TMDB_REJECTED",
-            response.status === 401
+            result.status === 401
               ? "TMDB 拒绝了这组凭据（HTTP 401），请检查 Token / Key"
-              : `TMDB 返回 HTTP ${response.status}`,
+              : `TMDB 返回 HTTP ${result.status}`,
             502,
           );
-        const payload = await response.json();
         return jsonResponse({
           success: true,
-          title: String(payload?.title || "").trim(),
+          title: String(result.payload?.title || "").trim(),
           language,
           credentialKind: readToken ? "read_token" : "api_key",
         });
@@ -5983,8 +6222,6 @@ function defineConfigActions(dependencies = {}, actions = {}) {
           String(error?.message || error || "tmdb_probe_failed"),
           502,
         );
-      } finally {
-        clearTimeout(timeoutId);
       }
     },
     // Cloudflare 令牌只校验自身状态，不碰账号/Zone：面板里最容易填错的就是这一段。
@@ -6026,16 +6263,15 @@ function defineConfigActions(dependencies = {}, actions = {}) {
 }
 //#endregion
 //#region worker/features/admin/actions/backup.js
-function defineBackupActions(dependencies = {}, actions = {}) {
-  const { kernel } = dependencies;
-  const { CacheManager } = dependencies;
+function defineBackupActions(dependencies = {}) {
+  const { analyticsService, CacheManager, configService, nodeService } = dependencies;
   return {
     async list(data, { env, ctx, kv, db }) {
       try {
         const nodes = await CacheManager.getNodesListStrict(env, ctx);
         return jsonResponse({
           nodes,
-          revisions: await kernel.getAdminRevisionsForRead(
+          revisions: await configService.getAdminRevisionsForRead(
             {
               env,
               kv,
@@ -6059,7 +6295,7 @@ function defineBackupActions(dependencies = {}, actions = {}) {
     async getDashboardD1WriteHotspot(data, { env, ctx }) {
       const config = await getRuntimeConfigStrict(env);
       return jsonResponse(
-        await kernel.buildDashboardD1WriteHotspotPayload(env, {
+        await analyticsService.buildDashboardD1WriteHotspotPayload(env, {
           config,
           nowMs: nowMs(),
         }),
@@ -6068,7 +6304,7 @@ function defineBackupActions(dependencies = {}, actions = {}) {
     async getDashboardCoreStats(data, { env, ctx, kv, db }) {
       const config = await getRuntimeConfigStrict(env);
       return jsonResponse(
-        await kernel.buildDashboardStatsPayload(env, {
+        await analyticsService.buildDashboardStatsPayload(env, {
           ctx,
           kv,
           db,
@@ -6080,7 +6316,7 @@ function defineBackupActions(dependencies = {}, actions = {}) {
     async getDashboardCachedSnapshot(data, { env, db }) {
       const config = await getRuntimeConfigStrict(env);
       return jsonResponse({
-        snapshot: await kernel.getDashboardCachedSnapshotPayload(env, {
+        snapshot: await analyticsService.getDashboardCachedSnapshotPayload(env, {
           db,
           config,
         }),
@@ -6089,7 +6325,7 @@ function defineBackupActions(dependencies = {}, actions = {}) {
     async getNode(data, { env, ctx, kv, db }) {
       const nodeName = String(data?.name || "").trim();
       if (!nodeName) return jsonError("NODE_NAME_REQUIRED", "请提供节点路径");
-      const node = await kernel.getNodeForRead(nodeName, env);
+      const node = await nodeService.getNodeForRead(nodeName, env);
       if (!node) return jsonError("NODE_NOT_FOUND", "节点不存在", 404);
       const adminNode = {
         name: nodeName.toLowerCase(),
@@ -6100,7 +6336,7 @@ function defineBackupActions(dependencies = {}, actions = {}) {
         success: true,
         node: adminNode,
         warnings: resourceWarning ? [resourceWarning] : [],
-        revisions: await kernel.getAdminRevisionsForRead(
+        revisions: await configService.getAdminRevisionsForRead(
           {
             env,
             kv,
@@ -6114,9 +6350,15 @@ function defineBackupActions(dependencies = {}, actions = {}) {
 }
 //#endregion
 //#region worker/features/admin/actions/nodes.js
-function defineNodeActions(dependencies = {}, actions = {}) {
-  const { kernel } = dependencies;
-  const { CacheManager, buildAdminLocalIndexUploadRecord } = dependencies;
+function defineNodeActions(dependencies = {}) {
+  const {
+    bindingService,
+    CacheManager,
+    configService,
+    dnsService,
+    nodeService,
+    buildAdminLocalIndexUploadRecord,
+  } = dependencies;
   return {
     // 节点列表的「导出配置」只需要节点。走 exportConfig 会连管理端 HTML 一起算回导字节，
     // 备份一旦超过 12 MiB 上限，连节点都导不出来，而报错偏偏建议"分别导出节点"——那条路原本不存在。
@@ -6129,9 +6371,9 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           "Exporting node credentials requires explicit confirmation",
           428,
         );
-      const kv = kernel.getKV(env);
+      const kv = bindingService.getKV(env);
       const nodes = kv
-        ? (await kernel.loadAllNodeEntitiesFromKvStrict(kv, { ctx })).filter(Boolean)
+        ? (await nodeService.loadAllNodeEntitiesFromKvStrict(kv, { ctx })).filter(Boolean)
         : [];
       logAdminEvent("backup.export.nodes", { nodeCount: nodes.length });
       return jsonResponse({
@@ -6167,21 +6409,47 @@ function defineNodeActions(dependencies = {}, actions = {}) {
         const preparedMutations = [];
         const configuredHost = resolveConfiguredHost(env);
         const runtimeConfig = await getRuntimeConfigStrict(env);
+        const dedupedNodesMap = /* @__PURE__ */ new Map();
         for (const n of nodesToSave) {
-          if (!n.name || (!n.target && !(Array.isArray(n.lines) && n.lines.length))) continue;
+          if (!n?.name || (!n.target && !(Array.isArray(n.lines) && n.lines.length))) continue;
           const name = String(n.name).toLowerCase();
+          if (action === "import") {
+            if (dedupedNodesMap.has(name)) dedupedNodesMap.delete(name);
+            dedupedNodesMap.set(name, { raw: n, name });
+          } else {
+            dedupedNodesMap.set(`${dedupedNodesMap.size}:${name}`, { raw: n, name });
+          }
+        }
+        const entriesToProcess = [...dedupedNodesMap.values()];
+        const keysToRead = /* @__PURE__ */ new Set();
+        for (const entry of entriesToProcess) {
+          const originalName = entry.raw.originalName
+            ? String(entry.raw.originalName).toLowerCase()
+            : null;
+          keysToRead.add(`${bindingService.PREFIX}${entry.name}`);
+          if (originalName && originalName !== entry.name)
+            keysToRead.add(`${bindingService.PREFIX}${originalName}`);
+        }
+        const existingNodesByKey = /* @__PURE__ */ new Map();
+        await runWithConcurrency(
+          [...keysToRead],
+          Config.Defaults.NodesReadConcurrency,
+          async (key) => {
+            existingNodesByKey.set(key, (await kv.get(key, { type: "json" })) || null);
+          },
+        );
+        for (const entry of entriesToProcess) {
+          const n = entry.raw;
+          const name = entry.name;
           const originalName = n.originalName ? String(n.originalName).toLowerCase() : null;
           const isRename = !!(originalName && originalName !== name);
-          if (action === "save" && (!originalName || originalName !== name)) {
-            if (await kv.get(`${kernel.PREFIX}${name}`, { type: "json" }))
-              return jsonError("NODE_NAME_CONFLICT", "节点路径已存在，请更换后重试", 409, { name });
-          }
-          let existingNode = {};
-          if (isRename)
-            existingNode =
-              (await kv.get(`${kernel.PREFIX}${originalName}`, { type: "json" })) || {};
-          else existingNode = (await kv.get(`${kernel.PREFIX}${name}`, { type: "json" })) || {};
-          const mutation = kernel.buildPreparedNodeMutation(n, existingNode, {
+          const targetExisting = existingNodesByKey.get(`${bindingService.PREFIX}${name}`) || null;
+          if (action === "save" && (!originalName || originalName !== name) && targetExisting)
+            return jsonError("NODE_NAME_CONFLICT", "节点路径已存在，请更换后重试", 409, { name });
+          const existingNode = isRename
+            ? existingNodesByKey.get(`${bindingService.PREFIX}${originalName}`) || {}
+            : targetExisting || {};
+          const mutation = nodeService.buildPreparedNodeMutation(n, existingNode, {
             previousName: originalName || name,
             nextName: name,
           });
@@ -6194,7 +6462,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
               400,
               resourceViolation,
             );
-          mutation.dnsPlan = kernel.buildHostPrefixDnsSyncPlan(
+          mutation.dnsPlan = dnsService.buildHostPrefixDnsSyncPlan(
             mutation.previousName,
             mutation.previousNode,
             mutation.nextName,
@@ -6216,7 +6484,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
         let nodeMutationCommitted = false;
         let configRollbackState = null;
         try {
-          await kernel.applyPreparedNodeMutations(preparedMutations, {
+          await nodeService.applyPreparedNodeMutations(preparedMutations, {
             env,
             kv,
             ctx,
@@ -6226,7 +6494,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
             (mutation) => mutation?.nodeChanged === true,
           );
           const rebuiltState = shouldRebuildIndexes
-            ? await kernel.rebuildNodeIndexesFromKv(kv, {
+            ? await nodeService.rebuildNodeIndexesFromKv(kv, {
                 ctx,
                 syncLegacyIndex: action === "import",
               })
@@ -6258,9 +6526,9 @@ function defineNodeActions(dependencies = {}, actions = {}) {
               ? currentNodes.map((node) => node?.name)
               : [];
           if (renameMap.size > 0 || (action === "save" && savedNodes.length === 1)) {
-            configRollbackState = await kernel.captureRuntimeConfigRollbackState(env, kv);
+            configRollbackState = await configService.captureRuntimeConfigRollbackState(env, kv);
             if (renameMap.size > 0)
-              await kernel.commitSourceDirectNodesConfigWithinMutation(env, kv, ctx, {
+              await configService.commitSourceDirectNodesConfigWithinMutation(env, kv, ctx, {
                 renameMap,
                 allowedNames,
                 source: action === "import" ? "node_import" : "node_save",
@@ -6270,7 +6538,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
               });
             if (action === "save" && savedNodes.length === 1) {
               const savedNode = savedNodes[0];
-              await kernel.commitSingleNodeMainVideoStreamShortcutShadowWithinMutation(
+              await configService.commitSingleNodeMainVideoStreamShortcutShadowWithinMutation(
                 env,
                 kv,
                 ctx,
@@ -6289,7 +6557,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
             node: action === "save" ? savedNodes[0] : void 0,
             nodes: currentNodes,
             importedNodes: action === "import" ? savedNodes : void 0,
-            revisions: await kernel.getAdminRevisions(env, {
+            revisions: await configService.getAdminRevisions(env, {
               ctx,
               nodes: currentNodes,
             }),
@@ -6299,7 +6567,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           let nodeRollbackError = "";
           if (configRollbackState)
             try {
-              await kernel.restoreCapturedRuntimeConfigState(configRollbackState, {
+              await configService.restoreCapturedRuntimeConfigState(configRollbackState, {
                 env,
                 kv,
                 ctx,
@@ -6309,7 +6577,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
             }
           if (nodeMutationCommitted)
             try {
-              await kernel.rollbackPreparedNodeMutations(preparedMutations, {
+              await nodeService.rollbackPreparedNodeMutations(preparedMutations, {
                 env,
                 kv,
                 ctx,
@@ -6337,7 +6605,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
     async saveMainVideoStreamPolicyShortcuts(data, { env, ctx, kv }) {
       if (!kv) return jsonError("KV_UNAVAILABLE", "KV 未绑定或不可用", 500);
       return await runKvDataMutation(kv)(async () => {
-        const currentNodes = await kernel.loadAllNodeEntitiesFromKvStrict(kv, { ctx });
+        const currentNodes = await nodeService.loadAllNodeEntitiesFromKvStrict(kv, { ctx });
         const allowedNames = Array.isArray(currentNodes)
           ? currentNodes.map((node) => node?.name)
           : [];
@@ -6374,15 +6642,19 @@ function defineNodeActions(dependencies = {}, actions = {}) {
               ...nodeData,
               mainVideoStreamMode: nextMode,
             };
-            const mutation = kernel.buildPreparedNodeMutation(nextRawNode, rawNode, {
+            const mutation = nodeService.buildPreparedNodeMutation(nextRawNode, rawNode, {
               previousName: nodeName,
               nextName: nodeName,
             });
             if (!mutation) continue;
-            mutation.nextNode = kernel.normalizeNode(nodeName, mutation.nextNode || nextRawNode, {
-              dropLegacyDirectRouting: true,
-            }).data;
-            mutation.dnsPlan = kernel.buildHostPrefixDnsSyncPlan(
+            mutation.nextNode = nodeService.normalizeNode(
+              nodeName,
+              mutation.nextNode || nextRawNode,
+              {
+                dropLegacyDirectRouting: true,
+              },
+            ).data;
+            mutation.dnsPlan = dnsService.buildHostPrefixDnsSyncPlan(
               mutation.previousName,
               mutation.previousNode,
               mutation.nextName,
@@ -6403,22 +6675,22 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           serializeConfigValue(selectedNodeNames);
         const configRollbackState =
           updatedNodeCount > 0 || shouldSyncConfig
-            ? await kernel.captureRuntimeConfigRollbackState(env, kv)
+            ? await configService.captureRuntimeConfigRollbackState(env, kv)
             : null;
         let rebuiltState = null;
         let savedConfig = currentConfig;
         try {
           if (updatedNodeCount > 0) {
-            await kernel.applyPreparedNodeMutations(preparedMutations, {
+            await nodeService.applyPreparedNodeMutations(preparedMutations, {
               env,
               kv,
               ctx,
               requestHost: configuredHost,
             });
-            rebuiltState = await kernel.rebuildNodeIndexesFromKv(kv, { ctx });
+            rebuiltState = await nodeService.rebuildNodeIndexesFromKv(kv, { ctx });
           }
           if (shouldSyncConfig)
-            savedConfig = await kernel.commitRuntimeConfig(
+            savedConfig = await configService.commitRuntimeConfig(
               {
                 ...currentConfig,
                 sourceDirectNodes: selectedNodeNames,
@@ -6434,7 +6706,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           let nodeRollbackError = "";
           if (configRollbackState)
             try {
-              await kernel.restoreCapturedRuntimeConfigState(configRollbackState, {
+              await configService.restoreCapturedRuntimeConfigState(configRollbackState, {
                 env,
                 kv,
                 ctx,
@@ -6444,7 +6716,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
             }
           if (updatedNodeCount > 0)
             try {
-              await kernel.rollbackPreparedNodeMutations(preparedMutations, {
+              await nodeService.rollbackPreparedNodeMutations(preparedMutations, {
                 env,
                 kv,
                 ctx,
@@ -6475,7 +6747,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           updatedNodeCount,
           config: sanitizeRuntimeConfig(savedConfig),
           nodes: summaryNodes,
-          revisions: await kernel.getAdminRevisions(env, {
+          revisions: await configService.getAdminRevisions(env, {
             ctx,
             config: savedConfig,
             nodes: summaryNodes,
@@ -6544,7 +6816,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           );
       }
       if (importedIndexRevision && !importedIndexRecord) {
-        if (!(await kernel.getAdminIndexUploadRecord(kv, importedIndexRevision)))
+        if (!(await configService.getAdminIndexUploadRecord(kv, importedIndexRevision)))
           return jsonError(
             "ADMIN_INDEX_BACKUP_MISSING",
             "完整备份缺少当前配置引用的 index.html",
@@ -6555,7 +6827,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
       return await runKvDataMutation(kv)(async () => {
         const currentConfig = await getRuntimeConfigStrict(env);
         const configRollbackState = configPayload
-          ? await kernel.captureRuntimeConfigRollbackState(env, kv)
+          ? await configService.captureRuntimeConfigRollbackState(env, kv)
           : null;
         const importedConfig = configPayload
           ? mergeMissingConfigFields(configPayload, currentConfig)
@@ -6565,19 +6837,35 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           : currentConfig;
         const configuredHost = resolveConfiguredHost(env);
         const importedIndexKey = importedIndexRecord
-          ? kernel.buildAdminIndexUploadKey(importedIndexRecord.revision)
+          ? configService.buildAdminIndexUploadKey(importedIndexRecord.revision)
+          : "";
+        const importedIndexMetaKey = importedIndexRecord
+          ? configService.buildAdminIndexUploadMetaKey(importedIndexRecord.revision)
           : "";
         const previousImportedIndexValue = importedIndexKey ? await kv.get(importedIndexKey) : null;
+        const previousImportedIndexMetaValue = importedIndexMetaKey
+          ? await kv.get(importedIndexMetaKey)
+          : null;
         const previousActiveIndexValue = configPayload
-          ? await kv.get(kernel.ADMIN_ACTIVE_INDEX_KEY)
+          ? await kv.get(bindingService.ADMIN_ACTIVE_INDEX_KEY)
+          : null;
+        const previousActiveIndexMetaValue = configPayload
+          ? await kv.get(bindingService.ADMIN_ACTIVE_INDEX_META_KEY)
           : null;
         const importedActiveIndexRecord = importedIndexRevision
           ? importedIndexRecord ||
-            (await kernel.getAdminIndexUploadRecord(kv, importedIndexRevision))
+            (await configService.getAdminIndexUploadRecord(kv, importedIndexRevision))
+          : null;
+        const importedActiveIndexMeta = importedActiveIndexRecord
+          ? configService.extractAdminIndexUploadMeta(
+              importedActiveIndexRecord,
+              importedIndexRevision,
+            )
           : null;
         const preparedMutations = [];
         // 跳过的节点必须回报：静默丢弃非 http(s) 目标正是"导入成功但少了一个节点"的来源。
         const skippedNodes = [];
+        const dedupedFullNodes = /* @__PURE__ */ new Map();
         if (Array.isArray(data.nodes))
           for (const n of data.nodes) {
             const rawName = String(n?.name || "")
@@ -6588,66 +6876,96 @@ function defineNodeActions(dependencies = {}, actions = {}) {
               continue;
             }
             const name = String(n.name).toLowerCase();
-            const existingNode = (await kv.get(`${kernel.PREFIX}${name}`, { type: "json" })) || {};
-            const mutation = kernel.buildPreparedNodeMutation(n, existingNode, {
-              previousName: name,
-              nextName: name,
-            });
-            if (!mutation) {
-              skippedNodes.push({ name: rawName, reason: "invalid_target" });
-              continue;
-            }
-            // 与 saveOrImport 保持一致：超限节点在这里整批拒掉，不能先写进 KV 再变成"只能删不能改"的孤儿。
-            const resourceViolation = getNodeResourceLimitViolation(name, mutation.nextNode);
-            if (resourceViolation)
-              return jsonError(
-                "NODE_RESOURCE_LIMIT_EXCEEDED",
-                "节点配置超过 Worker 资源限制",
-                400,
-                resourceViolation,
-              );
-            mutation.dnsPlan = kernel.buildHostPrefixDnsSyncPlan(
-              mutation.previousName,
-              mutation.previousNode,
-              mutation.nextName,
-              mutation.nextNode,
-              configuredHost,
-              {
-                previousConfig: currentConfig,
-                nextConfig: nodeDnsConfig,
-                forceUpsert: true,
-              },
-            );
-            preparedMutations.push(mutation);
+            if (dedupedFullNodes.has(name)) dedupedFullNodes.delete(name);
+            dedupedFullNodes.set(name, { raw: n, name, rawName });
           }
+        const fullImportEntries = [...dedupedFullNodes.values()];
+        const existingFullNodesByKey = /* @__PURE__ */ new Map();
+        await runWithConcurrency(
+          fullImportEntries.map((entry) => `${bindingService.PREFIX}${entry.name}`),
+          Config.Defaults.NodesReadConcurrency,
+          async (key) => {
+            existingFullNodesByKey.set(key, (await kv.get(key, { type: "json" })) || null);
+          },
+        );
+        for (const entry of fullImportEntries) {
+          const { raw: n, name, rawName } = entry;
+          const existingNode = existingFullNodesByKey.get(`${bindingService.PREFIX}${name}`) || {};
+          const mutation = nodeService.buildPreparedNodeMutation(n, existingNode, {
+            previousName: name,
+            nextName: name,
+          });
+          if (!mutation) {
+            skippedNodes.push({ name: rawName, reason: "invalid_target" });
+            continue;
+          }
+          // 与 saveOrImport 保持一致：超限节点在这里整批拒掉，不能先写进 KV 再变成"只能删不能改"的孤儿。
+          const resourceViolation = getNodeResourceLimitViolation(name, mutation.nextNode);
+          if (resourceViolation)
+            return jsonError(
+              "NODE_RESOURCE_LIMIT_EXCEEDED",
+              "节点配置超过 Worker 资源限制",
+              400,
+              resourceViolation,
+            );
+          mutation.dnsPlan = dnsService.buildHostPrefixDnsSyncPlan(
+            mutation.previousName,
+            mutation.previousNode,
+            mutation.nextName,
+            mutation.nextNode,
+            configuredHost,
+            {
+              previousConfig: currentConfig,
+              nextConfig: nodeDnsConfig,
+              forceUpsert: true,
+            },
+          );
+          preparedMutations.push(mutation);
+        }
         assertPreparedHostPrefixDnsSyncReady(preparedMutations, nodeDnsConfig, env);
         let savedConfig = null;
         let nodeMutationCommitted = false;
         try {
-          if (importedIndexKey) await kv.put(importedIndexKey, JSON.stringify(importedIndexRecord));
+          if (importedIndexKey) {
+            await kv.put(importedIndexKey, JSON.stringify(importedIndexRecord));
+            await kv.put(
+              importedIndexMetaKey,
+              JSON.stringify(configService.extractAdminIndexUploadMeta(importedIndexRecord)),
+            );
+          }
           if (importedConfig) {
-            if (importedActiveIndexRecord)
+            if (importedActiveIndexRecord) {
               await kv.put(
-                kernel.ADMIN_ACTIVE_INDEX_KEY,
+                bindingService.ADMIN_ACTIVE_INDEX_KEY,
                 JSON.stringify(importedActiveIndexRecord),
               );
-            else await kv.delete(kernel.ADMIN_ACTIVE_INDEX_KEY);
+              await kv.put(
+                bindingService.ADMIN_ACTIVE_INDEX_META_KEY,
+                JSON.stringify(importedActiveIndexMeta),
+              );
+              primeAdminActiveIndexMetaCache(kv, importedActiveIndexMeta);
+            } else {
+              await kv.delete(bindingService.ADMIN_ACTIVE_INDEX_KEY);
+              await kv.delete(bindingService.ADMIN_ACTIVE_INDEX_META_KEY);
+              primeAdminActiveIndexMetaCache(kv, null);
+            }
           }
           if (importedConfig)
-            savedConfig = await kernel.commitRuntimeConfig(importedConfig, {
+            savedConfig = await configService.commitRuntimeConfig(importedConfig, {
               env,
               kv,
               ctx,
+              activeIndexAlreadySynced: true,
             });
           if (preparedMutations.length > 0) {
-            await kernel.applyPreparedNodeMutations(preparedMutations, {
+            await nodeService.applyPreparedNodeMutations(preparedMutations, {
               env,
               kv,
               ctx,
               requestHost: configuredHost,
             });
             nodeMutationCommitted = true;
-            await kernel.rebuildNodeIndexesFromKv(kv, {
+            await nodeService.rebuildNodeIndexesFromKv(kv, {
               ctx,
               syncLegacyIndex: true,
             });
@@ -6658,7 +6976,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           let adminIndexRollbackError = "";
           if (nodeMutationCommitted)
             try {
-              await kernel.rollbackPreparedNodeMutations(preparedMutations, {
+              await nodeService.rollbackPreparedNodeMutations(preparedMutations, {
                 env,
                 kv,
                 ctx,
@@ -6670,7 +6988,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
             }
           if (configRollbackState)
             try {
-              await kernel.restoreCapturedRuntimeConfigAndDnsState(configRollbackState, {
+              await configService.restoreCapturedRuntimeConfigAndDnsState(configRollbackState, {
                 env,
                 kv,
                 ctx,
@@ -6682,13 +7000,24 @@ function defineNodeActions(dependencies = {}, actions = {}) {
             try {
               if (previousImportedIndexValue === null) await kv.delete(importedIndexKey);
               else await kv.put(importedIndexKey, previousImportedIndexValue);
+              if (previousImportedIndexMetaValue === null) await kv.delete(importedIndexMetaKey);
+              else await kv.put(importedIndexMetaKey, previousImportedIndexMetaValue);
             } catch (restoreError) {
               adminIndexRollbackError = getErrorMessage(restoreError, "admin_index_restore_failed");
             }
           if (configPayload)
             try {
-              if (previousActiveIndexValue === null) await kv.delete(kernel.ADMIN_ACTIVE_INDEX_KEY);
-              else await kv.put(kernel.ADMIN_ACTIVE_INDEX_KEY, previousActiveIndexValue);
+              invalidateAdminIndexCache(kv);
+              if (previousActiveIndexValue === null)
+                await kv.delete(bindingService.ADMIN_ACTIVE_INDEX_KEY);
+              else await kv.put(bindingService.ADMIN_ACTIVE_INDEX_KEY, previousActiveIndexValue);
+              if (previousActiveIndexMetaValue === null)
+                await kv.delete(bindingService.ADMIN_ACTIVE_INDEX_META_KEY);
+              else
+                await kv.put(
+                  bindingService.ADMIN_ACTIVE_INDEX_META_KEY,
+                  previousActiveIndexMetaValue,
+                );
             } catch (restoreError) {
               adminIndexRollbackError = [
                 adminIndexRollbackError,
@@ -6734,7 +7063,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
                 bytes: importedIndexRecord.bytes,
               }
             : null,
-          revisions: await kernel.getAdminRevisions(env, {
+          revisions: await configService.getAdminRevisions(env, {
             ctx,
             config,
             nodes,
@@ -6748,9 +7077,9 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           const delName = String(data.name).toLowerCase();
           const runtimeConfig = await getRuntimeConfigStrict(env);
           const existingNode =
-            (await kv.get(`${kernel.PREFIX}${delName}`, { type: "json" })) || null;
+            (await kv.get(`${bindingService.PREFIX}${delName}`, { type: "json" })) || null;
           const normalizedExistingNode = existingNode
-            ? kernel.normalizeNode(delName, existingNode || {}).data
+            ? nodeService.normalizeNode(delName, existingNode || {}).data
             : null;
           const deletionMutation = {
             previousName: delName,
@@ -6760,7 +7089,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
             isRename: false,
             nodeChanged: !!normalizedExistingNode,
             isSemanticNoop: !normalizedExistingNode,
-            dnsPlan: kernel.buildHostPrefixDnsSyncPlan(
+            dnsPlan: dnsService.buildHostPrefixDnsSyncPlan(
               delName,
               normalizedExistingNode,
               "",
@@ -6773,16 +7102,16 @@ function defineNodeActions(dependencies = {}, actions = {}) {
           let nodeMutationCommitted = false;
           let configRollbackState = null;
           try {
-            await kernel.applyPreparedNodeMutations([deletionMutation], {
+            await nodeService.applyPreparedNodeMutations([deletionMutation], {
               env,
               kv,
               ctx,
               requestHost,
             });
             nodeMutationCommitted = deletionMutation.nodeChanged === true;
-            const rebuiltState = await kernel.rebuildNodeIndexesFromKv(kv, { ctx });
-            configRollbackState = await kernel.captureRuntimeConfigRollbackState(env, kv);
-            await kernel.commitSourceDirectNodesConfigWithinMutation(env, kv, ctx, {
+            const rebuiltState = await nodeService.rebuildNodeIndexesFromKv(kv, { ctx });
+            configRollbackState = await configService.captureRuntimeConfigRollbackState(env, kv);
+            await configService.commitSourceDirectNodesConfigWithinMutation(env, kv, ctx, {
               removedNames: [delName],
               allowedNames: Array.isArray(rebuiltState?.index) ? rebuiltState.index : [],
               source: "node_delete",
@@ -6793,7 +7122,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
             let nodeRollbackError = "";
             if (configRollbackState)
               try {
-                await kernel.restoreCapturedRuntimeConfigState(configRollbackState, {
+                await configService.restoreCapturedRuntimeConfigState(configRollbackState, {
                   env,
                   kv,
                   ctx,
@@ -6803,7 +7132,7 @@ function defineNodeActions(dependencies = {}, actions = {}) {
               }
             if (nodeMutationCommitted)
               try {
-                await kernel.rollbackPreparedNodeMutations([deletionMutation], {
+                await nodeService.rollbackPreparedNodeMutations([deletionMutation], {
                   env,
                   kv,
                   ctx,
@@ -6829,49 +7158,49 @@ function defineNodeActions(dependencies = {}, actions = {}) {
         }
         return jsonResponse({
           success: true,
-          revisions: await kernel.getAdminRevisions(env, { ctx }),
+          revisions: await configService.getAdminRevisions(env, { ctx }),
         });
       });
     },
-    async purgeCache(data, { kv, request }) {
+    async purgeCache(data, { env, kv, request }) {
       if (request.headers.get("X-Admin-Confirm") !== "purgeCache")
         return jsonError("CONFIRMATION_REQUIRED", "敏感操作需要显式确认头", 428);
-      const config = (await kv.get(kernel.CONFIG_KEY, { type: "json" })) || {};
-      if (!config.cfZoneId || !config.cfApiToken)
+      const config = env
+        ? await getRuntimeConfigStrict(env)
+        : sanitizeRuntimeConfig(
+            (kv ? await kvGetStrict(kv, bindingService.CONFIG_KEY, { type: "json" }) : {}) || {},
+          );
+      const cfZoneId = String(config.cfZoneId || "").trim();
+      const cfApiToken = String(config.cfApiToken || "").trim();
+      if (!cfZoneId || !cfApiToken)
         return jsonError("CF_API_ERROR", "请在账号设置中完善 Zone ID 和 API 令牌");
       try {
-        if (
-          (
-            await fetchRequest(
-              `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(String(config.cfZoneId).trim())}/purge_cache`,
-              {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${config.cfApiToken}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({ purge_everything: true }),
-              },
-            )
-          ).ok
-        )
-          return jsonResponse({ success: true });
-        return jsonError("PURGE_FAILED", "清理失败，请检查密钥权限");
+        await fetchCloudflareApiJson(
+          `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(cfZoneId)}/purge_cache`,
+          cfApiToken,
+          {
+            method: "POST",
+            body: JSON.stringify({ purge_everything: true }),
+          },
+        );
+        return jsonResponse({ success: true });
       } catch (e) {
-        return jsonError("PURGE_ERROR", e.message);
+        if (Number.isFinite(e?.status) && e.status > 0)
+          return jsonError("PURGE_FAILED", "清理失败，请检查密钥权限");
+        return jsonError("PURGE_ERROR", getErrorMessage(e, "purge_failed"));
       }
     },
   };
 }
 //#endregion
 //#region worker/features/admin/actions/maintenance.js
-function defineMaintenanceActions(dependencies = {}, actions = {}) {
-  const { kernel } = dependencies;
+function defineMaintenanceActions(dependencies = {}) {
+  const { statusService, tidyService } = dependencies;
   return {
     async tidyKvData(data, { env, ctx, kv, db }) {
       if (!kv) return jsonError("KV_NOT_CONFIGURED", "请先绑定 ENI_KV / KV Namespace");
       try {
-        const result = await kernel.tidyKvData(env, {
+        const result = await tidyService.tidyKvData(env, {
           kv,
           db,
           ctx,
@@ -6879,7 +7208,7 @@ function defineMaintenanceActions(dependencies = {}, actions = {}) {
         });
         const nowIso = /* @__PURE__ */ new Date().toISOString();
         await withNonCriticalFallback(
-          kernel.patchOpsStatus(env, {
+          statusService.patchOpsStatus(env, {
             scheduled: {
               kvTidy: {
                 status: "success",
@@ -6900,7 +7229,7 @@ function defineMaintenanceActions(dependencies = {}, actions = {}) {
       } catch (error) {
         const message = error?.message || String(error);
         await withNonCriticalFallback(
-          kernel.patchOpsStatus(env, {
+          statusService.patchOpsStatus(env, {
             scheduled: {
               kvTidy: {
                 status: "failed",
@@ -6926,7 +7255,7 @@ function defineMaintenanceActions(dependencies = {}, actions = {}) {
       if (!db) return jsonError("D1_NOT_CONFIGURED", "请先绑定 D1 / PROXY_LOGS 数据库");
       try {
         const maintenanceMode = normalizeTidyMaintenanceMode(data?.maintenanceMode, "manual");
-        const result = await kernel.tidyD1Data(env, {
+        const result = await tidyService.tidyD1Data(env, {
           db,
           kv,
           ctx,
@@ -6934,14 +7263,14 @@ function defineMaintenanceActions(dependencies = {}, actions = {}) {
           planToken: String(data?.planToken || "").trim(),
         });
         const nowIso = /* @__PURE__ */ new Date().toISOString();
-        const scheduledStatus = kernel.buildD1TidyStatusPayload(result.summary, {
+        const scheduledStatus = tidyService.buildD1TidyStatusPayload(result.summary, {
           mode: "manual",
           maintenanceMode,
           triggeredBy: "manual",
           timestamp: nowIso,
         });
         await withNonCriticalFallback(
-          kernel.patchOpsStatus(
+          statusService.patchOpsStatus(
             {
               kv,
               db,
@@ -6958,7 +7287,7 @@ function defineMaintenanceActions(dependencies = {}, actions = {}) {
         });
       } catch (error) {
         const message = error?.message || String(error);
-        const scheduledStatus = kernel.buildD1TidyStatusPayload(
+        const scheduledStatus = tidyService.buildD1TidyStatusPayload(
           {
             status: "failed",
             lastError: message,
@@ -6972,7 +7301,7 @@ function defineMaintenanceActions(dependencies = {}, actions = {}) {
           },
         );
         await withNonCriticalFallback(
-          kernel.patchOpsStatus(
+          statusService.patchOpsStatus(
             {
               kv,
               db,
@@ -7347,9 +7676,11 @@ async function persistCloudflareDnsRecordsForHost({
             ttl: desiredTtl,
             proxied: desiredProxied,
           });
-        refreshedRecords = await listCloudflareDnsRecords(cfZoneId, cfApiToken, {
-          nameExact: host,
-        });
+        refreshedRecords = await listCloudflareDnsRecords(
+          cfZoneId,
+          cfApiToken,
+          includeAllRecords === true ? {} : { nameExact: host },
+        );
         if (!skipHistory)
           persistedHistory = await dnsHistoryRepository.recordDnsHostHistory(kv, cfZoneId, host, {
             name: host,
@@ -7377,9 +7708,11 @@ async function persistCloudflareDnsRecordsForHost({
           syncSummaryByType.AAAA,
           mutatingActions,
         );
-        refreshedRecords = await listCloudflareDnsRecords(cfZoneId, cfApiToken, {
-          nameExact: host,
-        });
+        refreshedRecords = await listCloudflareDnsRecords(
+          cfZoneId,
+          cfApiToken,
+          includeAllRecords === true ? {} : { nameExact: host },
+        );
       }
     } catch (saveError) {
       if (dnsMutationAttempted) {
@@ -7443,10 +7776,9 @@ async function persistCloudflareDnsRecordsForHost({
 }
 //#endregion
 //#region worker/features/admin/actions/dns-records.js
-function defineDnsRecordActions(dependencies = {}, actions = {}) {
-  const { kernel } = dependencies;
-  const { persistCloudflareDnsRecordsForHost } = dependencies;
-  return {
+function defineDnsRecordActions(dependencies = {}) {
+  const { dnsService } = dependencies;
+  const dnsRecordActions = {
     async listDnsRecords(data, { env, kv, request }) {
       const config = sanitizeRuntimeConfig(await getRuntimeConfig(env));
       const cfZoneId = String(config.cfZoneId || "").trim();
@@ -7458,7 +7790,7 @@ function defineDnsRecordActions(dependencies = {}, actions = {}) {
         const dnsContext = await resolveAdminDnsContext(config, request);
         const filteredRecords = dnsContext.currentHostRecords;
         const history = dnsContext.currentHost
-          ? await kernel.getDnsHostHistory(kv, cfZoneId, dnsContext.currentHost)
+          ? await dnsService.getDnsHostHistory(kv, cfZoneId, dnsContext.currentHost)
           : [];
         return jsonResponse({
           ok: true,
@@ -7499,7 +7831,7 @@ function defineDnsRecordActions(dependencies = {}, actions = {}) {
       try {
         return jsonResponse({
           ok: true,
-          history: await kernel.setDnsHostHistoryPreferredFallback(
+          history: await dnsService.setDnsHostHistoryPreferredFallback(
             kv,
             cfZoneId,
             host,
@@ -7517,7 +7849,7 @@ function defineDnsRecordActions(dependencies = {}, actions = {}) {
       }
     },
     async createDnsRecord(data, context) {
-      return actions.updateDnsRecord(data, context);
+      return dnsRecordActions.updateDnsRecord(data, context);
     },
     async updateDnsRecord(data, { env, kv, request }) {
       const confirmAction = String(request.headers.get("X-Admin-Confirm") || "").trim();
@@ -7630,7 +7962,7 @@ function defineDnsRecordActions(dependencies = {}, actions = {}) {
         try {
           history =
             updated.type === "CNAME" && !skipHistory
-              ? await kernel.recordDnsHostHistory(kv, cfZoneId, updated.name, {
+              ? await dnsService.recordDnsHostHistory(kv, cfZoneId, updated.name, {
                   name: updated.name,
                   type: updated.type,
                   content: updated.content,
@@ -7639,7 +7971,7 @@ function defineDnsRecordActions(dependencies = {}, actions = {}) {
                   requestHost,
                   savedAt: /* @__PURE__ */ new Date().toISOString(),
                 })
-              : await kernel.getDnsHostHistory(kv, cfZoneId, updated.name);
+              : await dnsService.getDnsHostHistory(kv, cfZoneId, updated.name);
         } catch (historyError) {
           rollbackAttempted = typeof rollbackDnsMutation === "function";
           if (rollbackAttempted)
@@ -7722,7 +8054,7 @@ function defineDnsRecordActions(dependencies = {}, actions = {}) {
       try {
         const requestHost = normalizeHostnameText(new URL(request.url).hostname);
         return jsonResponse(
-          await persistCloudflareDnsRecordsForHost({
+          await dnsService.persistCloudflareDnsRecordsForHost({
             env,
             kv,
             config,
@@ -7754,6 +8086,7 @@ function defineDnsRecordActions(dependencies = {}, actions = {}) {
       }
     },
   };
+  return dnsRecordActions;
 }
 //#endregion
 //#region worker/features/dns/refresh.js
@@ -7775,7 +8108,7 @@ function finalizeDnsIpSourceFetchResult(source = {}, items = [], options = {}) {
   const seen = /* @__PURE__ */ new Set();
   const normalizedItems = [];
   for (const rawItem of Array.isArray(items) ? items : []) {
-    const normalized = normalizeDnsIpPoolItemRecord(rawItem);
+    const normalized = normalizeDnsIpPoolItemRecord(rawItem, { rejectPrivate: true });
     if (!normalized) continue;
     const key = String(normalized.ip || "")
       .trim()
@@ -7983,7 +8316,7 @@ async function probeDnsIpRoutingViaCloudflare(db, ip = "", entryColo = "UNKNOWN"
     String(entryColo || "UNKNOWN")
       .trim()
       .toUpperCase() || "UNKNOWN";
-  if (!normalizedIp || !ipType)
+  if (!normalizedIp || !ipType || isReservedOrPrivateIpAddress(normalizedIp))
     return {
       ip: normalizedIp,
       entryColo: normalizedEntryColo,
@@ -8089,7 +8422,7 @@ async function buildDnsIpWorkspaceItems(rawItems = [], db, entryColo = "UNKNOWN"
     const ipType =
       detectIpType(ip) ||
       normalizeIpType(rawItem?.ipType || rawItem?.ip_type || rawItem?.type || "");
-    if (!ip || !ipType) continue;
+    if (!ip || !ipType || isReservedOrPrivateIpAddress(ip)) continue;
     const displayItem = {
       id: String(
         rawItem?.id ||
@@ -8301,7 +8634,7 @@ function collectDnsIpWorkspaceOverlayRows(data = {}) {
   const dedupedRows = [];
   const seenPoolIps = /* @__PURE__ */ new Set();
   for (const rawItem of rawRows) {
-    const normalized = normalizeDnsIpPoolItemRecord(rawItem);
+    const normalized = normalizeDnsIpPoolItemRecord(rawItem, { rejectPrivate: true });
     if (!normalized) continue;
     const key = String(normalized.ip || "")
       .trim()
@@ -8319,7 +8652,7 @@ function mergeDnsIpWorkspaceSharedPoolRows(sourceRows = [], overlayRows = []) {
   const mergedRows = /* @__PURE__ */ new Map();
   const appendRows = (rows) => {
     for (const rawItem of Array.isArray(rows) ? rows : []) {
-      const normalized = normalizeDnsIpPoolItemRecord(rawItem);
+      const normalized = normalizeDnsIpPoolItemRecord(rawItem, { rejectPrivate: true });
       if (!normalized) continue;
       mergedRows.set(
         String(normalized.ip || "")
@@ -8499,24 +8832,24 @@ async function runDnsIpPoolSourcesLiveRefresh({
 }
 //#endregion
 //#region worker/features/admin/actions/dns-pool.js
-function defineDnsPoolActions(dependencies = {}, actions = {}) {
-  const { kernel } = dependencies;
+function defineDnsPoolActions(dependencies = {}) {
+  const { configService, ipPoolService, statusService } = dependencies;
   const {
     buildDnsIpPoolWorkspacePreviewItems,
     buildDnsIpWorkspaceItems,
     releaseDnsIpPoolFetchRefreshLock,
     runDnsIpPoolSourcesLiveRefresh,
     tryAcquireDnsIpPoolFetchRefreshLock,
-  } = dependencies;
+  } = ipPoolService;
   return {
     async getDnsIpWorkspace(data, { env, kv, db, request, ctx }) {
       try {
         const forceRefresh = data?.forceRefresh === true;
-        if (db) await kernel.ensureDnsIpWorkspaceSchema(db);
+        if (db) await ipPoolService.ensureDnsIpWorkspaceSchema(db);
         const config = await getRuntimeConfigStrict(env);
         const requestColo = resolveRequestColoCode(request);
         const requestCountry = resolveRequestCountryMeta(request);
-        let sourceList = await kernel.getDnsIpPoolSourcesForRead({
+        let sourceList = await ipPoolService.getDnsIpPoolSourcesForRead({
           kv,
           db,
         });
@@ -8547,7 +8880,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
           const fetchSignature = buildDnsIpPoolFetchSignature(sourceList, maxBytes);
           const cachedEntry =
             db && fetchSignature
-              ? await kernel.getDnsIpPoolFetchCacheEntry(db, fetchSignature)
+              ? await ipPoolService.getDnsIpPoolFetchCacheEntry(db, fetchSignature)
               : null;
           if (cachedEntry) {
             sourceSnapshotRows = Array.isArray(cachedEntry?.items) ? cachedEntry.items : [];
@@ -8607,7 +8940,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
         const sharedPoolItems = Array.isArray(sharedPoolResult?.items)
           ? sharedPoolResult.items
           : [];
-        const dnsIpPoolStatus = await kernel.getOpsStatusSection(
+        const dnsIpPoolStatus = await statusService.getOpsStatusSection(
           {
             kv,
             db,
@@ -8649,10 +8982,10 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
             String(left.code || "").localeCompare(String(right.code || "")),
           ),
           summary: buildDnsIpWorkspaceSummary(currentHostItems, sharedPoolItems),
-          dnsIpPoolRevision: kernel.getDnsIpPoolRevisionFromStatus(dnsIpPoolStatus),
+          dnsIpPoolRevision: ipPoolService.getDnsIpPoolRevisionFromStatus(dnsIpPoolStatus),
           generatedAt: /* @__PURE__ */ new Date().toISOString(),
           ...buildDnsIpPoolSourceResponseMeta(),
-          revisions: await kernel.getAdminRevisionsForRead(
+          revisions: await configService.getAdminRevisionsForRead(
             {
               env,
               kv,
@@ -8701,7 +9034,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
         success: true,
         importedCount: displayItems.length,
         items: displayItems,
-        revisions: await kernel.getAdminRevisions({
+        revisions: await configService.getAdminRevisions({
           env,
           kv,
           db,
@@ -8710,7 +9043,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
     },
     async saveDnsIpPoolSources(data, { env, kv, db, ctx }) {
       if (!db) return jsonError("D1_NOT_CONFIGURED", "请先绑定 D1 / PROXY_LOGS 数据库");
-      const savedSources = await kernel.persistDnsIpPoolSources(
+      const savedSources = await ipPoolService.persistDnsIpPoolSources(
         {
           kv,
           db,
@@ -8718,7 +9051,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
         data?.sources || [],
         ctx,
       );
-      await kernel.bumpDnsIpPoolRevision(
+      await ipPoolService.bumpDnsIpPoolRevision(
         {
           kv,
           db,
@@ -8732,7 +9065,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
       return jsonResponse({
         success: true,
         sourceList: savedSources,
-        dnsIpPoolRevision: await kernel
+        dnsIpPoolRevision: await statusService
           .getOpsStatusSection(
             {
               kv,
@@ -8740,10 +9073,10 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
             },
             "dnsIpPool",
           )
-          .then((status) => kernel.getDnsIpPoolRevisionFromStatus(status))
+          .then((status) => ipPoolService.getDnsIpPoolRevisionFromStatus(status))
           .catch(() => ""),
         ...buildDnsIpPoolSourceResponseMeta(),
-        revisions: await kernel.getAdminRevisions({
+        revisions: await configService.getAdminRevisions({
           env,
           kv,
           db,
@@ -8758,7 +9091,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
             sourceList: [],
             dnsIpPoolRevision: "",
             ...buildDnsIpPoolSourceResponseMeta(),
-            revisions: await kernel.getAdminRevisionsForRead(
+            revisions: await configService.getAdminRevisionsForRead(
               {
                 env,
                 kv,
@@ -8767,14 +9100,14 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
               { config: await getRuntimeConfigStrict(env) },
             ),
           });
-        if (db) await kernel.ensureDnsIpWorkspaceSchema(db);
+        if (db) await ipPoolService.ensureDnsIpWorkspaceSchema(db);
         const [config, sourceList, dnsIpPoolStatus] = await Promise.all([
           getRuntimeConfigStrict(env),
-          kernel.getDnsIpPoolSourcesForRead({
+          ipPoolService.getDnsIpPoolSourcesForRead({
             kv,
             db,
           }),
-          kernel.getOpsStatusSection(
+          statusService.getOpsStatusSection(
             {
               kv,
               db,
@@ -8785,9 +9118,9 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
         return jsonResponse({
           success: true,
           sourceList,
-          dnsIpPoolRevision: kernel.getDnsIpPoolRevisionFromStatus(dnsIpPoolStatus),
+          dnsIpPoolRevision: ipPoolService.getDnsIpPoolRevisionFromStatus(dnsIpPoolStatus),
           ...buildDnsIpPoolSourceResponseMeta(),
-          revisions: await kernel.getAdminRevisionsForRead(
+          revisions: await configService.getAdminRevisionsForRead(
             {
               env,
               kv,
@@ -8808,21 +9141,21 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
     async refreshDnsIpPoolFromSources(data, { env, kv, db, ctx, request }) {
       try {
         if (!db) return jsonError("D1_NOT_CONFIGURED", "请先绑定 D1 / PROXY_LOGS 数据库");
-        if (db) await kernel.ensureDnsIpWorkspaceSchema(db);
+        if (db) await ipPoolService.ensureDnsIpWorkspaceSchema(db);
         const maxBytes = clampIntegerConfig(
           data?.maxBytes,
           Config.Defaults.DnsIpSourceFetchMaxBytes,
           1024,
           8 * 1024 * 1024,
         );
-        const sourceList = await kernel.getDnsIpPoolSources({
+        const sourceList = await ipPoolService.getDnsIpPoolSources({
           kv,
           db,
         });
         const fetchSignature = buildDnsIpPoolFetchSignature(sourceList, maxBytes);
         const cachedEntry =
           db && fetchSignature
-            ? await kernel.getDnsIpPoolFetchCacheEntry(db, fetchSignature)
+            ? await ipPoolService.getDnsIpPoolFetchCacheEntry(db, fetchSignature)
             : null;
         if (cachedEntry) {
           let backgroundRefreshQueued = false;
@@ -8881,7 +9214,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
             backgroundRefreshQueued,
             cachedAt: cachedPayload.cachedAt,
             expiresAt: cachedPayload.expiresAt,
-            dnsIpPoolRevision: await kernel
+            dnsIpPoolRevision: await statusService
               .getOpsStatusSection(
                 {
                   kv,
@@ -8889,10 +9222,10 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
                 },
                 "dnsIpPool",
               )
-              .then((status) => kernel.getDnsIpPoolRevisionFromStatus(status))
+              .then((status) => ipPoolService.getDnsIpPoolRevisionFromStatus(status))
               .catch(() => ""),
             ...buildDnsIpPoolSourceResponseMeta(),
-            revisions: await kernel.getAdminRevisions({
+            revisions: await configService.getAdminRevisions({
               env,
               kv,
               db,
@@ -8926,7 +9259,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
           backgroundRefreshQueued: false,
           cachedAt: liveResult.cachedAt,
           expiresAt: liveResult.expiresAt,
-          dnsIpPoolRevision: await kernel
+          dnsIpPoolRevision: await statusService
             .getOpsStatusSection(
               {
                 kv,
@@ -8934,10 +9267,10 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
               },
               "dnsIpPool",
             )
-            .then((status) => kernel.getDnsIpPoolRevisionFromStatus(status))
+            .then((status) => ipPoolService.getDnsIpPoolRevisionFromStatus(status))
             .catch(() => ""),
           ...buildDnsIpPoolSourceResponseMeta(),
-          revisions: await kernel.getAdminRevisions({
+          revisions: await configService.getAdminRevisions({
             env,
             kv,
             db,
@@ -8954,11 +9287,11 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
       }
     },
     async deleteDnsIpPoolItems(data, { env, kv, db, ctx }) {
-      if (db) await kernel.ensureDnsIpWorkspaceSchema(db);
+      if (db) await ipPoolService.ensureDnsIpWorkspaceSchema(db);
       const target = normalizeDnsIpPoolDeleteTarget(data?.target);
       if (target === "shared_snapshot") {
         if (!db) return jsonError("D1_NOT_CONFIGURED", "请先绑定 D1 / PROXY_LOGS 数据库");
-        const sourceList = await kernel.getDnsIpPoolSourcesForRead({
+        const sourceList = await ipPoolService.getDnsIpPoolSourcesForRead({
           kv,
           db,
         });
@@ -8967,7 +9300,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
           Config.Defaults.DnsIpSourceFetchMaxBytes,
         );
         const cachedEntry = fetchSignature
-          ? await kernel.getDnsIpPoolFetchCacheEntry(db, fetchSignature)
+          ? await ipPoolService.getDnsIpPoolFetchCacheEntry(db, fetchSignature)
           : null;
         const deleteResult = removeDnsIpPoolSharedSnapshotItemsFromCacheEntry(
           cachedEntry,
@@ -8986,7 +9319,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
                   ).length
                 : 0),
           );
-          await kernel.upsertDnsIpPoolFetchCacheEntry(db, {
+          await ipPoolService.upsertDnsIpPoolFetchCacheEntry(db, {
             signature: fetchSignature,
             items: deleteResult.items,
             sourceResults: deleteResult.sourceResults,
@@ -8997,7 +9330,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
             createdAt: String(cachedEntry?.createdAt || updatedAt),
             updatedAt,
           });
-          await kernel.bumpDnsIpPoolRevision(
+          await ipPoolService.bumpDnsIpPoolRevision(
             {
               kv,
               db,
@@ -9014,7 +9347,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
           target,
           deletedCount: deleteResult.deletedCount,
           deletedIps: deleteResult.deletedIps,
-          revisions: await kernel.getAdminRevisions({
+          revisions: await configService.getAdminRevisions({
             env,
             kv,
             db,
@@ -9026,9 +9359,9 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
         success: true,
         target,
         deletedCount: db
-          ? await kernel.deleteDnsIpPoolItems(db, normalizedDeleteIps)
+          ? await ipPoolService.deleteDnsIpPoolItems(db, normalizedDeleteIps)
           : normalizedDeleteIps.length,
-        revisions: await kernel.getAdminRevisions({
+        revisions: await configService.getAdminRevisions({
           env,
           kv,
           db,
@@ -9040,7 +9373,7 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
       for (const rawItem of Array.isArray(data?.ips) ? data.ips : []) {
         const ip = String(rawItem?.ip || rawItem || "").trim();
         const ipType = detectIpType(ip);
-        if (!ip || !ipType) continue;
+        if (!ip || !ipType || isReservedOrPrivateIpAddress(ip)) continue;
         normalizedRecords.push({
           type: ipType === "IPv6" ? "AAAA" : "A",
           content: ip,
@@ -9070,15 +9403,15 @@ function defineDnsPoolActions(dependencies = {}, actions = {}) {
 }
 //#endregion
 //#region worker/features/admin/actions/notifications.js
-function defineNotificationActions(dependencies = {}, actions = {}) {
-  const { kernel } = dependencies;
+function defineNotificationActions(dependencies = {}) {
+  const { analyticsService, ipPoolService, nodeService } = dependencies;
   return {
     async testTelegram(data) {
       const { tgBotToken, tgChatId } = data;
       if (!tgBotToken || !tgChatId)
         return jsonError("MISSING_PARAMS", "请先填写 Bot Token 和 Chat ID");
       try {
-        await kernel.sendTelegramMessage({
+        await analyticsService.sendTelegramMessage({
           tgBotToken,
           tgChatId,
           text: "✅ Emby Proxy: Telegram 机器人测试通知成功！\n如果您能看到这条消息，说明您的通知配置完全正确。",
@@ -9090,7 +9423,7 @@ function defineNotificationActions(dependencies = {}, actions = {}) {
     },
     async sendDailyReport(data, { env }) {
       try {
-        const result = await kernel.sendDailyTelegramReport(env);
+        const result = await analyticsService.sendDailyTelegramReport(env);
         return jsonResponse({
           success: true,
           sentCount: Number(result?.sentCount) || 0,
@@ -9102,7 +9435,7 @@ function defineNotificationActions(dependencies = {}, actions = {}) {
     },
     async sendPredictedAlert(data, { env }) {
       try {
-        const result = await kernel.maybeSendRuntimeAlerts(env, null, {
+        const result = await analyticsService.maybeSendRuntimeAlerts(env, null, {
           ignoreCooldown: true,
           persistState: false,
           triggeredBy: "manual_predict",
@@ -9127,10 +9460,10 @@ function defineNotificationActions(dependencies = {}, actions = {}) {
         18e4,
       );
       if (data.target) {
-        const normalizedTarget = kernel.normalizeSingleTarget(data.target);
+        const normalizedTarget = nodeService.normalizeSingleTarget(data.target);
         if (!normalizedTarget)
           return jsonError("INVALID_TARGET", "目标源站必须是有效的 http/https URL");
-        const probe = await kernel.pingTarget(normalizedTarget, timeoutMs, {
+        const probe = await ipPoolService.pingTarget(normalizedTarget, timeoutMs, {
           userAgent: inboundUserAgent,
         });
         return jsonResponse({
@@ -9142,7 +9475,7 @@ function defineNotificationActions(dependencies = {}, actions = {}) {
         });
       }
       const nodeName = String(data.name || "").trim();
-      const node = await kernel.getNode(nodeName, env, ctx);
+      const node = await nodeService.getNode(nodeName, env, ctx);
       if (!node || !Array.isArray(node.lines) || !node.lines.length)
         return jsonError("NOT_FOUND", "节点不存在");
       const requestedLineId = String(data.lineId || "").trim();
@@ -9153,7 +9486,7 @@ function defineNotificationActions(dependencies = {}, actions = {}) {
         return jsonError("LINE_NOT_FOUND", "线路不存在", 404);
       const probedLines = await Promise.all(
         linesToProbe.map(async (line) => {
-          const probe = await kernel.pingTarget(line.target, timeoutMs, {
+          const probe = await ipPoolService.pingTarget(line.target, timeoutMs, {
             userAgent: inboundUserAgent,
           });
           return {
@@ -9183,12 +9516,12 @@ function defineNotificationActions(dependencies = {}, actions = {}) {
               target: String(line?.target || "").trim(),
             };
       });
-      const activeLineId = kernel.resolveActiveLineId(
+      const activeLineId = nodeService.resolveActiveLineId(
         node.activeLineId,
         responseLines,
         responseLines,
       );
-      const activeLine = kernel.getActiveNodeLine({
+      const activeLine = nodeService.getActiveNodeLine({
         ...node,
         lines: responseLines,
         activeLineId,
@@ -9196,7 +9529,7 @@ function defineNotificationActions(dependencies = {}, actions = {}) {
       const matchedLine = requestedLineId
         ? responseLines.find((line) => line.id === requestedLineId)
         : activeLine;
-      const summaryNode = kernel.buildNodeSummary(nodeName.toLowerCase(), node).summary || {
+      const summaryNode = nodeService.buildNodeSummary(nodeName.toLowerCase(), node).summary || {
         name: nodeName.toLowerCase(),
       };
       return jsonResponse({
@@ -9218,40 +9551,41 @@ function defineNotificationActions(dependencies = {}, actions = {}) {
 }
 //#endregion
 //#region worker/features/admin/actions/database.js
-function defineDatabaseActions(dependencies = {}, actions = {}) {
-  const { kernel } = dependencies;
-  const { LogQueryPlanner } = dependencies;
+function defineDatabaseActions(dependencies = {}) {
+  const { analyticsService, bindingService, LogQueryPlanner, schemaService, statusService } =
+    dependencies;
   return {
     async getLogs(data, { db, env }) {
       if (!db) return jsonResponse({ error: "D1 not configured" }, 500);
-      const requestState = LogQueryPlanner.normalizeRequest(data);
-      const { filters } = requestState;
       const runtimeConfig = env ? await getRuntimeConfig(env) : {};
-      const logReadiness = await kernel.resolveLogsReadiness({
+      const requestState = LogQueryPlanner.normalizeRequest(data, {
+        scheduleUtcOffsetMinutes: runtimeConfig.scheduleUtcOffsetMinutes,
+      });
+      const { filters } = requestState;
+      const logReadiness = await schemaService.resolveLogsReadiness({
         db,
-        kv: kernel.getKV(env),
+        kv: bindingService.getKV(env),
       });
       const searchState = LogQueryPlanner.resolveSearch(filters, runtimeConfig, logReadiness);
       if (searchState.errorResponse) return searchState.errorResponse;
-      const { effectiveSearchMode, searchFallbackReason } = searchState;
       if (runtimeConfig.logEnabled === false)
         return LogQueryPlanner.buildDisabledResponse(
           requestState,
           logReadiness,
-          effectiveSearchMode,
-          searchFallbackReason,
+          searchState.effectiveSearchMode,
+          searchState.searchFallbackReason,
         );
       if (logReadiness.schemaReady !== true)
         return jsonError("LOG_SCHEMA_NOT_READY", "日志表尚未初始化，请先点击“初始化日志表”", 400, {
-          effectiveSearchMode,
-          searchFallbackReason,
+          effectiveSearchMode: searchState.effectiveSearchMode,
+          searchFallbackReason: searchState.searchFallbackReason,
           revisions: { logsRevision: logReadiness.revision },
         });
       const sqlPlan = LogQueryPlanner.buildSqlPlan(
         filters,
         requestState,
         runtimeConfig,
-        effectiveSearchMode,
+        searchState.effectiveSearchMode,
       );
       if (sqlPlan.errorResponse) return sqlPlan.errorResponse;
       const queryResult = await LogQueryPlanner.executeSqlPlan(db, requestState, sqlPlan);
@@ -9261,8 +9595,8 @@ function defineDatabaseActions(dependencies = {}, actions = {}) {
         total: queryResult.total,
         totalPages: queryResult.totalPages,
         searchMode: queryResult.searchMode,
-        effectiveSearchMode,
-        searchFallbackReason,
+        effectiveSearchMode: searchState.effectiveSearchMode,
+        searchFallbackReason: searchState.searchFallbackReason,
         hasPrevPage: queryResult.hasPrevPage,
         hasNextPage: queryResult.hasNextPage,
         nextCursor: queryResult.nextCursor,
@@ -9272,12 +9606,12 @@ function defineDatabaseActions(dependencies = {}, actions = {}) {
       if (request.headers.get("X-Admin-Confirm") !== "clearLogs")
         return jsonError("CONFIRMATION_REQUIRED", "敏感操作需要显式确认头", 428);
       if (!db) return jsonResponse({ error: "D1 not configured" }, 500);
-      await kernel.ensureLogsBaseSchema(db);
-      await kernel.ensureStatsHourlySchema(db);
+      await schemaService.ensureLogsBaseSchema(db);
+      await schemaService.ensureStatsHourlySchema(db);
       const clearEpochMs = nowMs();
       const logState = logBindingStates.get(db);
       logState.LogClearEpochMs = Math.max(logState.LogClearEpochMs || 0, clearEpochMs);
-      await kernel.patchOpsStatus(
+      await statusService.patchOpsStatus(
         env || db,
         {
           log: {
@@ -9295,17 +9629,17 @@ function defineDatabaseActions(dependencies = {}, actions = {}) {
       logState.LogQueue.length = 0;
       logState.LogDedupe.clear();
       logState.LogLastFlushAt = 0;
-      await db.prepare(`DELETE FROM ${kernel.LOGS_TABLE}`).run();
-      await kernel.clearStatsHourly(db).catch(() => false);
+      await db.prepare(`DELETE FROM ${bindingService.LOGS_TABLE}`).run();
+      await analyticsService.clearStatsHourly(db).catch(() => false);
       let ftsRebuilt = false;
       try {
-        ftsRebuilt = await kernel.rebuildLogsFts(db);
+        ftsRebuilt = await analyticsService.rebuildLogsFts(db);
       } catch (error) {
         console.warn("clearLogs FTS rebuild failed", error);
       }
-      const ftsReady = await kernel.isLogsFtsReady(db);
-      const statsReady = await kernel.hasStatsHourlyTable(db);
-      const logStatus = await kernel.bumpLogsRevision(
+      const ftsReady = await schemaService.isLogsFtsReady(db);
+      const statsReady = await schemaService.hasStatsHourlyTable(db);
+      const logStatus = await schemaService.bumpLogsRevision(
         env || { db },
         {
           schemaReady: true,
@@ -9320,15 +9654,17 @@ function defineDatabaseActions(dependencies = {}, actions = {}) {
       return jsonResponse({
         success: true,
         ftsRebuilt,
-        revisions: { logsRevision: kernel.getLogsRevisionFromStatus(logStatus?.log || logStatus) },
+        revisions: {
+          logsRevision: schemaService.getLogsRevisionFromStatus(logStatus?.log || logStatus),
+        },
       });
     },
     async getD1SchemaStatus(data, { db, env }) {
       if (!db) return jsonError("D1_NOT_CONFIGURED", "请先绑定 D1 / PROXY_LOGS 数据库", 503);
-      const plan = await kernel.buildD1SchemaRepairPlan(db);
+      const plan = await schemaService.buildD1SchemaRepairPlan(db);
       let tokenState = { token: "", expiresAt: 0 };
       if (plan.phase === "destructive" && plan.blockingIssues.length === 0)
-        tokenState = await kernel.createD1SchemaRepairToken(env, plan);
+        tokenState = await schemaService.createD1SchemaRepairToken(env, plan);
       return jsonResponse({
         success: true,
         status: {
@@ -9356,7 +9692,7 @@ function defineDatabaseActions(dependencies = {}, actions = {}) {
     },
     async initLogsDb(data, { db, env, request }) {
       if (!db) return jsonError("D1_NOT_CONFIGURED", "D1 database is not configured", 503);
-      const initialization = await kernel.initializeD1Database(db, {
+      const initialization = await schemaService.initializeD1Database(db, {
         includeFts: true,
         env,
         repairMode: String(data?.repairMode || "safe").trim() || "safe",
@@ -9366,10 +9702,10 @@ function defineDatabaseActions(dependencies = {}, actions = {}) {
       });
       const status = initialization.status;
       const ftsReady = status.ftsReady === true;
-      const statsReady = status.tables?.[kernel.STATS_HOURLY_TABLE] === true;
+      const statsReady = status.tables?.[bindingService.STATS_HOURLY_TABLE] === true;
       const logStatus =
         status.schemaReady === true
-          ? await kernel.bumpLogsRevision(db, {
+          ? await schemaService.bumpLogsRevision(db, {
               schemaReady: true,
               ftsReady,
               statsReady,
@@ -9387,7 +9723,7 @@ function defineDatabaseActions(dependencies = {}, actions = {}) {
         steps: initialization.steps,
         status,
         revisions: logStatus
-          ? { logsRevision: kernel.getLogsRevisionFromStatus(logStatus?.log || logStatus) }
+          ? { logsRevision: schemaService.getLogsRevisionFromStatus(logStatus?.log || logStatus) }
           : {},
       });
     },
@@ -9396,99 +9732,104 @@ function defineDatabaseActions(dependencies = {}, actions = {}) {
 //#endregion
 //#region worker/features/admin/database-methods.js
 function defineAdminActionRegistry(dependencies = {}) {
-  const { kernel } = dependencies;
-  const handlers = {};
-  const registry = defineActionRegistry(
+  const {
+    analyticsService,
+    bindingService,
+    buildAdminLocalIndexUploadRecord,
+    buildAdminShellState,
+    buildAdminUiContract,
+    CacheManager,
+    configService,
+    dnsService,
+    ipPoolService,
+    LogQueryPlanner,
+    nodeService,
+    schemaService,
+    statusService,
+    tidyService,
+    withAdminShellRuntimeStatus,
+  } = dependencies;
+  return defineActionRegistry(
     [
       {
         name: "dashboard",
-        handlers: defineDashboardActions(
-          {
-            ...dependencies,
-            kernel,
-          },
-          handlers,
-        ),
+        handlers: defineDashboardActions({
+          analyticsService,
+          buildAdminShellState,
+          buildAdminUiContract,
+          CacheManager,
+          configService,
+          withAdminShellRuntimeStatus,
+        }),
       },
       {
         name: "config",
-        handlers: defineConfigActions(
-          {
-            ...dependencies,
-            kernel,
-          },
-          handlers,
-        ),
+        handlers: defineConfigActions({
+          bindingService,
+          buildAdminLocalIndexUploadRecord,
+          configService,
+          nodeService,
+          tidyService,
+        }),
       },
       {
         name: "backup",
-        handlers: defineBackupActions(
-          {
-            ...dependencies,
-            kernel,
-          },
-          handlers,
-        ),
+        handlers: defineBackupActions({
+          analyticsService,
+          CacheManager,
+          configService,
+          nodeService,
+        }),
       },
       {
         name: "nodes",
-        handlers: defineNodeActions(
-          {
-            ...dependencies,
-            kernel,
-          },
-          handlers,
-        ),
+        handlers: defineNodeActions({
+          bindingService,
+          buildAdminLocalIndexUploadRecord,
+          CacheManager,
+          configService,
+          dnsService,
+          nodeService,
+        }),
       },
       {
         name: "maintenance",
-        handlers: defineMaintenanceActions(
-          {
-            ...dependencies,
-            kernel,
-          },
-          handlers,
-        ),
+        handlers: defineMaintenanceActions({
+          statusService,
+          tidyService,
+        }),
       },
       {
         name: "dns-records",
-        handlers: defineDnsRecordActions(
-          {
-            ...dependencies,
-            kernel,
-          },
-          handlers,
-        ),
+        handlers: defineDnsRecordActions({
+          dnsService,
+        }),
       },
       {
         name: "dns-pool",
-        handlers: defineDnsPoolActions(
-          {
-            ...dependencies,
-            kernel,
-          },
-          handlers,
-        ),
+        handlers: defineDnsPoolActions({
+          configService,
+          ipPoolService,
+          statusService,
+        }),
       },
       {
         name: "notifications",
-        handlers: defineNotificationActions(
-          {
-            ...dependencies,
-            kernel,
-          },
-          handlers,
-        ),
+        handlers: defineNotificationActions({
+          analyticsService,
+          ipPoolService,
+          nodeService,
+        }),
       },
       {
         name: "database",
-        handlers: defineDatabaseActions(
-          {
-            ...dependencies,
-            kernel,
-          },
-          handlers,
-        ),
+        handlers: defineDatabaseActions({
+          analyticsService,
+          bindingService,
+          LogQueryPlanner,
+          schemaService,
+          statusService,
+        }),
       },
     ],
     {
@@ -9498,9 +9839,6 @@ function defineAdminActionRegistry(dependencies = {}) {
       },
     },
   );
-  for (const [actionName, handler] of Object.entries(registry.handlers))
-    handlers[actionName] = handler;
-  return registry;
 }
 function defineDatabaseAdminMethods(dependencies = {}) {
   const registry = defineAdminActionRegistry(dependencies);
@@ -9513,8 +9851,8 @@ function defineDatabaseAdminMethods(dependencies = {}) {
 }
 //#endregion
 //#region worker/features/nodes/cache-state.js
-function invalidateNodesRevisionCache(kv = void 0) {
-  const state = kv === void 0 ? nodeBindingCacheStates.current() : getNodeBindingCacheState(kv);
+function invalidateNodesRevisionCache(kv = null) {
+  const state = getNodeBindingCacheState(kv);
   state.NodesRevisionCacheGeneration += 1;
   state.NodesRevisionCache = null;
 }
@@ -9527,7 +9865,7 @@ function primeNodesRevisionCache(revision, kv = null) {
     exp: Date.now() + Config.Defaults.NodesRevisionCacheTtlMs,
   };
 }
-function getNodeCacheToken(nodeName, state = nodeBindingCacheStates.current()) {
+function getNodeCacheToken(nodeName, state = getNodeBindingCacheState(null)) {
   const normalizedName = String(nodeName || "")
     .trim()
     .toLowerCase();
@@ -9539,7 +9877,7 @@ function getNodeCacheToken(nodeName, state = nodeBindingCacheStates.current()) {
     : `missing:${state.NodeCacheGenerationEvictionEpoch}`;
   return `${state.NodeCacheResetGeneration}:${generationToken}`;
 }
-function invalidateNodeCacheTokens(nodeNames = [], state = nodeBindingCacheStates.current()) {
+function invalidateNodeCacheTokens(nodeNames = [], state = getNodeBindingCacheState(null)) {
   for (const rawName of Array.isArray(nodeNames) ? nodeNames : [nodeNames]) {
     const name = String(rawName || "")
       .trim()
@@ -9559,7 +9897,7 @@ function invalidateNodeCacheTokens(nodeNames = [], state = nodeBindingCacheState
     );
   }
 }
-function resetNodeCacheTokens(state = nodeBindingCacheStates.current()) {
+function resetNodeCacheTokens(state = getNodeBindingCacheState(null)) {
   state.NodeCacheResetGeneration += 1;
   state.NodeCacheGenerations.clear();
 }
@@ -9594,15 +9932,16 @@ function releasePlaybackProgressRelayEntry(entry) {
   entry.scheduledPromise = null;
   entry.waitUntilCtx = null;
 }
-function deletePlaybackProgressRelayEntry(sessionKey) {
-  const relayMap = cacheState.PlaybackProgressRelay;
+function deletePlaybackProgressRelayEntry(sessionKey, scope = null) {
+  const relayMap = getExecutionBindingCacheState(scope).PlaybackProgressRelay;
   if (!(relayMap instanceof Map)) return false;
   const entry = relayMap.get(sessionKey);
   if (entry) releasePlaybackProgressRelayEntry(entry);
   return relayMap.delete(sessionKey);
 }
-function setBoundedPlaybackProgressRelayEntry(sessionKey, entry) {
-  const relayMap = cacheState.PlaybackProgressRelay;
+function setBoundedPlaybackProgressRelayEntry(sessionKey, entry, scope = null) {
+  const envState = getExecutionBindingCacheState(scope || entry?.envState || null);
+  const relayMap = envState.PlaybackProgressRelay;
   if (!(relayMap instanceof Map)) return false;
   const maxSize = Math.max(1, Number(Config.Defaults.VideoProgressForwardSessionMax) || 1);
   if (!relayMap.has(sessionKey) && relayMap.size >= maxSize) {
@@ -9613,7 +9952,7 @@ function setBoundedPlaybackProgressRelayEntry(sessionKey, entry) {
         break;
       }
     if (!evictKey) return false;
-    deletePlaybackProgressRelayEntry(evictKey);
+    deletePlaybackProgressRelayEntry(evictKey, envState);
   }
   if (relayMap.has(sessionKey)) relayMap.delete(sessionKey);
   relayMap.set(sessionKey, entry);
@@ -9629,10 +9968,10 @@ function normalizeNodeNameSet(nodeNames = []) {
   }
   return names;
 }
-function invalidatePlaybackInfoResponseCacheForNodes(nodeNames = []) {
+function invalidatePlaybackInfoResponseCacheForNodes(nodeNames = [], scope = null) {
   const normalizedNames = normalizeNodeNameSet(nodeNames);
   if (!normalizedNames.size) return;
-  const cache = cacheState.PlaybackInfoResponseCache;
+  const cache = getExecutionBindingCacheState(scope).PlaybackInfoResponseCache;
   if (cache instanceof Map)
     for (const [cacheKey, entry] of cache.entries()) {
       const entryNodeName = String(entry?.nodeName || "")
@@ -9642,17 +9981,18 @@ function invalidatePlaybackInfoResponseCacheForNodes(nodeNames = []) {
       cache.delete(cacheKey);
     }
 }
-function invalidatePlaybackProgressRelayForNodes(nodeNames = []) {
+function invalidatePlaybackProgressRelayForNodes(nodeNames = [], scope = null) {
   const normalizedNames = normalizeNodeNameSet(nodeNames);
   if (!normalizedNames.size) return;
-  const relayMap = cacheState.PlaybackProgressRelay;
+  const envState = getExecutionBindingCacheState(scope);
+  const relayMap = envState.PlaybackProgressRelay;
   if (!(relayMap instanceof Map) || relayMap.size <= 0) return;
   for (const [sessionKey, entry] of relayMap.entries()) {
     const entryNodeName = String(entry?.nodeName || entry?.pendingSnapshot?.nodeName || "")
       .trim()
       .toLowerCase();
     if (!entryNodeName || !normalizedNames.has(entryNodeName)) continue;
-    deletePlaybackProgressRelayEntry(sessionKey);
+    deletePlaybackProgressRelayEntry(sessionKey, envState);
   }
 }
 //#endregion
@@ -9826,6 +10166,9 @@ function defineKvTidyMethods(dependencies = {}, kernel = {}) {
       const adminIndexUploadKeys = allKeys.filter((key) =>
         key.startsWith(kernel.ADMIN_INDEX_UPLOAD_PREFIX),
       );
+      const adminIndexUploadMetaKeys = allKeys.filter((key) =>
+        key.startsWith(kernel.ADMIN_INDEX_UPLOAD_META_PREFIX),
+      );
       const { rawStoredSummaryIndexText, storedSummaryIndexState, previousFullIndexBytes } =
         await kernel.readStoredNodesSummaryState(kv);
       const {
@@ -9895,6 +10238,18 @@ function defineKvTidyMethods(dependencies = {}, kernel = {}) {
         adminIndexUploadKeys,
       );
       for (const key of unreferencedAdminIndexUploadKeys) removableKeys.add(key);
+      for (const key of kernel.collectUnreferencedAdminIndexUploadMetaKeys(
+        nextTidyConfig,
+        [],
+        adminIndexUploadMetaKeys,
+      ))
+        removableKeys.add(key);
+      if (!parseAdminLocalIndexSourceUrl(nextTidyConfig?.indexUrl || "")) {
+        if (allKeys.includes(kernel.ADMIN_ACTIVE_INDEX_KEY))
+          removableKeys.add(kernel.ADMIN_ACTIVE_INDEX_KEY);
+        if (allKeys.includes(kernel.ADMIN_ACTIVE_INDEX_META_KEY))
+          removableKeys.add(kernel.ADMIN_ACTIVE_INDEX_META_KEY);
+      }
       if (allKeys.includes(kernel.CONFIG_SNAPSHOTS_KEY))
         removableKeys.add(kernel.CONFIG_SNAPSHOTS_KEY);
       if (allKeys.includes(kernel.CONFIG_SNAPSHOTS_META_KEY))
@@ -9986,6 +10341,7 @@ function defineKvTidyMethods(dependencies = {}, kernel = {}) {
         previousFullIndexBytes,
         nextSummaryIndexBytes,
         savedBytes,
+        legacyMigrationPolicy: LEGACY_MIGRATION_POLICY,
       };
       const fieldGroups = buildKvTidyFieldGroups({
         configFieldTargets: summary.migratedConfigKeys,
@@ -10245,8 +10601,8 @@ function defineKvTidyMethods(dependencies = {}, kernel = {}) {
       nodeState.NodeCache.clear();
       nodeState.PlaybackRouteHotCache.clear();
       if (Array.isArray(plan?.nodesIndex) && plan.nodesIndex.length > 0) {
-        invalidatePlaybackInfoResponseCacheForNodes(plan.nodesIndex);
-        invalidatePlaybackProgressRelayForNodes(plan.nodesIndex);
+        invalidatePlaybackInfoResponseCacheForNodes(plan.nodesIndex, options.env);
+        invalidatePlaybackProgressRelayForNodes(plan.nodesIndex, options.env);
       }
       kernel.primeNodeSummaryCaches(
         Array.isArray(plan?.rebuiltNodeSummaries) ? plan.rebuiltNodeSummaries : [],
@@ -10840,6 +11196,50 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
       const normalizedRevision = normalizeAdminLocalIndexRevision(revision);
       return normalizedRevision ? `${kernel.ADMIN_INDEX_UPLOAD_PREFIX}${normalizedRevision}` : "";
     },
+    buildAdminIndexUploadMetaKey(revision = "") {
+      const normalizedRevision = normalizeAdminLocalIndexRevision(revision);
+      return normalizedRevision
+        ? `${kernel.ADMIN_INDEX_UPLOAD_META_PREFIX}${normalizedRevision}`
+        : "";
+    },
+    normalizeAdminIndexMetaRecord(record = {}, expectedRevision = "") {
+      if (!isPlainObject(record)) return null;
+      const revision = normalizeAdminLocalIndexRevision(record.revision);
+      const normalizedExpectedRevision = normalizeAdminLocalIndexRevision(expectedRevision);
+      if (!revision || (normalizedExpectedRevision && revision !== normalizedExpectedRevision))
+        return null;
+      const sourceUrl = buildAdminLocalIndexSourceUrl(revision);
+      const assetRevision = buildAdminLocalIndexAssetRevision(revision);
+      let manifest = isPlainObject(record.manifest)
+        ? normalizeAdminReleaseVendorManifestRecord({
+            ...record.manifest,
+            releaseTag: assetRevision,
+            sourceUrl,
+          })
+        : null;
+      if (!manifest && record.html)
+        manifest = normalizeAdminReleaseVendorManifestRecord(
+          buildAdminReleaseVendorManifest(String(record.html || ""), {
+            releaseTag: assetRevision,
+            sourceUrl,
+          }),
+        );
+      return {
+        version: Number(record.version) || 1,
+        revision,
+        assetRevision,
+        sourceUrl,
+        fileName: String(record.fileName || "index.html").trim() || "index.html",
+        uploadedAt: String(record.uploadedAt || "").trim(),
+        bytes: Number(record.bytes) || 0,
+        manifest:
+          manifest ||
+          normalizeAdminReleaseVendorManifestRecord({ releaseTag: assetRevision, sourceUrl }),
+      };
+    },
+    extractAdminIndexUploadMeta(record = {}, expectedRevision = "") {
+      return kernel.normalizeAdminIndexMetaRecord(record, expectedRevision);
+    },
     normalizeAdminIndexUploadRecord(record = {}, expectedRevision = "") {
       if (!isPlainObject(record)) return null;
       const revision = normalizeAdminLocalIndexRevision(record.revision);
@@ -10889,24 +11289,90 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
         return null;
       }
     },
-    async getAdminActiveIndexRecord(kv) {
+    async getAdminActiveIndexMeta(kv) {
       if (!kv) return null;
-      return kernel.validateAdminIndexUploadRecord(
+      const state = getAdminIndexBindingState(kv);
+      if (state.ActiveMeta && state.ActiveMeta.exp > nowMs()) return state.ActiveMeta.record;
+      const storedMeta = kernel.normalizeAdminIndexMetaRecord(
+        await kvGetStrict(kv, kernel.ADMIN_ACTIVE_INDEX_META_KEY, { type: "json" }),
+      );
+      if (storedMeta) {
+        primeAdminActiveIndexMetaCache(kv, storedMeta);
+        return storedMeta;
+      }
+      const fallbackRecord = kernel.normalizeAdminIndexUploadRecord(
         await kvGetStrict(kv, kernel.ADMIN_ACTIVE_INDEX_KEY, { type: "json" }),
       );
+      const fallbackMeta = fallbackRecord
+        ? kernel.extractAdminIndexUploadMeta(fallbackRecord)
+        : null;
+      primeAdminActiveIndexMetaCache(kv, fallbackMeta);
+      return fallbackMeta;
+    },
+    async getAdminIndexUploadMeta(kv, revision = "") {
+      const normalizedRevision = normalizeAdminLocalIndexRevision(revision);
+      const metaKey = kernel.buildAdminIndexUploadMetaKey(normalizedRevision);
+      const uploadKey = kernel.buildAdminIndexUploadKey(normalizedRevision);
+      if (!kv || !normalizedRevision || !uploadKey) return null;
+      const cached = getAdminIndexBindingState(kv).UploadMetaCache.get(normalizedRevision);
+      if (cached) return cached;
+      const storedMeta = metaKey
+        ? kernel.normalizeAdminIndexMetaRecord(
+            await kvGetStrict(kv, metaKey, { type: "json" }),
+            normalizedRevision,
+          )
+        : null;
+      if (storedMeta) {
+        primeAdminIndexUploadMetaCache(kv, storedMeta);
+        return storedMeta;
+      }
+      const activeMeta = kernel.normalizeAdminIndexMetaRecord(
+        await kvGetStrict(kv, kernel.ADMIN_ACTIVE_INDEX_META_KEY, { type: "json" }),
+        normalizedRevision,
+      );
+      if (activeMeta) {
+        primeAdminIndexUploadMetaCache(kv, activeMeta);
+        return activeMeta;
+      }
+      const fullRecord = await kernel.getAdminIndexUploadRecord(kv, normalizedRevision);
+      const extracted = fullRecord
+        ? kernel.extractAdminIndexUploadMeta(fullRecord, normalizedRevision)
+        : null;
+      if (extracted) primeAdminIndexUploadMetaCache(kv, extracted);
+      return extracted;
+    },
+    async getAdminActiveIndexRecord(kv) {
+      if (!kv) return null;
+      const record = kernel.normalizeAdminIndexUploadRecord(
+        await kvGetStrict(kv, kernel.ADMIN_ACTIVE_INDEX_KEY, { type: "json" }),
+      );
+      if (record) primeAdminActiveIndexMetaCache(kv, kernel.extractAdminIndexUploadMeta(record));
+      return record;
     },
     async getAdminIndexUploadRecord(kv, revision = "") {
       const key = kernel.buildAdminIndexUploadKey(revision);
       if (!kv || !key) return null;
-      const storedRecord = await kernel.validateAdminIndexUploadRecord(
+      const storedRecord = kernel.normalizeAdminIndexUploadRecord(
         await kvGetStrict(kv, key, { type: "json" }),
         revision,
       );
-      if (storedRecord) return storedRecord;
-      return kernel.validateAdminIndexUploadRecord(
+      if (storedRecord) {
+        primeAdminIndexUploadMetaCache(
+          kv,
+          kernel.extractAdminIndexUploadMeta(storedRecord, revision),
+        );
+        return storedRecord;
+      }
+      const activeFallback = kernel.normalizeAdminIndexUploadRecord(
         await kvGetStrict(kv, kernel.ADMIN_ACTIVE_INDEX_KEY, { type: "json" }),
         revision,
       );
+      if (activeFallback)
+        primeAdminIndexUploadMetaCache(
+          kv,
+          kernel.extractAdminIndexUploadMeta(activeFallback, revision),
+        );
+      return activeFallback;
     },
     collectReferencedAdminIndexUploadRevisions(config = {}, snapshots = []) {
       const revisions = /* @__PURE__ */ new Set();
@@ -10933,6 +11399,20 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
         return revision && !referencedRevisions.has(revision);
       });
     },
+    collectUnreferencedAdminIndexUploadMetaKeys(config = {}, snapshots = [], keys = []) {
+      const referencedRevisions = kernel.collectReferencedAdminIndexUploadRevisions(
+        config,
+        snapshots,
+      );
+      return (Array.isArray(keys) ? keys : []).filter((key) => {
+        const keyName = String(key || "").trim();
+        if (!keyName.startsWith(kernel.ADMIN_INDEX_UPLOAD_META_PREFIX)) return false;
+        const revision = normalizeAdminLocalIndexRevision(
+          keyName.slice(kernel.ADMIN_INDEX_UPLOAD_META_PREFIX.length),
+        );
+        return revision && !referencedRevisions.has(revision);
+      });
+    },
     async persistAdminIndexUpload(record = {}, options = {}) {
       const { env, kv, ctx } = options;
       if (!kv)
@@ -10950,8 +11430,13 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
         );
       return await runKvDataMutation(kv)(async () => {
         const uploadKey = kernel.buildAdminIndexUploadKey(normalizedRecord.revision);
+        const uploadMetaKey = kernel.buildAdminIndexUploadMetaKey(normalizedRecord.revision);
         const previousRecord = await kvGetStrict(kv, uploadKey, { type: "json" });
+        const previousMetaRecord = await kvGetStrict(kv, uploadMetaKey, { type: "json" });
         const previousActiveRecord = await kvGetStrict(kv, kernel.ADMIN_ACTIVE_INDEX_KEY, {
+          type: "json",
+        });
+        const previousActiveMetaRecord = await kvGetStrict(kv, kernel.ADMIN_ACTIVE_INDEX_META_KEY, {
           type: "json",
         });
         let existingRecord = kernel.normalizeAdminIndexUploadRecord(
@@ -10963,8 +11448,16 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
             existingRecord = null;
         }
         const persistedRecord = existingRecord || normalizedRecord;
+        const persistedMeta = kernel.extractAdminIndexUploadMeta(
+          persistedRecord,
+          normalizedRecord.revision,
+        );
         if (!existingRecord) await kv.put(uploadKey, JSON.stringify(normalizedRecord));
+        if (!existingRecord || !previousMetaRecord)
+          await kv.put(uploadMetaKey, JSON.stringify(persistedMeta));
         await kv.put(kernel.ADMIN_ACTIVE_INDEX_KEY, JSON.stringify(persistedRecord));
+        await kv.put(kernel.ADMIN_ACTIVE_INDEX_META_KEY, JSON.stringify(persistedMeta));
+        primeAdminActiveIndexMetaCache(kv, persistedMeta);
         try {
           const currentConfig = env
             ? await getRuntimeConfigStrict(env)
@@ -10981,25 +11474,40 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
                 env,
                 kv,
                 ctx,
+                activeIndexAlreadySynced: true,
               },
             ),
             previousConfig: currentConfig,
             record: persistedRecord,
           };
         } catch (error) {
+          invalidateAdminIndexCache(kv);
           await withNonCriticalFallback(
-            previousActiveRecord
-              ? kv.put(kernel.ADMIN_ACTIVE_INDEX_KEY, JSON.stringify(previousActiveRecord))
-              : kv.delete(kernel.ADMIN_ACTIVE_INDEX_KEY),
+            Promise.all([
+              previousActiveRecord
+                ? kv.put(kernel.ADMIN_ACTIVE_INDEX_KEY, JSON.stringify(previousActiveRecord))
+                : kv.delete(kernel.ADMIN_ACTIVE_INDEX_KEY),
+              previousActiveMetaRecord
+                ? kv.put(
+                    kernel.ADMIN_ACTIVE_INDEX_META_KEY,
+                    JSON.stringify(previousActiveMetaRecord),
+                  )
+                : kv.delete(kernel.ADMIN_ACTIVE_INDEX_META_KEY),
+            ]),
             "admin.active_index_upload_rollback",
             { revision: normalizedRecord.revision },
             null,
           );
           if (!existingRecord)
             await withNonCriticalFallback(
-              previousRecord
-                ? kv.put(uploadKey, JSON.stringify(previousRecord))
-                : kv.delete(uploadKey),
+              Promise.all([
+                previousRecord
+                  ? kv.put(uploadKey, JSON.stringify(previousRecord))
+                  : kv.delete(uploadKey),
+                previousMetaRecord
+                  ? kv.put(uploadMetaKey, JSON.stringify(previousMetaRecord))
+                  : kv.delete(uploadMetaKey),
+              ]),
               "admin.local_index_upload_rollback",
               { revision: normalizedRecord.revision },
               null,
@@ -11040,12 +11548,23 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
         const previousActiveRecord = await kvGetStrict(kv, kernel.ADMIN_ACTIVE_INDEX_KEY, {
           type: "json",
         });
+        const previousActiveMetaRecord = await kvGetStrict(kv, kernel.ADMIN_ACTIVE_INDEX_META_KEY, {
+          type: "json",
+        });
         const restoredActiveRecord = previousIndexRevision
           ? await kernel.getAdminIndexUploadRecord(kv, previousIndexRevision)
           : null;
-        if (restoredActiveRecord)
+        const restoredActiveMeta = restoredActiveRecord
+          ? kernel.extractAdminIndexUploadMeta(restoredActiveRecord, previousIndexRevision)
+          : null;
+        if (restoredActiveRecord) {
           await kv.put(kernel.ADMIN_ACTIVE_INDEX_KEY, JSON.stringify(restoredActiveRecord));
-        else await kv.delete(kernel.ADMIN_ACTIVE_INDEX_KEY);
+          await kv.put(kernel.ADMIN_ACTIVE_INDEX_META_KEY, JSON.stringify(restoredActiveMeta));
+        } else {
+          await kv.delete(kernel.ADMIN_ACTIVE_INDEX_KEY);
+          await kv.delete(kernel.ADMIN_ACTIVE_INDEX_META_KEY);
+        }
+        primeAdminActiveIndexMetaCache(kv, restoredActiveMeta);
         try {
           const restoredConfig = await kernel.commitRuntimeConfig(
             {
@@ -11058,6 +11577,7 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
               env,
               kv,
               ctx,
+              activeIndexAlreadySynced: true,
             },
           );
           return {
@@ -11066,10 +11586,19 @@ function defineSnapshotMethods(dependencies = {}, kernel = {}) {
             reason: "",
           };
         } catch (error) {
+          invalidateAdminIndexCache(kv);
           await withNonCriticalFallback(
-            previousActiveRecord
-              ? kv.put(kernel.ADMIN_ACTIVE_INDEX_KEY, JSON.stringify(previousActiveRecord))
-              : kv.delete(kernel.ADMIN_ACTIVE_INDEX_KEY),
+            Promise.all([
+              previousActiveRecord
+                ? kv.put(kernel.ADMIN_ACTIVE_INDEX_KEY, JSON.stringify(previousActiveRecord))
+                : kv.delete(kernel.ADMIN_ACTIVE_INDEX_KEY),
+              previousActiveMetaRecord
+                ? kv.put(
+                    kernel.ADMIN_ACTIVE_INDEX_META_KEY,
+                    JSON.stringify(previousActiveMetaRecord),
+                  )
+                : kv.delete(kernel.ADMIN_ACTIVE_INDEX_META_KEY),
+            ]),
             "admin.active_index_rollback_restore",
             { revision: activatedRevision },
             null,
@@ -11220,7 +11749,7 @@ function defineConfigPersistenceMethods(dependencies = {}, kernel = {}) {
         env,
       };
     },
-    async buildRuntimeConfigMutationPlan(kv, prevConfig, nextConfig) {
+    async buildRuntimeConfigMutationPlan(kv, prevConfig, nextConfig, options = {}) {
       // 只读一次：原始值同时用于判断 key 是否存在（决定是否安排删除）与解析旧快照记录。
       // 非法形状（非数组）沿用 readLegacyConfigSnapshotRecordsStrict 的 fail-closed 语义。
       const legacySnapshotRaw = await kvGetStrict(kv, kernel.CONFIG_SNAPSHOTS_KEY, {
@@ -11296,6 +11825,46 @@ function defineConfigPersistenceMethods(dependencies = {}, kernel = {}) {
           key: kernel.buildAdminIndexUploadKey(revision),
           value: "",
         });
+        const uploadMetaKey = kernel.buildAdminIndexUploadMetaKey(revision);
+        if (uploadMetaKey)
+          mutationPlan.push({
+            type: "delete",
+            key: uploadMetaKey,
+            value: "",
+          });
+      }
+      if (options.activeIndexAlreadySynced !== true) {
+        const prevIndexRevision = parseAdminLocalIndexSourceUrl(prevConfig?.indexUrl || "");
+        const nextIndexRevision = parseAdminLocalIndexSourceUrl(nextConfig?.indexUrl || "");
+        if (nextIndexRevision && nextIndexRevision !== prevIndexRevision) {
+          const nextActiveRecord = await kernel.getAdminIndexUploadRecord(kv, nextIndexRevision);
+          if (nextActiveRecord) {
+            mutationPlan.push(
+              {
+                type: "put",
+                key: kernel.ADMIN_ACTIVE_INDEX_KEY,
+                value: JSON.stringify(nextActiveRecord),
+              },
+              {
+                type: "put",
+                key: kernel.ADMIN_ACTIVE_INDEX_META_KEY,
+                value: JSON.stringify(
+                  kernel.extractAdminIndexUploadMeta(nextActiveRecord, nextIndexRevision),
+                ),
+              },
+            );
+          } else {
+            mutationPlan.push(
+              { type: "delete", key: kernel.ADMIN_ACTIVE_INDEX_KEY, value: "" },
+              { type: "delete", key: kernel.ADMIN_ACTIVE_INDEX_META_KEY, value: "" },
+            );
+          }
+        } else if (!nextIndexRevision && prevIndexRevision) {
+          mutationPlan.push(
+            { type: "delete", key: kernel.ADMIN_ACTIVE_INDEX_KEY, value: "" },
+            { type: "delete", key: kernel.ADMIN_ACTIVE_INDEX_META_KEY, value: "" },
+          );
+        }
       }
       return mutationPlan;
     },
@@ -11328,8 +11897,10 @@ function defineConfigPersistenceMethods(dependencies = {}, kernel = {}) {
           kv,
           prevConfig,
           nextConfig,
+          options,
         );
         await kernel.applyKvMutationsWithRollback(kv, mutationPlan);
+        if (options.activeIndexAlreadySynced !== true) invalidateAdminIndexCache(kv);
         if (env) primeRuntimeConfigCache(env, nextConfig);
         else invalidateRuntimeConfigCache();
         await kernel.invalidateDashboardSnapshotCacheForConfigChange(env, {
@@ -11830,15 +12401,6 @@ function defineTelegramMethods(dependencies = {}, kernel = {}) {
 }
 //#endregion
 //#region worker/features/maintenance/database-methods.js
-function defineDatabaseMaintenanceMethods(dependencies = {}, kernel = {}) {
-  return {
-    ...defineKvTidyMethods(dependencies, kernel),
-    ...defineD1TidyMethods(dependencies, kernel),
-    ...defineSnapshotMethods(dependencies, kernel),
-    ...defineConfigPersistenceMethods(dependencies, kernel),
-    ...defineTelegramMethods(dependencies, kernel),
-  };
-}
 //#endregion
 //#region worker/features/maintenance/runtime-schedule.js
 var ScheduledMaintenanceFacade = class {
@@ -12613,6 +13175,7 @@ function defineNodeMutationMethods(dependencies = {}, kernel = {}) {
   const { persistCloudflareDnsRecordsForHost } = dependencies;
   return {
     normalizeNode(nodeName, data, options = {}) {
+      const migrateLegacyFields = options?.migrateLegacyFields !== false;
       const n = { ...data };
       let changed = false;
       const fallbackPort = kernel.normalizeTargetPort(n.port);
@@ -12631,7 +13194,7 @@ function defineNodeMutationMethods(dependencies = {}, kernel = {}) {
       n.lines = normalizedLines;
       n.activeLineId = nextActiveLineId;
       n.target = legacyTarget;
-      if (Object.prototype.hasOwnProperty.call(n, "port")) {
+      if (migrateLegacyFields && Object.prototype.hasOwnProperty.call(n, "port")) {
         delete n.port;
         changed = true;
       }
@@ -12646,15 +13209,17 @@ function defineNodeMutationMethods(dependencies = {}, kernel = {}) {
       if (String(n.tag || "") !== legacyTag) changed = true;
       n.tags = normalizedTags;
       n.tag = legacyTag;
-      const retiredNodeFieldPrefixes = [
-        ["server", "Record"].join(""),
-        ["media", "Aggregation"].join(""),
-      ];
-      for (const retiredField of Object.keys(n).filter((key) =>
-        retiredNodeFieldPrefixes.some((prefix) => key.startsWith(prefix)),
-      )) {
-        delete n[retiredField];
-        changed = true;
+      if (migrateLegacyFields) {
+        const retiredNodeFieldPrefixes = [
+          ["server", "Record"].join(""),
+          ["media", "Aggregation"].join(""),
+        ];
+        for (const retiredField of Object.keys(n).filter((key) =>
+          retiredNodeFieldPrefixes.some((prefix) => key.startsWith(prefix)),
+        )) {
+          delete n[retiredField];
+          changed = true;
+        }
       }
       if (n.remark === void 0) {
         n.remark = "";
@@ -12708,41 +13273,45 @@ function defineNodeMutationMethods(dependencies = {}, kernel = {}) {
       );
       if (String(n.routingDecisionMode || "") !== normalizedNodeRoutingDecisionMode) changed = true;
       n.routingDecisionMode = normalizedNodeRoutingDecisionMode;
-      if (Object.prototype.hasOwnProperty.call(n, "wangpanDirectMode")) {
-        delete n.wangpanDirectMode;
-        changed = true;
-      }
-      if (Object.prototype.hasOwnProperty.call(n, "wangpanMode")) {
-        delete n.wangpanMode;
-        changed = true;
-      }
-      if (
-        options &&
-        typeof options === "object" &&
-        "dropLegacyDirectRouting" in options &&
-        options.dropLegacyDirectRouting === true
-      )
-        for (const key of [...NODE_LEGACY_DIRECT_MODE_KEYS, ...NODE_LEGACY_DIRECT_BOOLEAN_KEYS]) {
-          if (!Object.prototype.hasOwnProperty.call(n, key)) continue;
-          delete n[key];
+      if (migrateLegacyFields) {
+        if (Object.prototype.hasOwnProperty.call(n, "wangpanDirectMode")) {
+          delete n.wangpanDirectMode;
           changed = true;
         }
+        if (Object.prototype.hasOwnProperty.call(n, "wangpanMode")) {
+          delete n.wangpanMode;
+          changed = true;
+        }
+        if (
+          options &&
+          typeof options === "object" &&
+          "dropLegacyDirectRouting" in options &&
+          options.dropLegacyDirectRouting === true
+        )
+          for (const key of [...NODE_LEGACY_DIRECT_MODE_KEYS, ...NODE_LEGACY_DIRECT_BOOLEAN_KEYS]) {
+            if (!Object.prototype.hasOwnProperty.call(n, key)) continue;
+            delete n[key];
+            changed = true;
+          }
+      }
       const normalizedHeaders = kernel.sanitizeHeaders(n.headers);
       if (JSON.stringify(normalizedHeaders) !== JSON.stringify(n.headers || {})) changed = true;
       n.headers = normalizedHeaders;
-      delete n.videoThrottling;
-      delete n.interceptMs;
-      if (n.schemaVersion !== 6) {
-        n.schemaVersion = 6;
-        changed = true;
-      }
-      if (Object.prototype.hasOwnProperty.call(n, "createdAt")) {
-        delete n.createdAt;
-        changed = true;
-      }
-      if (Object.prototype.hasOwnProperty.call(n, "updatedAt")) {
-        delete n.updatedAt;
-        changed = true;
+      if (migrateLegacyFields) {
+        delete n.videoThrottling;
+        delete n.interceptMs;
+        if (n.schemaVersion !== 6) {
+          n.schemaVersion = 6;
+          changed = true;
+        }
+        if (Object.prototype.hasOwnProperty.call(n, "createdAt")) {
+          delete n.createdAt;
+          changed = true;
+        }
+        if (Object.prototype.hasOwnProperty.call(n, "updatedAt")) {
+          delete n.updatedAt;
+          changed = true;
+        }
       }
       return {
         data: n,
@@ -13129,7 +13698,11 @@ function defineNodeMutationMethods(dependencies = {}, kernel = {}) {
       else if (nextName) await kv.delete(`${kernel.PREFIX}${nextName}`);
       if (previousName && nextName && previousName !== nextName)
         await kv.delete(`${kernel.PREFIX}${previousName}`);
-      kernel.invalidateNodeCaches([previousName, nextName], { invalidateList: true, kv });
+      kernel.invalidateNodeCaches([previousName, nextName], {
+        invalidateList: true,
+        kv,
+        env: options.env,
+      });
       return true;
     },
     async rollbackPreparedNodeMutation(mutation = {}, options = {}) {
@@ -13146,7 +13719,11 @@ function defineNodeMutationMethods(dependencies = {}, kernel = {}) {
           await kv.put(`${kernel.PREFIX}${previousName}`, JSON.stringify(mutation.previousNode));
         else await kv.delete(`${kernel.PREFIX}${previousName}`);
       if (nextName && nextName !== previousName) await kv.delete(`${kernel.PREFIX}${nextName}`);
-      kernel.invalidateNodeCaches([previousName, nextName], { invalidateList: true, kv });
+      kernel.invalidateNodeCaches([previousName, nextName], {
+        invalidateList: true,
+        kv,
+        env: options.env,
+      });
       return true;
     },
     async rollbackPreparedNodeMutations(mutations = [], options = {}) {
@@ -13392,17 +13969,14 @@ function defineNodeRepositoryMethods(dependencies = {}, kernel = {}) {
                 }
               return null;
             }
-            const { data: normalized, changed } = kernel.normalizeNode(nodeName, nodeData);
+            const { data: normalized } = kernel.normalizeNode(nodeName, nodeData, {
+              migrateLegacyFields: false,
+            });
             const resourceViolation = getNodeResourceLimitViolation(nodeName, normalized);
             if (resourceViolation) {
               state.NodeCache.delete(nodeName);
               state.PlaybackRouteHotCache.delete(nodeName);
               return normalized;
-            }
-            if (changed) {
-              const task = kv.put(`${kernel.PREFIX}${nodeName}`, JSON.stringify(normalized));
-              if (ctx) ctx.waitUntil(task);
-              else await task;
             }
             const syncTask = kernel.upsertNodeSummaryEntry(nodeName, normalized, {
               kv,
@@ -13460,7 +14034,9 @@ function defineNodeRepositoryMethods(dependencies = {}, kernel = {}) {
         const nodeData = await kv.get(`${kernel.PREFIX}${nodeName}`, { type: "json" });
         if (getNodeCacheToken(nodeName, state) !== nodeLoadToken) return null;
         if (!nodeData) return null;
-        const normalized = kernel.normalizeNode(nodeName, nodeData).data;
+        const normalized = kernel.normalizeNode(nodeName, nodeData, {
+          migrateLegacyFields: false,
+        }).data;
         if (getNodeResourceLimitViolation(nodeName, normalized)) {
           state.NodeCache.delete(nodeName);
           state.PlaybackRouteHotCache.delete(nodeName);
@@ -14249,8 +14825,7 @@ function createProxyRequestLifecycle(requestSignal) {
   const controller = new AbortController();
   let abortReason = "";
   let requestAbortCleanup = null;
-  let activeFetchController = null;
-  let activeFetchCleanup = null;
+  const activeFetchControllers = /* @__PURE__ */ new Map();
   const abortListeners = /* @__PURE__ */ new Set();
   const notifyAbortListeners = (reason) => {
     if (!abortListeners.size) return;
@@ -14263,10 +14838,12 @@ function createProxyRequestLifecycle(requestSignal) {
   const abort = (reason = "request_aborted") => {
     const normalizedReason = String(reason || "request_aborted").trim() || "request_aborted";
     if (!abortReason) abortReason = normalizedReason;
-    if (activeFetchController && !activeFetchController.signal.aborted)
+    for (const fetchController of activeFetchControllers.keys()) {
+      if (fetchController.signal.aborted) continue;
       try {
-        activeFetchController.abort(abortReason);
+        fetchController.abort(abortReason);
       } catch {}
+    }
     if (!controller.signal.aborted)
       try {
         controller.abort(abortReason);
@@ -14302,11 +14879,6 @@ function createProxyRequestLifecycle(requestSignal) {
       return () => abortListeners.delete(listener);
     },
     setActiveFetchController(fetchController) {
-      if (activeFetchCleanup) {
-        activeFetchCleanup();
-        activeFetchCleanup = null;
-      }
-      activeFetchController = fetchController || null;
       if (!fetchController) return () => {};
       const relayAbort = () => {
         try {
@@ -14315,24 +14887,21 @@ function createProxyRequestLifecycle(requestSignal) {
       };
       if (abortReason || controller.signal.aborted) relayAbort();
       else controller.signal.addEventListener("abort", relayAbort, { once: true });
-      const cleanup = () => {
+      activeFetchControllers.set(fetchController, relayAbort);
+      return () => {
         controller.signal.removeEventListener("abort", relayAbort);
-        if (activeFetchController === fetchController) activeFetchController = null;
-        if (activeFetchCleanup === cleanup) activeFetchCleanup = null;
+        if (activeFetchControllers.get(fetchController) === relayAbort)
+          activeFetchControllers.delete(fetchController);
       };
-      activeFetchCleanup = cleanup;
-      return cleanup;
     },
     dispose() {
       if (requestAbortCleanup) {
         requestAbortCleanup();
         requestAbortCleanup = null;
       }
-      if (activeFetchCleanup) {
-        const cleanup = activeFetchCleanup;
-        activeFetchCleanup = null;
-        cleanup();
-      } else activeFetchController = null;
+      for (const relayAbort of activeFetchControllers.values())
+        controller.signal.removeEventListener("abort", relayAbort);
+      activeFetchControllers.clear();
       abortListeners.clear();
     },
   };
@@ -14450,17 +15019,18 @@ function buildEntryDirectRangeProbeCacheKey(execution, probeUrl) {
     probeUrl instanceof URL ? probeUrl.toString() : String(probeUrl || ""),
   ].join("\n");
 }
-function readEntryDirectRangeProbeCache(cacheKey) {
-  const entry = cacheState.EntryDirectRangeProbeCache.get(cacheKey);
+function readEntryDirectRangeProbeCache(cacheKey, scope = null) {
+  const cache = getExecutionBindingCacheState(scope).EntryDirectRangeProbeCache;
+  const entry = cache.get(cacheKey);
   if (!entry) return null;
   if (Number(entry.expiresAt) > nowMs()) return entry;
-  cacheState.EntryDirectRangeProbeCache.delete(cacheKey);
+  cache.delete(cacheKey);
   return null;
 }
-function rememberEntryDirectRangeProbe(cacheKey, entry) {
+function rememberEntryDirectRangeProbe(cacheKey, entry, scope = null) {
   const expiresAt = nowMs() + ENTRY_DIRECT_RANGE_PROBE_CACHE_TTL_MS;
   setBoundedMapEntry(
-    cacheState.EntryDirectRangeProbeCache,
+    getExecutionBindingCacheState(scope).EntryDirectRangeProbeCache,
     cacheKey,
     { ...entry, expiresAt },
     ENTRY_DIRECT_RANGE_PROBE_CACHE_MAX,
@@ -14556,6 +15126,8 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         execution.requestTraits,
         execution.startTime,
         execution.finalOrigin,
+        execution.envState || execution.env,
+        execution.playbackRelayTargetUrl instanceof URL,
       );
       if (rateLimitResponse) return rateLimitResponse;
       return await kernel.tryServeMetadataCache(execution);
@@ -14601,7 +15173,10 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
       if (typeof buildFetchOptions !== "function") return null;
       const probeUrl = kernel.resolveEntryDirectTargetUrl(execution, activeTargetBase);
       const probeCacheKey = buildEntryDirectRangeProbeCacheKey(execution, probeUrl);
-      const cachedProbe = readEntryDirectRangeProbeCache(probeCacheKey);
+      const cachedProbe = readEntryDirectRangeProbeCache(
+        probeCacheKey,
+        execution.envState || execution.env,
+      );
       if (cachedProbe) {
         // 命中也只回放上游那次 HEAD 的结果，下发头按本次请求重算，避免复用别的 Origin 的 CORS。
         if (cachedProbe.redirect !== true) return null;
@@ -14656,34 +15231,44 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
           headers: cachedHeaders,
         });
       }
-      /** @type {Response|null} */
-      let probeResponse = null;
-      let releaseProbeFetchController = () => {};
-      const probeLifecycle = createProxyRequestLifecycle(execution?.request?.signal);
-      try {
-        const probeResult = await kernel.performFetchWithTimeout(probeUrl, buildFetchOptions, {
-          method: "HEAD",
-          timeoutMs: execution.upstreamTimeoutMs,
-          requestLifecycle: probeLifecycle,
-        });
-        probeResponse = probeResult.response;
-        releaseProbeFetchController =
-          typeof probeResult.releaseFetchController === "function"
-            ? probeResult.releaseFetchController
-            : () => {};
-      } catch {
-        releaseProbeFetchController();
-        probeLifecycle.dispose();
-        return null;
-      }
+      // 冷缓存时同一播放器会并发几十个 Range 分段请求，每个都各打一次 HEAD；single-flight 让
+      // 它们共享同一次探测。探测不挂在单个请求的 signal 上（结果对所有并发分段都有效），
+      // 只用 upstreamTimeoutMs 兜底。
+      const probeSnapshot = await runSingleFlight(
+        buildSingleFlightKey(["entry_direct_range_probe", probeCacheKey]),
+        async () => {
+          const probeResult = await kernel.performFetchWithTimeout(probeUrl, buildFetchOptions, {
+            method: "HEAD",
+            timeoutMs: execution.upstreamTimeoutMs,
+          });
+          const upstreamResponse = probeResult.response;
+          const snapshot = {
+            status: upstreamResponse.status,
+            statusText: upstreamResponse.statusText,
+            headerEntries: [...upstreamResponse.headers.entries()],
+          };
+          try {
+            upstreamResponse.body?.cancel?.();
+          } catch {}
+          probeResult.releaseFetchController?.();
+          return snapshot;
+        },
+        execution.envState || execution.env,
+      ).catch(() => null);
+      if (!probeSnapshot) return null;
+      // 用快照重建本请求自己的响应：上游 HEAD 响应体不共享给并发请求。
+      const probeResponse = new Response(null, {
+        status: probeSnapshot.status,
+        statusText: probeSnapshot.statusText,
+        headers: new Headers(probeSnapshot.headerEntries),
+      });
       if (!(probeResponse.status >= 300 && probeResponse.status < 400)) {
-        try {
-          probeResponse.body?.cancel?.();
-        } catch {}
-        releaseProbeFetchController();
         // 上游不跳转：缓存这个结论，后续分段请求可以直接走 307，不必再 HEAD 一次。
-        rememberEntryDirectRangeProbe(probeCacheKey, { redirect: false });
-        probeLifecycle.dispose();
+        rememberEntryDirectRangeProbe(
+          probeCacheKey,
+          { redirect: false },
+          execution.envState || execution.env,
+        );
         return null;
       }
       const nextUrl = remapWorkerSelfLoopRedirectUrl(
@@ -14692,14 +15277,7 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         probeUrl,
         execution,
       );
-      if (!nextUrl) {
-        try {
-          probeResponse.body?.cancel?.();
-        } catch {}
-        releaseProbeFetchController();
-        probeLifecycle.dispose();
-        return null;
-      }
+      if (!nextUrl) return null;
       const redirectTargetBase =
         execution.playbackRelayTargetUrl instanceof URL
           ? execution.playbackRelayTargetUrl
@@ -14720,11 +15298,6 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         });
         execution.redirectTrace = redirectTrace;
         execution.defaultOutboundColo = resolveResponseColoCode(probeResponse) || "";
-        try {
-          probeResponse.body?.cancel?.();
-        } catch {}
-        releaseProbeFetchController();
-        probeLifecycle.dispose();
         if (
           kernel.shouldRecordAccessLog(execution, {
             statusCode: 404,
@@ -14796,16 +15369,18 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         decisionReason: String(entryDecision?.reason || entryDecision?.traceLabel || "").trim(),
       });
       // 只在已经确认“上游会跳转且 Location 可解析”时缓存，避免回放一个不可用的跳转。
-      rememberEntryDirectRangeProbe(probeCacheKey, {
-        redirect: true,
-        status: probeResponse.status,
-        statusText: probeResponse.statusText,
-        headerEntries: [...probeResponse.headers.entries()],
-        nextUrl: nextUrl.toString(),
-      });
-      releaseProbeFetchController();
-      probeLifecycle.dispose();
-      return new Response(execution.requestMethod === "HEAD" ? null : probeResponse.body, {
+      rememberEntryDirectRangeProbe(
+        probeCacheKey,
+        {
+          redirect: true,
+          status: probeResponse.status,
+          statusText: probeResponse.statusText,
+          headerEntries: [...probeResponse.headers.entries()],
+          nextUrl: nextUrl.toString(),
+        },
+        execution.envState || execution.env,
+      );
+      return new Response(null, {
         status: probeResponse.status,
         statusText: probeResponse.statusText,
         headers: modifiedHeaders,
@@ -14908,6 +15483,8 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
       const { requestMethod, requestTraits, protocolFallback } = execution;
       const { newHeaders, adminCustomHeaders, preparedBody, preparedBodyMode } = transport;
       const transportTemplate = transport?.transportTemplate || null;
+      // relay 目标由客户端指定，管理员配置的凭据不能发过去。
+      const isClientControlledTarget = execution?.playbackRelayTargetUrl instanceof URL;
       const baseHeaderEntries = Array.isArray(transportTemplate?.baseHeaderEntries)
         ? transportTemplate.baseHeaderEntries
         : [...newHeaders.entries()];
@@ -14955,10 +15532,10 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
           else if (transportRefererOrigin !== targetOrigin)
             headers.set("Referer", `${targetOrigin}${transportRefererPathAndSearch}`);
         }
-        if (isExternalRedirect) {
-          // 跨域重定向默认剥离客户端鉴权，仅保留管理员显式配置的头。
+        if (isExternalRedirect || isClientControlledTarget) {
+          // 跨域重定向默认剥离客户端鉴权；relay 目标由客户端指定，管理员配置的凭据也不能带过去。
           const adminPreservedHeaderEntries = [];
-          if (adminCustomHeaders instanceof Set)
+          if (!isClientControlledTarget && adminCustomHeaders instanceof Set)
             for (const adminHeaderName of adminCustomHeaders) {
               if (adminHeaderName === "cookie") continue;
               const adminHeaderValue = newHeaders.get(adminHeaderName);
@@ -14966,10 +15543,23 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
               adminPreservedHeaderEntries.push([adminHeaderName, adminHeaderValue]);
             }
           stripSensitiveProxyAuthHeaders(headers);
+          // 固定清单之外的私有鉴权头（X-Api-Key、X-Auth-Token、X-Session-Id 等）同样不能出域。
+          for (const headerName of Array.from(headers.keys())) {
+            if (
+              matchPrivateMediaAuthHeaderName(
+                String(headerName || "")
+                  .trim()
+                  .toLowerCase(),
+              )
+            )
+              headers.delete(headerName);
+          }
           headers.delete("Cookie");
-          if (transportTemplate?.adminCookie) headers.set("Cookie", transportTemplate.adminCookie);
-          for (const [adminHeaderName, adminHeaderValue] of adminPreservedHeaderEntries)
-            headers.set(adminHeaderName, adminHeaderValue);
+          if (!isClientControlledTarget && transportTemplate?.adminCookie)
+            headers.set("Cookie", transportTemplate.adminCookie);
+          if (!isClientControlledTarget)
+            for (const [adminHeaderName, adminHeaderValue] of adminPreservedHeaderEntries)
+              headers.set(adminHeaderName, adminHeaderValue);
           if (!adminCustomHasOrigin) headers.delete("Origin");
           if (!adminCustomHasReferer) headers.delete("Referer");
         }
@@ -15230,6 +15820,23 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
         const nextMethod = redirectDecision.nextMethod;
         const nextBodyMode = redirectDecision.nextBodyMode;
         const nextBody = nextBodyMode === "none" ? null : redirectBody;
+        // 跨域媒体跳转：头鉴权无法跟随，把可随查询携带的 token 补到 CDN 地址，避免 Worker 跟随成未鉴权请求。
+        const redirectFetchUrl =
+          !redirectDecision.isSameOriginRedirect &&
+          (execution.requestTraits?.isBigStream === true ||
+            execution.requestTraits?.isManifest === true ||
+            execution.requestTraits?.isSegment === true ||
+            execution.requestTraits?.isSmartStrmMedia === true ||
+            execution.requestTraits?.isImage === true ||
+            execution.requestTraits?.isSubtitle === true)
+            ? appendMediaRedirectAuthToUrl(
+                nextUrl,
+                transport.clientRedirectAuthPolicy ||
+                  transport.newHeaders ||
+                  execution.request.headers,
+                execution.effectiveMediaAuthMode,
+              )
+            : nextUrl;
         try {
           response.body?.cancel?.();
         } catch {}
@@ -15239,7 +15846,7 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
         let redirectUpstream;
         try {
           redirectUpstream = await kernel.fetchAbsoluteWithRetryLoop({
-            absoluteUrl: nextUrl,
+            absoluteUrl: redirectFetchUrl,
             buildFetchOptions,
             fetchOptions: {
               method: nextMethod,
@@ -15418,18 +16025,33 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
       const retryUrl = new URL(upstreamState.finalUrl.toString());
       retryUrl.searchParams.set("SearchTerm", fallbackTitle);
       let retry = null;
+      // 独立 lifecycle：客户端断开时中止这次重试，但不占用主回源 fetch 在请求 lifecycle 里的登记。
+      const retryLifecycle = createProxyRequestLifecycle(execution?.request?.signal);
       try {
         retry = await kernel.performFetchWithTimeout(retryUrl, buildFetchOptions, {
           method: execution.requestMethod,
           timeoutMs: execution.upstreamTimeoutMs,
+          requestLifecycle: retryLifecycle,
         });
       } catch (error) {
         console.warn("TMDB fallback search failed:", error?.message || error);
         return upstreamState;
+      } finally {
+        retryLifecycle.dispose();
       }
       const retryResponse = retry?.response;
-      if (!retryResponse?.ok) return upstreamState;
-      if (!(Number(await readBoundedTotal(retryResponse.clone())) > 0)) return upstreamState;
+      if (!retryResponse?.ok) {
+        try {
+          retryResponse?.body?.cancel?.();
+        } catch {}
+        return upstreamState;
+      }
+      if (!(Number(await readBoundedTotal(retryResponse.clone())) > 0)) {
+        try {
+          retryResponse.body?.cancel?.();
+        } catch {}
+        return upstreamState;
+      }
       conversion.fallbackUsed = true;
       try {
         response.body?.cancel?.();
@@ -15450,17 +16072,6 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
           );
         }
       }
-      const redirectTerminalMode = String(
-        finalUpstreamState.redirectTrace?.terminalMode ||
-          execution?.redirectTrace?.terminalMode ||
-          "",
-      );
-      const shouldPlaybackFallbackRedirect =
-        execution?.playbackAbsoluteFallbackEligible === true &&
-        !finalUpstreamState.directRedirectUrl &&
-        redirectTerminalMode !== "web_proxy_disabled" &&
-        Number(finalUpstreamState.response.status) === 404;
-      if (shouldPlaybackFallbackRedirect) execution.playbackFallback = "relative_307";
       finalUpstreamState = await kernel.applyTmdbEmptyResultFallback(
         execution,
         finalUpstreamState,
@@ -15475,14 +16086,10 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
             finalUpstreamState.redirectTrace || execution.redirectTrace,
           );
       const finalStatus = finalUpstreamState.response.status;
-      const clientVisibleStatus = shouldPlaybackFallbackRedirect
-        ? 307
-        : finalUpstreamState.directRedirectUrl
-          ? Number(finalUpstreamState.redirectTrace?.finalStatus) || finalStatus
-          : finalStatus;
-      const finalStatusText = shouldPlaybackFallbackRedirect
-        ? "Temporary Redirect"
-        : finalUpstreamState.response.statusText;
+      const clientVisibleStatus = finalUpstreamState.directRedirectUrl
+        ? Number(finalUpstreamState.redirectTrace?.finalStatus) || finalStatus
+        : finalStatus;
+      const finalStatusText = finalUpstreamState.response.statusText;
       kernel.markFailoverBusinessSuccess(execution, finalUpstreamState.activeTargetRecord, {
         status: finalStatus,
       });
@@ -15531,16 +16138,12 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
           redirectTrace: finalUpstreamState.redirectTrace || execution.redirectTrace,
         });
       }
-      if (shouldPlaybackFallbackRedirect) {
-        sanitizeSyntheticRedirectHeaders(modifiedHeaders);
-        modifiedHeaders.set("Location", execution.playbackAbsoluteFallbackLocation || "/");
-        modifiedHeaders.set("Cache-Control", "no-store");
-      }
-      const shouldManageProxyBody =
-        !shouldPlaybackFallbackRedirect &&
-        kernel.shouldManageProxyResponseBody(execution, finalUpstreamState);
+      const shouldManageProxyBody = kernel.shouldManageProxyResponseBody(
+        execution,
+        finalUpstreamState,
+      );
       const outboundColo = execution.defaultOutboundColo || "";
-      const accessLogStatus = shouldPlaybackFallbackRedirect ? clientVisibleStatus : finalStatus;
+      const accessLogStatus = finalStatus;
       const accessLogCategory = kernel.classifyProxyLogCategory(execution.requestTraits);
       // 托管响应体的状态码要等流结束才定，这里只按资源类别过滤（statusFinal: false）
       const shouldLogAccess = kernel.shouldRecordAccessLog(
@@ -15592,18 +16195,15 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
               errorDetail,
               detailJson: kernel.buildStructuredLogDetail(
                 execution,
-                { statusCode: shouldPlaybackFallbackRedirect ? clientVisibleStatus : finalStatus },
+                { statusCode: finalStatus },
                 {
                   transport: null,
                   deliveryMode: "proxy",
                   redirectTrace: finalUpstreamState.redirectTrace || execution.redirectTrace,
-                  redirectMode: shouldPlaybackFallbackRedirect
-                    ? "playback_relative_fallback"
-                    : finalUpstreamState.redirectTrace?.terminalMode || "proxied_follow",
+                  redirectMode: finalUpstreamState.redirectTrace?.terminalMode || "proxied_follow",
                   redirectUrl: finalUpstreamState.finalUrl,
-                  decisionReason: shouldPlaybackFallbackRedirect
-                    ? "playback_relative_fallback"
-                    : finalUpstreamState.redirectTrace?.terminalMode || "proxied_follow",
+                  decisionReason:
+                    finalUpstreamState.redirectTrace?.terminalMode || "proxied_follow",
                   protocolFailureReason:
                     finalUpstreamState.protocolFallbackRetry === true ||
                     finalUpstreamState.protocolFallbackRetryFailed === true
@@ -15641,7 +16241,8 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
       if (
         execution.metadataCacheKey &&
         execution.ctx &&
-        finalUpstreamState.response.status === 200
+        (finalUpstreamState.response.status === 200 ||
+          kernel.isCacheableImageMiss(execution.requestTraits, finalUpstreamState.response.status))
       ) {
         const cacheClone = finalUpstreamState.response.clone();
         execution.ctx.waitUntil(
@@ -15683,25 +16284,13 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
           nodeCacheRevision: execution.nodeDerivedCacheRevision,
           entryMode: execution.entryMode,
           identityPartition: execution.metadataCacheIdentityPartition,
+          env: execution.env,
+          envState: execution.envState,
         },
       );
       kernel.maybeScheduleBackgroundFailoverRefresh(execution, finalUpstreamState);
       /** @type {UpgradeableResponse} */
       const upgradeResponse = finalUpstreamState.response;
-      if (shouldPlaybackFallbackRedirect) {
-        try {
-          finalUpstreamState.response.body?.cancel?.();
-        } catch {}
-        try {
-          finalUpstreamState.releaseFetchController?.();
-        } catch {}
-        execution.requestLifecycle?.dispose?.();
-        return new Response(null, {
-          status: clientVisibleStatus,
-          statusText: finalStatusText,
-          headers: modifiedHeaders,
-        });
-      }
       if (finalUpstreamState.response.status === 101 && upgradeResponse.webSocket) {
         try {
           finalUpstreamState.releaseFetchController?.();
@@ -16559,15 +17148,22 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
         buildErrorState: buildProxyErrorState,
       });
     },
+    // 图片 404/410 是稳定的“这张图不存在”，短时负缓存可以省掉客户端每次渲染的上游探测。
+    isCacheableImageMiss(requestTraits, status) {
+      return requestTraits?.isImage === true && (status === 404 || status === 410);
+    },
     buildMetadataCacheStorageResponse(response, requestTraits, options = {}) {
       const cacheHeaders = new Headers(response.headers);
       cacheHeaders.delete("Set-Cookie");
-      if (requestTraits.isImage || requestTraits.isSubtitle)
+      if (requestTraits.isImage || requestTraits.isSubtitle) {
+        const imageMaxAge = kernel.isCacheableImageMiss(requestTraits, response.status)
+          ? IMAGE_MISS_CACHE_TTL_SEC
+          : options.imageCacheMaxAge;
         cacheHeaders.set(
           "Cache-Control",
-          `public, max-age=${Math.max(0, Number(options.imageCacheMaxAge) || 0)}`,
+          `public, max-age=${Math.max(0, Number(imageMaxAge) || 0)}`,
         );
-      else if (requestTraits.isManifest)
+      } else if (requestTraits.isManifest)
         cacheHeaders.set(
           "Cache-Control",
           `public, max-age=${Math.max(0, Number(options.prewarmCacheTtl) || 0)}`,
@@ -16588,7 +17184,9 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
         return false;
       };
       const cache = getDefaultCacheHandle();
-      if (!cache || !cacheKey || !response || response.status !== 200) return drop();
+      const cacheableStatus =
+        response?.status === 200 || kernel.isCacheableImageMiss(requestTraits, response?.status);
+      if (!cache || !cacheKey || !response || !cacheableStatus) return drop();
       if (options.proxiedExternalRedirect === true) return drop();
       if (requestTraits.isManifest && !shouldWorkerCacheMetadataUrl(options.sourceUrl))
         return drop();
@@ -16726,8 +17324,8 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
         getBytes: () => bytes,
       };
     },
-    async runMetadataPrewarmSingleFlight(cacheKey, task) {
-      const tasks = cacheState.MetadataPrewarmTasks;
+    async runMetadataPrewarmSingleFlight(cacheKey, task, scope = null) {
+      const tasks = getExecutionBindingCacheState(scope).MetadataPrewarmTasks;
       const taskKey = cacheKey instanceof Request ? cacheKey.url : String(cacheKey || "");
       if (!taskKey) return { skipped: true, result: null };
       const existing = tasks.get(taskKey);
@@ -16835,53 +17433,62 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
               if (await cache.match(cacheKey)) continue;
             } catch {}
           try {
-            const flight = await kernel.runMetadataPrewarmSingleFlight(cacheKey, async () => {
-              const prewarmOptions = await buildFetchOptions(target.upstreamUrl, { method: "GET" });
-              prewarmOptions.cache = "no-store";
-              const prewarmHeaders = new Headers(prewarmOptions.headers);
-              prewarmHeaders.delete("Range");
-              prewarmHeaders.delete("If-Modified-Since");
-              prewarmHeaders.delete("If-None-Match");
-              prewarmHeaders.set("X-Metadata-Prewarm", "1");
-              prewarmOptions.headers = prewarmHeaders;
-              const controller = new AbortController();
-              prewarmOptions.signal = controller.signal;
-              const timeoutMs = clampIntegerConfig(
-                options.prewarmTimeoutMs,
-                DEFAULT_METADATA_PREWARM_TIMEOUT_MS,
-                250,
-                1e4,
-              );
-              const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-              try {
-                const upstream = await fetchRequest(target.upstreamUrl.toString(), prewarmOptions);
-                if (upstream.status !== 200) {
-                  try {
-                    await upstream.body?.cancel?.();
-                  } catch {}
-                  return { cached: false, bytes: 0 };
-                }
-                const bounded = kernel.buildBudgetedPrewarmResponse(upstream, remainingBytes);
-                if (!bounded) return { cached: false, bytes: 0 };
-                const warmTraits = {
-                  isImage:
-                    EMBY_IMAGE_PATH_REGEX.test(target.proxyPath) ||
-                    IMAGE_FILE_EXTENSION_REGEX.test(target.proxyPath),
-                  isSubtitle: SUBTITLE_EXTENSION_REGEX.test(target.proxyPath),
-                  isManifest: STREAM_MANIFEST_EXTENSION_REGEX.test(target.proxyPath),
-                };
-                const cached = await kernel.storeMetadataCache(
-                  cacheKey,
-                  bounded.response,
-                  warmTraits,
-                  { ...options, sourceUrl: target.upstreamUrl },
+            const flight = await kernel.runMetadataPrewarmSingleFlight(
+              cacheKey,
+              async () => {
+                const prewarmOptions = await buildFetchOptions(target.upstreamUrl, {
+                  method: "GET",
+                });
+                prewarmOptions.cache = "no-store";
+                const prewarmHeaders = new Headers(prewarmOptions.headers);
+                prewarmHeaders.delete("Range");
+                prewarmHeaders.delete("If-Modified-Since");
+                prewarmHeaders.delete("If-None-Match");
+                prewarmHeaders.set("X-Metadata-Prewarm", "1");
+                prewarmOptions.headers = prewarmHeaders;
+                const controller = new AbortController();
+                prewarmOptions.signal = controller.signal;
+                const timeoutMs = clampIntegerConfig(
+                  options.prewarmTimeoutMs,
+                  DEFAULT_METADATA_PREWARM_TIMEOUT_MS,
+                  250,
+                  1e4,
                 );
-                return { cached, bytes: bounded.getBytes() };
-              } finally {
-                clearTimeout(timeoutId);
-                controller.abort();
-              }
-            });
+                const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+                try {
+                  const upstream = await fetchRequest(
+                    target.upstreamUrl.toString(),
+                    prewarmOptions,
+                  );
+                  if (upstream.status !== 200) {
+                    try {
+                      await upstream.body?.cancel?.();
+                    } catch {}
+                    return { cached: false, bytes: 0 };
+                  }
+                  const bounded = kernel.buildBudgetedPrewarmResponse(upstream, remainingBytes);
+                  if (!bounded) return { cached: false, bytes: 0 };
+                  const warmTraits = {
+                    isImage:
+                      EMBY_IMAGE_PATH_REGEX.test(target.proxyPath) ||
+                      IMAGE_FILE_EXTENSION_REGEX.test(target.proxyPath),
+                    isSubtitle: SUBTITLE_EXTENSION_REGEX.test(target.proxyPath),
+                    isManifest: STREAM_MANIFEST_EXTENSION_REGEX.test(target.proxyPath),
+                  };
+                  const cached = await kernel.storeMetadataCache(
+                    cacheKey,
+                    bounded.response,
+                    warmTraits,
+                    { ...options, sourceUrl: target.upstreamUrl },
+                  );
+                  return { cached, bytes: bounded.getBytes() };
+                } finally {
+                  clearTimeout(timeoutId);
+                  controller.abort();
+                }
+              },
+              options.envState || options.env,
+            );
             if (!flight.joined && flight.result)
               remainingBytes = Math.max(0, remainingBytes - (Number(flight.result.bytes) || 0));
           } catch {}
@@ -17470,6 +18077,7 @@ function defineProxyUpstreamFetchMethods(dependencies = {}, kernel = {}) {
               const nextSnapshot = kernel.getFailoverStateSnapshot(
                 state.execution.failoverContext.cacheKey,
                 state.execution.failoverContext.preferredTtlMs,
+                state.execution.envState || state.execution.env,
               );
               retryTargetRecords = kernel.reorderRetryTargetsForFailover(
                 state.execution.failoverContext.originalTargetRecords,
@@ -17508,6 +18116,7 @@ function defineProxyUpstreamFetchMethods(dependencies = {}, kernel = {}) {
                 const nextSnapshot = kernel.getFailoverStateSnapshot(
                   state.execution.failoverContext.cacheKey,
                   state.execution.failoverContext.preferredTtlMs,
+                  state.execution.envState || state.execution.env,
                 );
                 retryTargetRecords = kernel.reorderRetryTargetsForFailover(
                   state.execution.failoverContext.originalTargetRecords,
@@ -17613,15 +18222,49 @@ function buildTmdbConvertedRequestUrl(requestUrl, title, year) {
   else nextUrl.searchParams.delete("Years");
   return nextUrl;
 }
-function readTmdbIsolateCache(cacheKey, now) {
-  const cached = cacheState.TmdbLookupCache.get(cacheKey);
+async function fetchTmdbApiJson(
+  path = "",
+  {
+    readToken = "",
+    apiKey = "",
+    language = "zh-CN",
+    timeoutMs = 5e3,
+    abortReason = "tmdb_timeout",
+  } = {},
+) {
+  const targetUrl = new URL(`https://api.themoviedb.org/3${path}`);
+  targetUrl.searchParams.set("language", language);
+  if (apiKey && !readToken) targetUrl.searchParams.set("api_key", apiKey);
+  const headers = new Headers({ accept: "application/json" });
+  if (readToken) headers.set("Authorization", `Bearer ${readToken}`);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(abortReason), timeoutMs);
+  try {
+    const response = await fetchRequest(targetUrl, { headers, signal: controller.signal });
+    if (!response.ok) return { ok: false, status: response.status, payload: null };
+    const bodyResult = await readResponseTextWithLimit(response, REMOTE_JSON_RESPONSE_MAX_BYTES);
+    if (bodyResult.exceeded) throw new Error("tmdb_response_too_large");
+    const payload = bodyResult.text ? JSON.parse(bodyResult.text) : {};
+    return { ok: true, status: response.status, payload };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+function readTmdbIsolateCache(cacheKey, now, scope = null) {
+  const tmdbCache = getExecutionBindingCacheState(scope).TmdbLookupCache;
+  const cached = tmdbCache.get(cacheKey);
   if (!cached) return null;
   if (Number(cached.expiresAt) > now) return cached;
-  cacheState.TmdbLookupCache.delete(cacheKey);
+  tmdbCache.delete(cacheKey);
   return null;
 }
-function writeTmdbIsolateCache(cacheKey, entry) {
-  setBoundedMapEntry(cacheState.TmdbLookupCache, cacheKey, entry, TMDB_LOOKUP_CACHE_MAX);
+function writeTmdbIsolateCache(cacheKey, entry, scope = null) {
+  setBoundedMapEntry(
+    getExecutionBindingCacheState(scope).TmdbLookupCache,
+    cacheKey,
+    entry,
+    TMDB_LOOKUP_CACHE_MAX,
+  );
 }
 async function resolveTmdbConversion(requestUrl, env = {}, config = {}) {
   const providerId = requestUrl?.searchParams?.get?.("AnyProviderIdEquals");
@@ -17637,12 +18280,13 @@ async function resolveTmdbConversion(requestUrl, env = {}, config = {}) {
   if (!readToken && !apiKey) return null;
   // 账号设置凭证是整组生效的：只在面板填了任意一项，env 凭证就被整体忽略。
   // 每个 isolate 只显式记录一次，避免 env 凭证静默失效而无人察觉，也避免逐请求刷屏。
+  const envExecutionState = getExecutionBindingCacheState(env);
   if (
     useConfigCredentials &&
     (envReadToken || envApiKey) &&
-    runtimeState.TmdbCredentialOverrideWarned !== true
+    envExecutionState.TmdbCredentialOverrideWarned !== true
   ) {
-    runtimeState.TmdbCredentialOverrideWarned = true;
+    envExecutionState.TmdbCredentialOverrideWarned = true;
     logRuntimeFailure(
       "tmdb.credentials_override",
       "account settings TMDB credentials override TMDB_* environment variables",
@@ -17673,61 +18317,66 @@ async function resolveTmdbConversion(requestUrl, env = {}, config = {}) {
       fallbackTitle: String(entry.fallbackTitle || "").trim(),
     },
   });
-  const isolated = readTmdbIsolateCache(cacheKey, nowMs());
+  const isolated = readTmdbIsolateCache(cacheKey, nowMs(), envExecutionState);
   if (isolated) {
     if (isolated.failed === true) return null;
     return buildResult(isolated, "hit");
   }
   const rememberLookupFailure = () =>
-    writeTmdbIsolateCache(cacheKey, {
-      failed: true,
-      expiresAt: nowMs() + TMDB_LOOKUP_FAILURE_TTL_MS,
-    });
+    writeTmdbIsolateCache(
+      cacheKey,
+      {
+        failed: true,
+        expiresAt: nowMs() + TMDB_LOOKUP_FAILURE_TTL_MS,
+      },
+      envExecutionState,
+    );
   // 并发命中同一个（语言, 类型, id）时只打一次 TMDB：缓存写入发生在 await 之后，
   // 没有单飞保护时一批同时到达的请求会各打一次，还各自扛满 5 秒超时。
-  const entry = await runSingleFlight(buildSingleFlightKey(["tmdb", cacheKey]), async () => {
-    const tmdbUrl = new URL(`https://api.themoviedb.org/3/${mediaType}/${tmdbMatch[1]}`);
-    tmdbUrl.searchParams.set("language", language);
-    if (apiKey && !readToken) tmdbUrl.searchParams.set("api_key", apiKey);
-    const headers = new Headers({ accept: "application/json" });
-    if (readToken) headers.set("Authorization", `Bearer ${readToken}`);
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort("tmdb_timeout"), 5e3);
-    try {
-      const response = await fetch(tmdbUrl, { headers, signal: controller.signal });
-      if (!response.ok) {
-        console.warn(`TMDB ${mediaType} lookup failed: ${response.status}`);
+  const entry = await runSingleFlight(
+    buildSingleFlightKey(["tmdb", cacheKey]),
+    async () => {
+      try {
+        const result = await fetchTmdbApiJson(`/${mediaType}/${tmdbMatch[1]}`, {
+          readToken,
+          apiKey,
+          language,
+          timeoutMs: 5e3,
+          abortReason: "tmdb_timeout",
+        });
+        if (!result.ok) {
+          console.warn(`TMDB ${mediaType} lookup failed: ${result.status}`);
+          rememberLookupFailure();
+          return null;
+        }
+        const payload = result.payload;
+        const title = String(isMovie ? payload?.title || "" : payload?.name || "").trim();
+        const originalTitle = String(
+          isMovie ? payload?.original_title || "" : payload?.original_name || "",
+        ).trim();
+        const year = String(
+          isMovie ? payload?.release_date || "" : payload?.first_air_date || "",
+        ).slice(0, 4);
+        if (!title) {
+          rememberLookupFailure();
+          return null;
+        }
+        const resolved = {
+          title,
+          year,
+          fallbackTitle: originalTitle && originalTitle !== title ? originalTitle : "",
+          expiresAt: nowMs() + TMDB_LOOKUP_CACHE_TTL_MS,
+        };
+        writeTmdbIsolateCache(cacheKey, resolved, envExecutionState);
+        return resolved;
+      } catch (error) {
+        console.warn("TMDB request conversion failed:", error?.message || error);
         rememberLookupFailure();
         return null;
       }
-      const payload = await response.json();
-      const title = String(isMovie ? payload?.title || "" : payload?.name || "").trim();
-      const originalTitle = String(
-        isMovie ? payload?.original_title || "" : payload?.original_name || "",
-      ).trim();
-      const year = String(
-        isMovie ? payload?.release_date || "" : payload?.first_air_date || "",
-      ).slice(0, 4);
-      if (!title) {
-        rememberLookupFailure();
-        return null;
-      }
-      const resolved = {
-        title,
-        year,
-        fallbackTitle: originalTitle && originalTitle !== title ? originalTitle : "",
-        expiresAt: nowMs() + TMDB_LOOKUP_CACHE_TTL_MS,
-      };
-      writeTmdbIsolateCache(cacheKey, resolved);
-      return resolved;
-    } catch (error) {
-      console.warn("TMDB request conversion failed:", error?.message || error);
-      rememberLookupFailure();
-      return null;
-    } finally {
-      clearTimeout(timeoutId);
-    }
-  });
+    },
+    envExecutionState.SingleFlightTasks,
+  );
   return entry ? buildResult(entry, "miss") : null;
 }
 async function convertTmdbRequestFromUrl(requestUrl, env = {}, config = {}) {
@@ -17737,17 +18386,27 @@ async function convertTmdbRequestFromUrl(requestUrl, env = {}, config = {}) {
 //#region worker/features/proxy/playback/execution-cache-methods.js
 function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
   const { CacheManager } = dependencies;
-  const playbackInfoCacheStore = new PlaybackInfoCacheStore({
-    entries: cacheState.PlaybackInfoResponseCache,
-    now: nowMs,
-    maxEntries: Config.Defaults.PlaybackInfoCacheMax,
-    maxEntryBytes: DEFAULT_PLAYBACK_INFO_CACHE_ENTRY_MAX_BYTES,
-    maxTotalBytes: DEFAULT_PLAYBACK_INFO_CACHE_TOTAL_MAX_BYTES,
-  });
+  const playbackInfoStoresByEnvState = /* @__PURE__ */ new WeakMap();
+  const getPlaybackInfoCacheStore = (scope = null) => {
+    const envState = getExecutionBindingCacheState(scope);
+    let store = playbackInfoStoresByEnvState.get(envState);
+    if (!store) {
+      store = new PlaybackInfoCacheStore({
+        entries: envState.PlaybackInfoResponseCache,
+        now: nowMs,
+        maxEntries: Config.Defaults.PlaybackInfoCacheMax,
+        maxEntryBytes: DEFAULT_PLAYBACK_INFO_CACHE_ENTRY_MAX_BYTES,
+        maxTotalBytes: DEFAULT_PLAYBACK_INFO_CACHE_TOTAL_MAX_BYTES,
+      });
+      playbackInfoStoresByEnvState.set(envState, store);
+    }
+    return store;
+  };
   return {
     async prepareExecutionContext(request, node, path, name, key, env, ctx, options = {}) {
       const startTime = Date.now();
       const requestMethod = request.method;
+      const envState = getExecutionBindingCacheState(env);
       CacheManager.maybeCleanup(env);
       if (!node || !node.target)
         return {
@@ -17814,9 +18473,6 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
             headers: applySecurityHeaders(new Headers(dynamicCors)),
           }),
         };
-      const playbackAbsoluteFallbackEligible =
-        rawRequestUrl.searchParams.has("__pb_abs") &&
-        (!!playbackRelay || isPlaybackInfoMediaProxyPath(rawProxyPath));
       let requestUrl = rawRequestUrl;
       const proxyPath = playbackRelay?.visibleProxyPath || rawProxyPath;
       const playbackRelayTargetPath =
@@ -17826,7 +18482,7 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
         (playbackRelayTargetPath && isEmbyWebProxyPath(playbackRelayTargetPath))
       )
         return { invalidResponse: buildEmbyWebProxyDisabledResponse(requestMethod, dynamicCors) };
-      if (playbackRelay || playbackAbsoluteFallbackEligible) requestUrl = new URL(rawRequestUrl);
+      if (playbackRelay) requestUrl = new URL(rawRequestUrl);
       if (playbackRelay) {
         requestUrl.searchParams.delete(PLAYBACK_RELAY_QUERY_PARAM);
         const visibleUrl = buildAbsoluteProxyUrl(rawRequestUrl, name, key, proxyPath, {
@@ -17835,8 +18491,6 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
         });
         requestUrl.pathname = visibleUrl.pathname;
       }
-      if (playbackAbsoluteFallbackEligible)
-        requestUrl.searchParams.delete(PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM);
       let tmdbConversion = null;
       if (
         node.tmdbAggregationEnabled === true &&
@@ -17955,7 +18609,8 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
         86400;
       const enableH3 = protocolProfile.enableH3 === true;
       const forceH1 = protocolProfile.forceH1 === true;
-      const playbackInfoCacheEnabled = currentConfig.playbackInfoCacheEnabled !== false;
+      const playbackInfoCacheEnabled =
+        !playbackRelay && currentConfig.playbackInfoCacheEnabled !== false;
       const playbackInfoCacheTtlSec = clampIntegerConfig(
         currentConfig.playbackInfoCacheTtlSec,
         DEFAULT_PLAYBACK_INFO_CACHE_TTL_SEC,
@@ -17973,17 +18628,19 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
       const effectiveMediaAuthMode = resolveEffectiveNodeMediaAuthMode(node, currentConfig);
       const nodeDerivedCacheRevision =
         String(options.nodeCacheRevision || "").trim() || buildNodeDerivedCacheRevision(name, node);
-      const metadataCacheIdentityPartition = requestTraits.isMetadataCacheable
+      // relay 目标由客户端指定，不能把外域响应写进节点的 metadata 缓存。
+      const metadataCacheEligible = requestTraits.isMetadataCacheable && !playbackRelay;
+      const metadataCacheIdentityPartition = metadataCacheEligible
         ? await buildWorkerMetadataCacheIdentityPartition(request)
         : "";
-      const metadataCachePolicyRevision = requestTraits.isMetadataCacheable
+      const metadataCachePolicyRevision = metadataCacheEligible
         ? buildWorkerMetadataCachePolicyRevision(proxyPath, {
             imageCacheMaxAge,
             prewarmCacheTtl: requestTraits.prewarmCacheTtl,
           })
         : "";
       const metadataCacheKey =
-        requestTraits.isMetadataCacheable && shouldWorkerCacheMetadataUrl(requestUrl)
+        metadataCacheEligible && shouldWorkerCacheMetadataUrl(requestUrl)
           ? buildCanonicalWorkerMetadataCacheKey(requestUrl, name, key, proxyPath, {
               search: requestUrl.search,
               nodeCacheRevision: nodeDerivedCacheRevision,
@@ -18017,6 +18674,7 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
         nodeKey: key,
         entryMode: resolvedEntryMode,
         env,
+        envState,
         ctx,
         startTime,
         currentConfig,
@@ -18071,16 +18729,10 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
               ? "passthrough"
               : ""
             : "",
-        playbackAbsoluteFallbackEligible,
-        playbackAbsoluteFallbackLocation: playbackAbsoluteFallbackEligible
-          ? buildPlaybackAbsoluteFallbackRelativeLocation(rawProxyPath, rawRequestUrl)
-          : "",
-        playbackUrlMode: playbackAbsoluteFallbackEligible
-          ? "absolute"
-          : requestTraits.isPlaybackInfoRequest === true && effectivePlaybackInfoMode === "rewrite"
+        playbackUrlMode:
+          requestTraits.isPlaybackInfoRequest === true && effectivePlaybackInfoMode === "rewrite"
             ? String(playbackInfoRewriteUrlMode || "relative")
             : "",
-        playbackFallback: playbackAbsoluteFallbackEligible ? "none" : "",
         playbackPathFix,
         rewritePlaybackEntry,
         playbackRelayTargetUrl:
@@ -18111,8 +18763,8 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
         redirectTrace: null,
       };
     },
-    cleanupPlaybackInfoResponseCache(now = nowMs()) {
-      playbackInfoCacheStore.cleanup(now);
+    cleanupPlaybackInfoResponseCache(now = nowMs(), scope = null) {
+      getPlaybackInfoCacheStore(scope).cleanup(now);
     },
     buildPlaybackInfoAuthSignature(execution, transport = null) {
       const requestUrl = execution?.requestUrl instanceof URL ? execution.requestUrl : null;
@@ -18196,20 +18848,26 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
       if (!cacheKey) return false;
       if (!isPlaybackInfoRepresentation(representation) || representation.response !== response)
         return false;
-      return playbackInfoCacheStore.set(cacheKey, representation, {
-        nodeName: String(execution?.nodeName || "")
-          .trim()
-          .toLowerCase(),
-        nodeRevision: String(execution?.nodeDerivedCacheRevision || "").trim(),
-        playbackInfoRewrite: String(execution?.playbackInfoRewrite || "").trim(),
-        ttlMs: Math.max(0, Number(execution?.playbackInfoCacheTtlSec) || 0) * 1e3,
-      });
+      return getPlaybackInfoCacheStore(execution?.envState || execution?.env).set(
+        cacheKey,
+        representation,
+        {
+          nodeName: String(execution?.nodeName || "")
+            .trim()
+            .toLowerCase(),
+          nodeRevision: String(execution?.nodeDerivedCacheRevision || "").trim(),
+          playbackInfoRewrite: String(execution?.playbackInfoRewrite || "").trim(),
+          ttlMs: Math.max(0, Number(execution?.playbackInfoCacheTtlSec) || 0) * 1e3,
+        },
+      );
     },
     async tryServePlaybackInfoResponseCache(execution, transport = null) {
       if (execution?.requestTraits?.isPlaybackInfoRequest !== true) return null;
       const cacheKey = kernel.buildPlaybackInfoCacheKey(execution, transport);
       if (!cacheKey) return null;
-      const cachedResult = playbackInfoCacheStore.get(cacheKey);
+      const cachedResult = getPlaybackInfoCacheStore(execution?.envState || execution?.env).get(
+        cacheKey,
+      );
       if (!cachedResult) {
         execution.playbackInfoCacheState =
           execution.playbackInfoCacheState === "skip" ? "skip" : "miss";
@@ -18423,9 +19081,10 @@ function definePlaybackSessionControlMethods(dependencies = {}, kernel = {}) {
 //#endregion
 //#region worker/features/proxy/playback/progress-relay-methods.js
 function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
+  const playbackRelayEntryEnvStates = /* @__PURE__ */ new WeakMap();
   return {
-    buildPlaybackProgressRelayEntry(intervalMs = 0, waitUntilCtx = null) {
-      return {
+    buildPlaybackProgressRelayEntry(intervalMs = 0, waitUntilCtx = null, scope = null) {
+      const entry = {
         lastForwardAt: 0,
         lastTouchedAt: nowMs(),
         intervalMs: Math.max(0, Number(intervalMs) || 0),
@@ -18441,6 +19100,8 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
         terminalAt: 0,
         terminalTombstoneUntil: 0,
       };
+      if (scope) playbackRelayEntryEnvStates.set(entry, getExecutionBindingCacheState(scope));
+      return entry;
     },
     getPlaybackProgressRelayTerminalTtlMs(intervalMs = 0) {
       return Math.max(600 * 1e3, Math.max(1, Number(intervalMs) || 0) * 20);
@@ -18456,12 +19117,14 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       return Number(entry.terminalTombstoneUntil || 0) > now;
     },
     markPlaybackProgressRelayStopped(sessionKey, execution) {
-      const relayMap = cacheState.PlaybackProgressRelay;
+      const envState = getExecutionBindingCacheState(execution?.envState || execution?.env || null);
+      const relayMap = envState.PlaybackProgressRelay;
       if (!(relayMap instanceof Map) || !sessionKey) return null;
       const intervalMs = Math.max(0, Number(execution?.videoProgressForwardIntervalSec) || 0) * 1e3;
       const entry =
         relayMap.get(sessionKey) ||
-        kernel.buildPlaybackProgressRelayEntry(intervalMs, execution?.ctx || null);
+        kernel.buildPlaybackProgressRelayEntry(intervalMs, execution?.ctx || null, envState);
+      playbackRelayEntryEnvStates.set(entry, envState);
       const stoppedAt = nowMs();
       entry.intervalMs = intervalMs > 0 ? intervalMs : Math.max(0, Number(entry.intervalMs) || 0);
       entry.waitUntilCtx = execution?.ctx || entry.waitUntilCtx || null;
@@ -18483,14 +19146,15 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       entry.terminalTombstoneUntil =
         stoppedAt + kernel.getPlaybackProgressRelayTerminalTtlMs(entry.intervalMs);
       entry.lastTouchedAt = stoppedAt;
-      if (!setBoundedPlaybackProgressRelayEntry(sessionKey, entry)) {
+      if (!setBoundedPlaybackProgressRelayEntry(sessionKey, entry, envState)) {
         releasePlaybackProgressRelayEntry(entry);
         return null;
       }
       return entry;
     },
-    cleanupPlaybackProgressRelay(now = nowMs()) {
-      const relayMap = cacheState.PlaybackProgressRelay;
+    cleanupPlaybackProgressRelay(now = nowMs(), scope = null) {
+      const envState = getExecutionBindingCacheState(scope);
+      const relayMap = envState.PlaybackProgressRelay;
       if (!(relayMap instanceof Map) || relayMap.size <= 0) return;
       const staleWindowMs = Math.max(
         3e4,
@@ -18502,11 +19166,11 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
         const terminalTombstoneUntil = Number(entry?.terminalTombstoneUntil || 0) || 0;
         if (terminalTombstoneUntil > 0) {
           if (!hasPending && terminalTombstoneUntil <= now)
-            deletePlaybackProgressRelayEntry(sessionKey);
+            deletePlaybackProgressRelayEntry(sessionKey, envState);
           continue;
         }
         if (!hasPending && touchedAt > 0 && touchedAt + staleWindowMs <= now)
-          deletePlaybackProgressRelayEntry(sessionKey);
+          deletePlaybackProgressRelayEntry(sessionKey, envState);
       }
       const maxEntries = Math.max(1, Number(Config.Defaults.VideoProgressForwardSessionMax) || 1);
       while (relayMap.size > maxEntries) {
@@ -18517,7 +19181,7 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
             break;
           }
         if (!oldestKey) break;
-        deletePlaybackProgressRelayEntry(oldestKey);
+        deletePlaybackProgressRelayEntry(oldestKey, envState);
       }
     },
     buildPlaybackProgressSnapshot(execution, transport, buildFetchOptions, targetRecord) {
@@ -18554,13 +19218,17 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
         upstreamTimeoutMs: execution.upstreamTimeoutMs,
       };
     },
-    schedulePlaybackProgressRelayFlush(sessionKey, entry) {
+    schedulePlaybackProgressRelayFlush(sessionKey, entry, scope = null) {
       if (
         !entry?.pendingSnapshot ||
         entry?.scheduledFlushAt > 0 ||
         kernel.isPlaybackProgressRelayTerminal(entry)
       )
         return;
+      const envState = getExecutionBindingCacheState(
+        scope || playbackRelayEntryEnvStates.get(entry) || null,
+      );
+      playbackRelayEntryEnvStates.set(entry, envState);
       const intervalMs = Math.max(0, Number(entry.intervalMs) || 0);
       if (intervalMs <= 0) return;
       const dueAt = Math.max(nowMs(), Number(entry.lastForwardAt) || 0) + intervalMs;
@@ -18569,7 +19237,7 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       const delay = createCancelableDelay(Math.max(0, dueAt - nowMs()));
       const waitPromise = (async () => {
         if (!(await delay.promise)) return;
-        const currentEntry = cacheState.PlaybackProgressRelay.get(sessionKey);
+        const currentEntry = envState.PlaybackProgressRelay.get(sessionKey);
         if (
           !currentEntry ||
           currentEntry !== entry ||
@@ -18580,6 +19248,7 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
         await kernel.flushPlaybackProgressRelayEntry(sessionKey, {
           background: true,
           attachToCtx: false,
+          scope: envState,
         });
       })().finally(() => {
         if (entry.scheduledPromise !== waitPromise) return;
@@ -18617,7 +19286,8 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       return upstream.response;
     },
     async flushPlaybackProgressRelayEntry(sessionKey, options = {}) {
-      const relayMap = cacheState.PlaybackProgressRelay;
+      const envState = getExecutionBindingCacheState(options.scope || null);
+      const relayMap = envState.PlaybackProgressRelay;
       const entry = relayMap.get(sessionKey);
       if (!entry) return false;
       if (kernel.isPlaybackProgressRelayTerminal(entry)) return false;
@@ -18656,7 +19326,7 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
             currentEntry.activeFlushPromise = null;
             currentEntry.lastTouchedAt = nowMs();
             if (currentEntry.pendingSnapshot)
-              kernel.schedulePlaybackProgressRelayFlush(sessionKey, currentEntry);
+              kernel.schedulePlaybackProgressRelayFlush(sessionKey, currentEntry, envState);
           }
         }
       })();
@@ -18668,7 +19338,8 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
     async flushPlaybackProgressBeforeStopped(execution) {
       const sessionKey = String(execution?.progressForwardSessionKey || "").trim();
       if (!sessionKey) return false;
-      const entry = cacheState.PlaybackProgressRelay.get(sessionKey);
+      const envState = getExecutionBindingCacheState(execution?.envState || execution?.env || null);
+      const entry = envState.PlaybackProgressRelay.get(sessionKey);
       if (!entry) return false;
       if (entry.activeFlushPromise)
         try {
@@ -18684,6 +19355,7 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       return await kernel.flushPlaybackProgressRelayEntry(sessionKey, {
         background: false,
         attachToCtx: false,
+        scope: envState,
       });
     },
     buildPlaybackProgressThrottleResponse(execution) {
@@ -18742,23 +19414,29 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
         execution.progressForwardMode = "parse_bypass";
         return null;
       }
+      const envState = getExecutionBindingCacheState(execution?.envState || execution?.env || null);
+      const relayMap = envState.PlaybackProgressRelay;
       if (execution.requestTraits.isPlaybackStartedRequest === true) {
         execution.progressForwardMode = "started_passthrough";
         if (execution.progressForwardSessionKey) {
           await kernel.flushPlaybackProgressBeforeStopped(execution);
-          const entry = cacheState.PlaybackProgressRelay.get(execution.progressForwardSessionKey);
+          const entry = relayMap.get(execution.progressForwardSessionKey);
           if (entry?.pendingSnapshot) {
             entry.terminalState = "";
             entry.terminalAt = 0;
             entry.terminalTombstoneUntil = 0;
-            kernel.schedulePlaybackProgressRelayFlush(execution.progressForwardSessionKey, entry);
-          } else deletePlaybackProgressRelayEntry(execution.progressForwardSessionKey);
+            kernel.schedulePlaybackProgressRelayFlush(
+              execution.progressForwardSessionKey,
+              entry,
+              envState,
+            );
+          } else deletePlaybackProgressRelayEntry(execution.progressForwardSessionKey, envState);
         }
         return null;
       }
       if (execution.requestTraits.isPlaybackStoppedRequest === true) {
         const flushed = await kernel.flushPlaybackProgressBeforeStopped(execution);
-        const entry = cacheState.PlaybackProgressRelay.get(execution.progressForwardSessionKey);
+        const entry = relayMap.get(execution.progressForwardSessionKey);
         if (entry?.pendingSnapshot) {
           execution.progressForwardMode = "stopped_flush_retry";
           return null;
@@ -18767,7 +19445,7 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
         if (execution.progressForwardSessionKey) {
           if (execution.progressForwardHasPlaySessionId)
             kernel.markPlaybackProgressRelayStopped(execution.progressForwardSessionKey, execution);
-          else deletePlaybackProgressRelayEntry(execution.progressForwardSessionKey);
+          else deletePlaybackProgressRelayEntry(execution.progressForwardSessionKey, envState);
         }
         return null;
       }
@@ -18785,14 +19463,18 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
         execution.progressForwardMode = "unbuffered_bypass";
         return null;
       }
-      const relayMap = cacheState.PlaybackProgressRelay;
-      kernel.cleanupPlaybackProgressRelay();
+      kernel.cleanupPlaybackProgressRelay(nowMs(), envState);
       const sessionKey =
         execution.progressForwardSessionKey ||
         `fallback:${execution.clientIp}:${execution.proxyPath}`;
       let relayEntry = relayMap.get(sessionKey);
       if (!relayEntry)
-        relayEntry = kernel.buildPlaybackProgressRelayEntry(intervalSec * 1e3, execution.ctx);
+        relayEntry = kernel.buildPlaybackProgressRelayEntry(
+          intervalSec * 1e3,
+          execution.ctx,
+          envState,
+        );
+      else playbackRelayEntryEnvStates.set(relayEntry, envState);
       relayEntry.intervalMs = intervalSec * 1e3;
       relayEntry.waitUntilCtx = execution.ctx;
       relayEntry.nodeName = String(execution.nodeName || "")
@@ -18808,7 +19490,7 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       relayEntry.terminalState = "";
       relayEntry.terminalAt = 0;
       relayEntry.terminalTombstoneUntil = 0;
-      if (!setBoundedPlaybackProgressRelayEntry(sessionKey, relayEntry)) {
+      if (!setBoundedPlaybackProgressRelayEntry(sessionKey, relayEntry, envState)) {
         releasePlaybackProgressRelayEntry(relayEntry);
         execution.progressForwardMode = "capacity_bypass";
         return null;
@@ -18837,7 +19519,7 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       relayEntry.pendingSnapshot = snapshot;
       relayEntry.lastTouchedAt = now;
       execution.progressForwardMode = "throttled_204";
-      kernel.schedulePlaybackProgressRelayFlush(sessionKey, relayEntry);
+      kernel.schedulePlaybackProgressRelayFlush(sessionKey, relayEntry, envState);
       return kernel.buildPlaybackProgressThrottleResponse(execution);
     },
   };
@@ -19198,22 +19880,32 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
         });
       return null;
     },
-    applyRateLimit(currentConfig, clientIp, requestTraits, startTime, finalOrigin) {
+    applyRateLimit(
+      currentConfig,
+      clientIp,
+      requestTraits,
+      startTime,
+      finalOrigin,
+      scope = null,
+      forceRateLimit = false,
+    ) {
       const rpmLimit = parseInt(currentConfig.rateLimitRpm) || 0;
-      if (!(rpmLimit > 0 && requestTraits.isPlaybackCriticalRequest !== true)) return null;
-      let rlData = runtimeState.RateLimitCache.get(clientIp);
+      if (
+        !(
+          rpmLimit > 0 &&
+          (requestTraits.isPlaybackCriticalRequest !== true || forceRateLimit === true)
+        )
+      )
+        return null;
+      const rateLimitCache = getExecutionBindingCacheState(scope).RateLimitCache;
+      let rlData = rateLimitCache.get(clientIp);
       if (!rlData || startTime > rlData.resetAt)
         rlData = {
           count: 0,
           resetAt: startTime + 6e4,
         };
       rlData.count += 1;
-      setBoundedMapEntry(
-        runtimeState.RateLimitCache,
-        clientIp,
-        rlData,
-        Config.Defaults.RateLimitCacheMax,
-      );
+      setBoundedMapEntry(rateLimitCache, clientIp, rlData, Config.Defaults.RateLimitCacheMax);
       if (rlData.count > rpmLimit)
         return new Response("Rate Limit Exceeded", {
           status: 429,
@@ -19367,10 +20059,11 @@ function defineProxyFailoverStateMethods(dependencies = {}, kernel = {}) {
     getOrCreateFailoverStateEntry(
       cacheKey,
       preferredTtlMs = DEFAULT_HEDGE_PREFERRED_TTL_SEC * 1e3,
+      scope = null,
     ) {
       const key = String(cacheKey || "").trim();
       if (!key) return null;
-      const cache = cacheState.ProxyFailoverStateCache;
+      const cache = getExecutionBindingCacheState(scope).ProxyFailoverStateCache;
       let entry = cache.get(key);
       if (!entry || typeof entry !== "object")
         entry = {
@@ -19384,10 +20077,14 @@ function defineProxyFailoverStateMethods(dependencies = {}, kernel = {}) {
       setBoundedMapEntry(cache, key, nextEntry, DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_MAX);
       return nextEntry;
     },
-    getFailoverStateSnapshot(cacheKey, preferredTtlMs = DEFAULT_HEDGE_PREFERRED_TTL_SEC * 1e3) {
+    getFailoverStateSnapshot(
+      cacheKey,
+      preferredTtlMs = DEFAULT_HEDGE_PREFERRED_TTL_SEC * 1e3,
+      scope = null,
+    ) {
       const key = String(cacheKey || "").trim();
       if (!key) return null;
-      const cache = cacheState.ProxyFailoverStateCache;
+      const cache = getExecutionBindingCacheState(scope).ProxyFailoverStateCache;
       const existingEntry = cache.get(key);
       if (!existingEntry) return null;
       const entry = kernel.pruneFailoverStateEntry(existingEntry, preferredTtlMs, nowMs());
@@ -19423,8 +20120,13 @@ function defineProxyFailoverStateMethods(dependencies = {}, kernel = {}) {
           ? execution.failoverContext
           : null;
       const telemetry = kernel.ensureFailoverTelemetry(execution);
+      const failoverScope = execution?.envState || execution?.env || null;
       const snapshot = failoverContext?.cacheKey
-        ? kernel.getFailoverStateSnapshot(failoverContext.cacheKey, failoverContext.preferredTtlMs)
+        ? kernel.getFailoverStateSnapshot(
+            failoverContext.cacheKey,
+            failoverContext.preferredTtlMs,
+            failoverScope,
+          )
         : null;
       return {
         enabled: failoverContext?.enabled === true,
@@ -19514,8 +20216,9 @@ function defineProxyFailoverStateMethods(dependencies = {}, kernel = {}) {
         orderedTargetSignature,
         execution?.nodeDerivedCacheRevision,
       );
+      const failoverScope = execution?.envState || execution?.env || null;
       const snapshot = eligibility.eligible
-        ? kernel.getFailoverStateSnapshot(cacheKey, preferredTtlMs)
+        ? kernel.getFailoverStateSnapshot(cacheKey, preferredTtlMs, failoverScope)
         : null;
       const retryTargetRecords = eligibility.eligible
         ? kernel.reorderRetryTargetsForFailover(targetRecords, snapshot)
@@ -19593,10 +20296,13 @@ function defineProxyFailoverStateMethods(dependencies = {}, kernel = {}) {
       if (!failoverContext?.eligible) return;
       const targetKey = buildTargetRecordKey(targetRecord);
       if (!targetKey) return;
+      const failoverScope = execution?.envState || execution?.env || null;
+      const envState = getExecutionBindingCacheState(failoverScope);
       const telemetry = kernel.ensureFailoverTelemetry(execution);
       const entry = kernel.getOrCreateFailoverStateEntry(
         failoverContext.cacheKey,
         failoverContext.preferredTtlMs,
+        envState,
       );
       if (!entry) return;
       entry.failingTargets.set(targetKey, nowMs() + failoverContext.failureCooldownMs);
@@ -19605,7 +20311,7 @@ function defineProxyFailoverStateMethods(dependencies = {}, kernel = {}) {
         entry.preferredTargetExpiresAt = 0;
       }
       setBoundedMapEntry(
-        cacheState.ProxyFailoverStateCache,
+        envState.ProxyFailoverStateCache,
         failoverContext.cacheKey,
         entry,
         DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_MAX,
@@ -19631,17 +20337,20 @@ function defineProxyFailoverStateMethods(dependencies = {}, kernel = {}) {
         return;
       const targetKey = buildTargetRecordKey(targetRecord);
       if (!targetKey) return;
+      const failoverScope = execution?.envState || execution?.env || null;
+      const envState = getExecutionBindingCacheState(failoverScope);
       const telemetry = kernel.ensureFailoverTelemetry(execution);
       const entry = kernel.getOrCreateFailoverStateEntry(
         failoverContext.cacheKey,
         failoverContext.preferredTtlMs,
+        envState,
       );
       if (!entry) return;
       entry.failingTargets.delete(targetKey);
       entry.preferredTargetKey = targetKey;
       entry.preferredTargetExpiresAt = nowMs() + failoverContext.preferredTtlMs;
       setBoundedMapEntry(
-        cacheState.ProxyFailoverStateCache,
+        envState.ProxyFailoverStateCache,
         failoverContext.cacheKey,
         entry,
         DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_MAX,
@@ -19653,9 +20362,11 @@ function defineProxyFailoverStateMethods(dependencies = {}, kernel = {}) {
     getFailoverProbeCandidates(execution, options = {}) {
       const failoverContext = execution?.failoverContext;
       if (!failoverContext?.eligible) return [];
+      const failoverScope = execution?.envState || execution?.env || null;
       const snapshot = kernel.getFailoverStateSnapshot(
         failoverContext.cacheKey,
         failoverContext.preferredTtlMs,
+        failoverScope,
       );
       const orderedRecords = kernel.reorderRetryTargetsForFailover(
         failoverContext.originalTargetRecords,
@@ -19695,11 +20406,9 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
       parentSignal = null,
       userAgentOverride = null,
     ) {
-      const linked = createLinkedAbortController([
-        execution?.request?.signal,
-        execution?.requestLifecycle?.signal,
-        parentSignal,
-      ]);
+      // 探测任务是 isolate 级共享的（join 同一个 inFlightProbe），不能挂在某一个客户端的
+      // request.signal 上：那个客户端断开会连带掐断其他客户端正在等的探测。
+      const linked = createLinkedAbortController([parentSignal]);
       let timeoutId = null;
       let timedOut = false;
       try {
@@ -19723,8 +20432,6 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
           timeoutError.code = "UPSTREAM_TIMEOUT";
           throw timeoutError;
         }
-        if (execution?.requestLifecycle?.getAbortReason?.() && isAbortLikeError(error))
-          throw createLifecycleAbortError(execution.requestLifecycle.getAbortReason());
         throw error;
       } finally {
         if (timeoutId !== null) clearTimeout(timeoutId);
@@ -19842,18 +20549,6 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
           const errorCode = String(error?.code || "")
             .trim()
             .toUpperCase();
-          const requestAbortReason = String(
-            execution?.requestLifecycle?.getAbortReason?.() || "",
-          ).trim();
-          if (requestAbortReason)
-            return {
-              ok: false,
-              targetRecord,
-              targetKey,
-              reason: requestAbortReason.toLowerCase(),
-              elapsedMs,
-              aborted: true,
-            };
           if (
             String(options.parentSignal?.reason || "").trim() === "probe_winner" &&
             isAbortLikeError(error)
@@ -19919,9 +20614,12 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
         }),
       );
       const elapsedMs = Math.max(0, nowMs() - startedAt);
+      const failoverScope = execution?.envState || execution?.env || null;
+      const envState = getExecutionBindingCacheState(failoverScope);
       const entry = kernel.getOrCreateFailoverStateEntry(
         failoverContext.cacheKey,
         failoverContext.preferredTtlMs,
+        envState,
       );
       const status = winner ? "ok" : "miss";
       const reason = winner
@@ -19933,7 +20631,11 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
       const winnerResult = winner && typeof winner === "object" ? winner : null;
       const winnerTargetKey = String(winnerResult ? winnerResult.targetKey : "").trim();
       const winnerTargetRecord = winnerResult ? winnerResult.targetRecord : null;
-      if (entry) {
+      // 全部候选都是被外部 abort 掉的（没有任何真实失败信号）时不写 miss：否则一次客户端
+      // 断开会把这个节点/路由的共享故障转移状态冻结一个 preferredTtl，其他请求跟着失去转移。
+      const allAttemptsAborted =
+        attempts.length > 0 && attempts.every((item) => item?.aborted === true);
+      if (entry && !allAttemptsAborted) {
         entry.lastProbeResult = {
           status,
           reason,
@@ -19942,7 +20644,7 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
           elapsedMs,
         };
         setBoundedMapEntry(
-          cacheState.ProxyFailoverStateCache,
+          envState.ProxyFailoverStateCache,
           failoverContext.cacheKey,
           entry,
           DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_MAX,
@@ -19961,9 +20663,12 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
       const failoverContext = execution?.failoverContext;
       const telemetry = kernel.ensureFailoverTelemetry(execution);
       if (!failoverContext?.eligible) return null;
+      const failoverScope = execution?.envState || execution?.env || null;
+      const envState = getExecutionBindingCacheState(failoverScope);
       const entry = kernel.getOrCreateFailoverStateEntry(
         failoverContext.cacheKey,
         failoverContext.preferredTtlMs,
+        envState,
       );
       const now = nowMs();
       if (
@@ -20004,6 +20709,7 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
           const currentEntry = kernel.getOrCreateFailoverStateEntry(
             failoverContext.cacheKey,
             failoverContext.preferredTtlMs,
+            envState,
           );
           if (
             !currentEntry?.inFlightProbe ||
@@ -20012,7 +20718,7 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
             return;
           currentEntry.inFlightProbe = null;
           setBoundedMapEntry(
-            cacheState.ProxyFailoverStateCache,
+            envState.ProxyFailoverStateCache,
             failoverContext.cacheKey,
             currentEntry,
             DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_MAX,
@@ -20027,7 +20733,7 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
           promise: probePromise,
         };
         setBoundedMapEntry(
-          cacheState.ProxyFailoverStateCache,
+          envState.ProxyFailoverStateCache,
           failoverContext.cacheKey,
           entry,
           DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_MAX,
@@ -20178,6 +20884,7 @@ function defineProxyFailoverProbeMethods(dependencies = {}, kernel = {}) {
       const snapshot = kernel.getFailoverStateSnapshot(
         failoverContext.cacheKey,
         failoverContext.preferredTtlMs,
+        execution?.envState || execution?.env || null,
       );
       if (
         (Array.isArray(snapshot?.failingTargetKeys) ? snapshot.failingTargetKeys : []).length <= 0
@@ -20388,8 +21095,7 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
         0,
         365 * 86400,
       );
-      const shortImageNotFound =
-        requestTraits.isImage === true && (response.status === 404 || response.status === 410);
+      const shortImageNotFound = kernel.isCacheableImageMiss(requestTraits, response.status);
       if (
         (response.status >= 400 && !shortImageNotFound) ||
         // 206 是部分内容：共享缓存（CDN、代理、浏览器）都不能按“换一个偏移就能复用”来存它。
@@ -20401,7 +21107,10 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
         modifiedHeaders.set("Cache-Control", "no-store");
       else if (shortImageNotFound) {
         const cacheVisibility = hasWorkerMetadataPrivateIdentity(request) ? "private" : "public";
-        modifiedHeaders.set("Cache-Control", `${cacheVisibility}, max-age=60`);
+        modifiedHeaders.set(
+          "Cache-Control",
+          `${cacheVisibility}, max-age=${IMAGE_MISS_CACHE_TTL_SEC}`,
+        );
       } else if (options.proxiedExternalRedirect) modifiedHeaders.set("Cache-Control", "no-store");
       else if (requestTraits.isImage || requestTraits.isStaticFile || requestTraits.isSubtitle) {
         const cacheVisibility = hasWorkerMetadataPrivateIdentity(request) ? "private" : "public";
@@ -20514,19 +21223,6 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
       const safeProxyPath = sanitizeProxyPath(proxyPath);
       const safeSearch = String(options.search || "");
       const safeHash = String(options.hash || "");
-      if (String(execution?.playbackInfoRewriteUrlMode || "").trim() === "absolute")
-        return buildAbsoluteProxyUrl(
-          execution?.requestUrl || execution?.rawRequestUrl || "https://playback-info.local/",
-          execution?.nodeName,
-          execution?.nodeKey,
-          safeProxyPath,
-          {
-            linkVariant: execution?.linkVariant,
-            entryMode: execution?.entryMode,
-            search: safeSearch,
-            hash: safeHash,
-          },
-        ).toString();
       return `${prependPlaybackInfoCompatVisiblePrefix(stripPlaybackInfoClientVisibleProxyRoot(safeProxyPath, execution?.nodeName, execution?.nodeKey, { entryMode: execution?.entryMode }), resolvePlaybackInfoCompatVisiblePrefix(execution))}${safeSearch}${safeHash}`;
     },
     buildPlaybackInfoProxyUrl(execution, candidateUrl, activeTargetBase, responseBaseUrl) {
@@ -20584,8 +21280,6 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
           entryMode: execution?.entryMode,
         },
       );
-      if (String(execution?.playbackInfoRewriteUrlMode || "").trim() === "absolute")
-        return relayProxyUrl.toString();
       return methods.buildPlaybackInfoClientVisibleUrl(execution, relayProxyUrl.pathname || "/", {
         search: relayProxyUrl.search || "",
         hash: relayProxyUrl.hash || "",
@@ -22146,6 +22840,7 @@ function defineAnalyticsCacheMethods(dependencies = {}, kernel = {}) {
                 );
               return nextPayload;
             },
+            options.env || null,
           ),
           cachedAt: nowTimestamp,
           expiresAt: nowTimestamp + ttlMs,
@@ -22627,17 +23322,19 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
       );
       const cacheRequest = makeDashboardMonthlyTrafficCacheRequest(cacheKey);
       const edgeCache = getDefaultCacheHandle();
+      const envState = getExecutionBindingCacheState(env);
+      const monthlyTrafficCache = envState.DashboardMonthlyTrafficCache;
       let staleEntry = null;
-      const memoryEntry = cacheState.DashboardMonthlyTrafficCache.get(cacheKey);
+      const memoryEntry = monthlyTrafficCache.get(cacheKey);
       if (memoryEntry?.staleUntil > nowTimestamp) {
-        setBoundedMapEntry(cacheState.DashboardMonthlyTrafficCache, cacheKey, memoryEntry, 64);
+        setBoundedMapEntry(monthlyTrafficCache, cacheKey, memoryEntry, 64);
         staleEntry = memoryEntry;
         if (!forceRefresh && memoryEntry.expiresAt > nowTimestamp)
           return normalizeDashboardMonthlyTrafficPayload({
             ...memoryEntry.payload,
             cacheStatus: "cache",
           });
-      } else if (memoryEntry) cacheState.DashboardMonthlyTrafficCache.delete(cacheKey);
+      } else if (memoryEntry) monthlyTrafficCache.delete(cacheKey);
       if (edgeCache && cacheRequest)
         try {
           const cachedResponse = await edgeCache.match(cacheRequest);
@@ -22660,7 +23357,7 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
                 expiresAt: Number(cachedEnvelope.expiresAt) || 0,
                 staleUntil: Number(cachedEnvelope.staleUntil) || 0,
               };
-              setBoundedMapEntry(cacheState.DashboardMonthlyTrafficCache, cacheKey, staleEntry, 64);
+              setBoundedMapEntry(monthlyTrafficCache, cacheKey, staleEntry, 64);
               if (!forceRefresh && staleEntry.expiresAt > nowTimestamp)
                 return normalizeDashboardMonthlyTrafficPayload({
                   ...staleEntry.payload,
@@ -22696,7 +23393,7 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
               payload,
             };
             setBoundedMapEntry(
-              cacheState.DashboardMonthlyTrafficCache,
+              monthlyTrafficCache,
               cacheKey,
               {
                 payload,
@@ -22735,6 +23432,7 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
             }
             return payload;
           },
+          envState,
         );
       } catch (error) {
         if (staleEntry?.payload && staleEntry.staleUntil > nowTimestamp)
@@ -22814,10 +23512,10 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
         const startIso = new Date(startOfDayTs).toISOString();
         const endIso = new Date(endOfDayTs).toISOString();
         const query = `
-                query {
+                query ($zoneTag: string!, $startIso: Time!, $endIso: Time!) {
                   viewer {
-                    zones(filter: { zoneTag: ${toGraphQLString(cfZoneId)} }) {
-                      series: httpRequestsAdaptiveGroups(limit: 10000, filter: { datetime_geq: ${toGraphQLString(startIso)}, datetime_leq: ${toGraphQLString(endIso)} }) {
+                    zones(filter: { zoneTag: $zoneTag }) {
+                      series: httpRequestsAdaptiveGroups(limit: 10000, filter: { datetime_geq: $startIso, datetime_leq: $endIso }) {
                         count
                         dimensions { datetimeHour }
                         sum { edgeResponseBytes }
@@ -22831,7 +23529,11 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
             context: { feature: "dashboard_stats" },
           });
           zoneName = String(zone?.name || "").trim();
-          const zoneData = await fetchCloudflareGraphQLZone(cfZoneId, cfApiToken, query);
+          const zoneData = await fetchCloudflareGraphQLZone(cfZoneId, cfApiToken, query, {
+            zoneTag: cfZoneId,
+            startIso,
+            endIso,
+          });
           if (zoneData) {
             let zoneTotalReq = 0;
             let totalBytes = 0;
@@ -23069,6 +23771,7 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
             config,
             forceRefresh,
           }),
+        env,
       );
       return {
         status: withAdminShellRuntimeStatus(runtimeStatus, env, config, initHealth),
@@ -23185,6 +23888,7 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
             }
             return liveSnapshot;
           },
+          env,
         );
         return withDashboardSnapshotCacheStatus(snapshot, "live", {
           cachedAt: nowTimestamp,
@@ -23452,16 +24156,6 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
 }
 //#endregion
 //#region worker/features/storage/d1/analytics-methods.js
-function defineDatabaseAnalyticsMethods(dependencies = {}, kernel = {}) {
-  return {
-    ...defineAnalyticsStatsMethods(dependencies, kernel),
-    ...defineAnalyticsDnsMethods(dependencies, kernel),
-    ...defineAnalyticsStatusMethods(dependencies, kernel),
-    ...defineAnalyticsCacheMethods(dependencies, kernel),
-    ...defineAnalyticsDashboardMethods(dependencies, kernel),
-    ...defineAnalyticsRuntimeMethods(dependencies, kernel),
-  };
-}
 //#endregion
 //#region worker/features/storage/d1/schema-revision-methods.js
 function defineSchemaRevisionMethods(dependencies = {}, kernel = {}) {
@@ -26579,7 +27273,9 @@ var DATA_SERVICE_CONSTANTS = Object.freeze({
   NODES_INDEX_KEY: "sys:nodes_index:v1",
   NODES_SUMMARY_INDEX_KEY: "sys:nodes_index_full:v2",
   ADMIN_INDEX_UPLOAD_PREFIX: ADMIN_LOCAL_INDEX_KV_PREFIX,
+  ADMIN_INDEX_UPLOAD_META_PREFIX: ADMIN_LOCAL_INDEX_META_KV_PREFIX,
   ADMIN_ACTIVE_INDEX_KEY: ADMIN_ACTIVE_INDEX_KV_KEY,
+  ADMIN_ACTIVE_INDEX_META_KEY: ADMIN_ACTIVE_INDEX_META_KV_KEY,
   LEGACY_OPS_STATUS_KEY: "sys:ops_status:v1",
   LEGACY_SCHEDULED_LOCK_KEY: "sys:scheduled_lock:v1",
   WORKER_PLACEMENT_REGION_OVERRIDE_PREFIX: "sys:worker_placement_region:v1:",
@@ -26655,9 +27351,8 @@ function buildCacheServices(dependencies = {}) {
       invalidateNodesRevisionCache(kv);
     },
     maybeCleanup(env = null) {
-      const nodeState = env
-        ? getNodeBindingCacheState(nodeRepository.getKV(env))
-        : nodeBindingCacheStates.current();
+      const nodeState = getNodeBindingCacheState(env ? nodeRepository.getKV(env) : null);
+      const envState = getExecutionBindingCacheState(env);
       const now = nowMs();
       const state = nodeState.CleanupState;
       if (now - (state.lastRunAt || 0) < Config.Defaults.CleanupMinIntervalMs) return;
@@ -26720,16 +27415,16 @@ function buildCacheServices(dependencies = {}) {
         );
         state.phase = 2;
       } else if (state.phase === 2) {
-        cleanMap(cacheState.CryptoKeyCache, (v) => v?.exp && v.exp < now, "crypto");
+        cleanMap(envState.CryptoKeyCache, (v) => v?.exp && v.exp < now, "crypto");
         state.phase = 3;
       } else if (state.phase === 3) {
-        cleanMap(runtimeState.RateLimitCache, (v) => !v || v.resetAt < now, "rate");
+        cleanMap(envState.RateLimitCache, (v) => !v || v.resetAt < now, "rate");
         state.phase = 4;
       } else if (state.phase === 4) {
         state.phase = 5;
       } else if (state.phase === 5) {
         cleanMap(
-          cacheState.PlaybackInfoResponseCache,
+          envState.PlaybackInfoResponseCache,
           (v) =>
             !v ||
             (Number(v.expiresAt) || 0) <= now ||
@@ -26740,7 +27435,7 @@ function buildCacheServices(dependencies = {}) {
         state.phase = 6;
       } else if (state.phase === 6) {
         cleanMap(
-          cacheState.ProxyFailoverStateCache,
+          envState.ProxyFailoverStateCache,
           (v) => {
             if (!v || typeof v !== "object") return true;
             if (v.failingTargets instanceof Map) {
@@ -26764,7 +27459,7 @@ function buildCacheServices(dependencies = {}) {
           Math.max(1, Number(Config.Defaults.VideoProgressForwardIntervalSec) || 1) * 2e4,
         );
         cleanMap(
-          cacheState.PlaybackProgressRelay,
+          envState.PlaybackProgressRelay,
           (v) => {
             if (!v || v.pendingSnapshot || v.activeFlushPromise) return !v;
             const terminalUntil = Number(v.terminalTombstoneUntil) || 0;
@@ -26774,12 +27469,12 @@ function buildCacheServices(dependencies = {}) {
           },
           "progress",
           iterators,
-          deletePlaybackProgressRelayEntry,
+          (key) => deletePlaybackProgressRelayEntry(key, envState),
         );
         state.phase = 8;
       } else {
         cleanMap(
-          cacheState.DashboardMonthlyTrafficCache,
+          envState.DashboardMonthlyTrafficCache,
           (v) => !v || (Number(v.staleUntil) || 0) <= now,
           "monthlyTraffic",
         );
@@ -27375,8 +28070,8 @@ function defineNodeIndexMethods(dependencies = {}, kernel = {}) {
       }
       if (normalizedNames.length > 0) {
         invalidateNodeCacheTokens(normalizedNames, state);
-        invalidatePlaybackInfoResponseCacheForNodes(normalizedNames);
-        invalidatePlaybackProgressRelayForNodes(normalizedNames);
+        invalidatePlaybackInfoResponseCacheForNodes(normalizedNames, options.env || null);
+        invalidatePlaybackProgressRelayForNodes(normalizedNames, options.env || null);
       }
       if (options.invalidateList) {
         state.NodesListCache = null;
@@ -27988,7 +28683,13 @@ function defineNodeKvTidyMethods(dependencies = {}, kernel = {}) {
           dnsRecordHistoryKeyCount += 1;
           continue;
         }
-        if (keyName.startsWith(kernel.ADMIN_INDEX_UPLOAD_PREFIX)) continue;
+        if (
+          keyName.startsWith(kernel.ADMIN_INDEX_UPLOAD_PREFIX) ||
+          keyName.startsWith(kernel.ADMIN_INDEX_UPLOAD_META_PREFIX) ||
+          keyName === kernel.ADMIN_ACTIVE_INDEX_KEY ||
+          keyName === kernel.ADMIN_ACTIVE_INDEX_META_KEY
+        )
+          continue;
         if (
           keyName === kernel.CONFIG_KEY ||
           keyName === kernel.CONFIG_PREV_KEY ||
@@ -28142,14 +28843,6 @@ function defineNodeKvTidyMethods(dependencies = {}, kernel = {}) {
 }
 //#endregion
 //#region worker/features/storage/kv/node-methods.js
-function defineDatabaseNodeKvMethods(dependencies = {}, kernel = {}) {
-  return {
-    ...defineNodeIndexMethods(dependencies, kernel),
-    ...defineDnsHistoryMethods(dependencies, kernel),
-    ...defineKvSafetyMethods(dependencies, kernel),
-    ...defineNodeKvTidyMethods(dependencies, kernel),
-  };
-}
 //#endregion
 //#region worker/runtime/entry.js
 var NodeProxyFacade = class {
@@ -28555,31 +29248,75 @@ var NodeProxyFacade = class {
  * runtime entry.
  */
 
-function buildDnsWorkflowServices(kernel) {
+function bindLazyDomainPort(resolveSources) {
+  return new Proxy(Object.create(null), {
+    get(_target, prop) {
+      for (const resolveSource of resolveSources) {
+        const target = resolveSource();
+        if (target && prop in target) return target[prop];
+      }
+      return void 0;
+    },
+    has(_target, prop) {
+      for (const resolveSource of resolveSources) {
+        const target = resolveSource();
+        if (target && prop in target) return true;
+      }
+      return false;
+    },
+  });
+}
+function defineTestingKernelBridge(domainServices = []) {
+  const ownersByProperty = /* @__PURE__ */ new Map();
+  for (const service of domainServices) {
+    if (!service || typeof service !== "object") continue;
+    for (const key of Reflect.ownKeys(service)) {
+      if (!ownersByProperty.has(key)) ownersByProperty.set(key, []);
+      ownersByProperty.get(key).push(service);
+    }
+  }
+  const bridge = {};
+  for (const [key, owners] of ownersByProperty.entries()) {
+    Object.defineProperty(bridge, key, {
+      enumerable: true,
+      configurable: true,
+      get: () => owners[0][key],
+      set: (value) => {
+        for (const owner of owners) owner[key] = value;
+      },
+    });
+  }
+  return bridge;
+}
+function buildDnsRecordWorkflowService(dnsHistoryRepository) {
   return Object.freeze({
     persistCloudflareDnsRecordsForHost(options) {
       return persistCloudflareDnsRecordsForHost({
         ...options,
-        dnsHistoryRepository: kernel,
+        dnsHistoryRepository,
       });
     },
+  });
+}
+function buildIpPoolWorkflowService({ leaseRepository, poolRepository, probeRepository }) {
+  return Object.freeze({
     buildDnsIpWorkspaceItems(items, db, colo, options = {}) {
       return buildDnsIpWorkspaceItems(items, db, colo, {
         ...options,
-        probeRepository: kernel,
+        probeRepository,
       });
     },
     buildDnsIpPoolWorkspacePreviewItems(items, db, colo, ctx, options = {}) {
       return buildDnsIpPoolWorkspacePreviewItems(items, db, colo, ctx, {
         ...options,
-        probeRepository: kernel,
+        probeRepository,
       });
     },
     tryAcquireDnsIpPoolFetchRefreshLock(stores, signature) {
       return tryAcquireDnsIpPoolFetchRefreshLock(
         {
           ...stores,
-          leaseRepository: kernel,
+          leaseRepository,
         },
         signature,
       );
@@ -28588,7 +29325,7 @@ function buildDnsWorkflowServices(kernel) {
       return releaseDnsIpPoolFetchRefreshLock(
         {
           ...stores,
-          leaseRepository: kernel,
+          leaseRepository,
         },
         lock,
       );
@@ -28596,70 +29333,304 @@ function buildDnsWorkflowServices(kernel) {
     runDnsIpPoolSourcesLiveRefresh(options) {
       return runDnsIpPoolSourcesLiveRefresh({
         ...options,
-        poolRepository: kernel,
+        poolRepository,
       });
     },
   });
 }
-function attachApplicationServices(kernel, services) {
-  const shellService = services.shellService;
-  const serviceGroups = [
+function assembleApplicationDomainServices({ freezeServices = true } = {}) {
+  const seal = (service) => (freezeServices ? Object.freeze(service) : service);
+  const bindingService = seal({
+    ...DATA_SERVICE_CONSTANTS,
+    getKV: getKvBinding,
+    getDB: getD1Binding,
+  });
+  const d1TidyExecutor = buildD1TidyExecutor();
+  const d1TidyPlanner = buildD1TidyPlanner();
+  const logQueryPlanner = buildLogQueryPlanner();
+  let statusService;
+  let schemaService;
+  let nodeService;
+  let configService;
+  let dnsService;
+  let ipPoolService;
+  let analyticsService;
+  let tidyService;
+  let shellService;
+  const schemaPortForStatus = bindLazyDomainPort([() => schemaService]);
+  const statusSelfPort = bindLazyDomainPort([
+    () => statusService,
+    () => schemaService,
+    () => bindingService,
+  ]);
+  const statusBaseMethods = defineDatabaseStatusMethods({
+    bindingPort: bindingService,
+    schemaReadinessPort: schemaPortForStatus,
+    statusPersistence: statusSelfPort,
+  });
+  const statusAuthAndStoreMethods = defineAnalyticsStatusMethods({}, statusSelfPort);
+  statusService = seal({
+    ...statusBaseMethods,
+    ...statusAuthAndStoreMethods,
+  });
+  const nodePortForSchema = Object.freeze({
+    getNodesSummaryIndex: (...args) => nodeService.getNodesSummaryIndex(...args),
+    getNodesSummaryIndexStrict: (...args) => nodeService.getNodesSummaryIndexStrict(...args),
+    loadNodeSummariesForMutation: (...args) => nodeService.loadNodeSummariesForMutation(...args),
+    commitNodesSummaryIndexMutation: (...args) =>
+      nodeService.commitNodesSummaryIndexMutation(...args),
+    normalizeNodeIndex: (...args) => nodeService.normalizeNodeIndex(...args),
+    normalizeNodeSummaryIndex: (...args) => nodeService.normalizeNodeSummaryIndex(...args),
+  });
+  const ipPoolPortForSchema = Object.freeze({
+    ensureDnsIpWorkspaceSchema: (...args) => ipPoolService.ensureDnsIpWorkspaceSchema(...args),
+    getDnsIpPoolRevisionFromStatus: (...args) =>
+      ipPoolService.getDnsIpPoolRevisionFromStatus(...args),
+  });
+  const analyticsPortForSchema = Object.freeze({
+    dropLogsFtsSyncTriggers: (...args) => analyticsService.dropLogsFtsSyncTriggers(...args),
+    ensureCfDashboardCacheTable: (...args) => analyticsService.ensureCfDashboardCacheTable(...args),
+    ensureCfRuntimeCacheTable: (...args) => analyticsService.ensureCfRuntimeCacheTable(...args),
+    ensureLogsFtsSchema: (...args) => analyticsService.ensureLogsFtsSchema(...args),
+    isLogsFtsSyncTrigger: (...args) => analyticsService.isLogsFtsSyncTrigger(...args),
+  });
+  const schemaPort = bindLazyDomainPort([
+    () => schemaService,
+    () => bindingService,
+    () => statusService,
+    () => nodePortForSchema,
+    () => ipPoolPortForSchema,
+    () => analyticsPortForSchema,
+  ]);
+  schemaService = seal(defineDatabaseSchemaMethods({}, schemaPort));
+  const nodeCachePort = Object.freeze({
+    getNodesList: (...args) => cacheManager.getNodesList(...args),
+    getNodesListStrict: (...args) => cacheManager.getNodesListStrict(...args),
+    invalidateList: (...args) => cacheManager.invalidateList(...args),
+    maybeCleanup: (...args) => cacheManager.maybeCleanup(...args),
+  });
+  const schemaPortForNode = Object.freeze({
+    buildNodesIndexMeta: (...args) => schemaService.buildNodesIndexMeta(...args),
+    getNodesRevision: (...args) => schemaService.getNodesRevision(...args),
+    readRevisionMeta: (...args) => schemaService.readRevisionMeta(...args),
+  });
+  const dnsPortForNode = Object.freeze({
+    getCurrentDateKey: (...args) => dnsService.getCurrentDateKey(...args),
+  });
+  const nodePort = bindLazyDomainPort([
+    () => nodeService,
+    () => bindingService,
+    () => schemaPortForNode,
+    () => dnsPortForNode,
+  ]);
+  nodeService = seal({
+    ...defineDatabaseNodeServiceMethods(
+      {
+        CacheManager: nodeCachePort,
+        persistCloudflareDnsRecordsForHost: (...args) =>
+          dnsService.persistCloudflareDnsRecordsForHost(...args),
+      },
+      nodePort,
+    ),
+    ...defineNodeIndexMethods({}, nodePort),
+    ...defineKvSafetyMethods({}, nodePort),
+    ...defineNodeKvTidyMethods({}, nodePort),
+  });
+  const requestModelService = Object.freeze({
+    normalizeAdminActionRequest: nodeService.normalizeAdminActionRequest,
+  });
+  const cacheManager = buildCacheServices({
+    nodeRepository: bindLazyDomainPort([() => nodeService, () => bindingService]),
+  });
+  const configPort = bindLazyDomainPort([
+    () => configService,
+    () => bindingService,
+    () => ({
+      applyKvMutationsWithRollback: (...args) => nodeService.applyKvMutationsWithRollback(...args),
+      buildHostPrefixDnsSyncPlan: (...args) => nodeService.buildHostPrefixDnsSyncPlan(...args),
+      buildLegacyConfigCacheKeys: (...args) => nodeService.buildLegacyConfigCacheKeys(...args),
+      captureRawKvEntries: (...args) => nodeService.captureRawKvEntries(...args),
+      listKvKeys: (...args) => nodeService.listKvKeys(...args),
+      loadAllNodeEntitiesFromKvStrict: (...args) =>
+        nodeService.loadAllNodeEntitiesFromKvStrict(...args),
+      persistHostPrefixDnsSyncPlan: (...args) => nodeService.persistHostPrefixDnsSyncPlan(...args),
+      ensureConfigMeta: (...args) => schemaService.ensureConfigMeta(...args),
+      normalizeRevisionMeta: (...args) => schemaService.normalizeRevisionMeta(...args),
+      invalidateDashboardSnapshotCacheForConfigChange: (...args) =>
+        analyticsService.invalidateDashboardSnapshotCacheForConfigChange(...args),
+    }),
+  ]);
+  configService = seal({
+    ...defineSnapshotMethods(
+      {
+        buildAdminReleaseVendorManifest: (...args) =>
+          shellService.buildAdminReleaseVendorManifest(...args),
+        normalizeAdminReleaseVendorManifestRecord: (...args) =>
+          shellService.normalizeAdminReleaseVendorManifestRecord(...args),
+        validateAdminShellHtmlSource: (...args) =>
+          shellService.validateAdminShellHtmlSource(...args),
+      },
+      configPort,
+    ),
+    ...defineConfigPersistenceMethods({}, configPort),
+    getAdminRevisions: (...args) => schemaService.getAdminRevisions(...args),
+    getAdminRevisionsForRead: (...args) => schemaService.getAdminRevisionsForRead(...args),
+  });
+  const dnsPort = bindLazyDomainPort([() => dnsService, () => bindingService]);
+  dnsService = seal({
+    ...defineDnsHistoryMethods({}, dnsPort),
+    ...buildDnsRecordWorkflowService(dnsPort),
+    buildHostPrefixDnsSyncPlan: (...args) => nodeService.buildHostPrefixDnsSyncPlan(...args),
+    persistHostPrefixDnsSyncPlan: (...args) => nodeService.persistHostPrefixDnsSyncPlan(...args),
+  });
+  const ipPoolPort = bindLazyDomainPort([
+    () => ipPoolService,
+    () => bindingService,
+    () => statusService,
+    () => schemaService,
+  ]);
+  const ipPoolMethods = defineAnalyticsDnsMethods({}, ipPoolPort);
+  const ipPoolWorkflow = buildIpPoolWorkflowService({
+    probeRepository: ipPoolMethods,
+    leaseRepository: statusService,
+    poolRepository: ipPoolMethods,
+  });
+  ipPoolService = seal({
+    ...ipPoolMethods,
+    ...ipPoolWorkflow,
+    pingTarget: (...args) => nodeService.pingTarget(...args),
+  });
+  const analyticsPort = bindLazyDomainPort([
+    () => analyticsService,
+    () => bindingService,
+    () => statusService,
+    () => schemaService,
+    () => ({
+      getNodesSummaryIndex: (...args) => nodeService.getNodesSummaryIndex(...args),
+    }),
+  ]);
+  const analyticsRuntimeDeps = {
+    CacheManager: cacheManager,
+    withAdminShellRuntimeStatus: (...args) => shellService.withAdminShellRuntimeStatus(...args),
+  };
+  analyticsService = seal({
+    ...defineAnalyticsStatsMethods({}, analyticsPort),
+    ...defineAnalyticsCacheMethods({ CacheManager: cacheManager }, analyticsPort),
+    ...defineAnalyticsDashboardMethods({ CacheManager: cacheManager }, analyticsPort),
+    ...defineAnalyticsRuntimeMethods(analyticsRuntimeDeps, analyticsPort),
+    ...defineTelegramMethods({}, analyticsPort),
+  });
+  const logger = buildLogger({
+    logRepository: bindLazyDomainPort([
+      () => bindingService,
+      () => statusService,
+      () => schemaService,
+      () => analyticsService,
+    ]),
+  });
+  const tidyPort = bindLazyDomainPort([
+    () => tidyService,
+    () => bindingService,
+    () => statusService,
+    () => schemaService,
+    () => configService,
+    () => nodeService,
+    () => analyticsService,
+    () => ({
+      getDnsIpPoolSourcesFromDb: (...args) => ipPoolService.getDnsIpPoolSourcesFromDb(...args),
+    }),
+  ]);
+  tidyService = seal({
+    ...defineKvTidyMethods({}, tidyPort),
+    ...defineD1TidyMethods(
+      {
+        D1TidyExecutor: d1TidyExecutor,
+        D1TidyPlanner: d1TidyPlanner,
+        Logger: logger,
+      },
+      tidyPort,
+    ),
+  });
+  shellService = defineAdminShell({
+    indexRepository: Object.freeze({
+      getKV: (...args) => bindingService.getKV(...args),
+      getAdminActiveIndexMeta: (...args) => configService.getAdminActiveIndexMeta(...args),
+      getAdminIndexUploadMeta: (...args) => configService.getAdminIndexUploadMeta(...args),
+      getAdminIndexUploadRecord: (...args) => configService.getAdminIndexUploadRecord(...args),
+    }),
+    statusPort: Object.freeze({
+      resolveOpsStatusStores: (...args) => statusService.resolveOpsStatusStores(...args),
+      patchOpsStatus: (...args) => statusService.patchOpsStatus(...args),
+    }),
+  });
+  const adminService = seal(
     defineDatabaseAdminMethods({
-      kernel,
-      bindingPort: kernel,
-      CacheManager: services.cacheManager,
-      LogQueryPlanner: services.logQueryPlanner,
-      Logger: services.logger,
-      requestModel: kernel,
+      analyticsService,
+      bindingService,
       buildAdminLocalIndexUploadRecord: shellService.buildAdminLocalIndexUploadRecord,
       buildAdminShellState: shellService.buildAdminShellState,
       buildAdminUiContract: shellService.buildAdminUiContract,
-      buildDnsIpPoolWorkspacePreviewItems: services.dns.buildDnsIpPoolWorkspacePreviewItems,
-      buildDnsIpWorkspaceItems: services.dns.buildDnsIpWorkspaceItems,
-      persistCloudflareDnsRecordsForHost: services.dns.persistCloudflareDnsRecordsForHost,
-      releaseDnsIpPoolFetchRefreshLock: services.dns.releaseDnsIpPoolFetchRefreshLock,
-      runDnsIpPoolSourcesLiveRefresh: services.dns.runDnsIpPoolSourcesLiveRefresh,
-      tryAcquireDnsIpPoolFetchRefreshLock: services.dns.tryAcquireDnsIpPoolFetchRefreshLock,
+      CacheManager: cacheManager,
+      configService,
+      dnsService,
+      ipPoolService,
+      LogQueryPlanner: logQueryPlanner,
+      nodeService,
+      schemaService,
+      statusService,
+      tidyService,
       withAdminShellRuntimeStatus: shellService.withAdminShellRuntimeStatus,
     }),
-    defineDatabaseMaintenanceMethods(
-      {
-        D1TidyExecutor: services.d1TidyExecutor,
-        D1TidyPlanner: services.d1TidyPlanner,
-        Logger: services.logger,
-        buildAdminReleaseVendorManifest: shellService.buildAdminReleaseVendorManifest,
-        normalizeAdminReleaseVendorManifestRecord:
-          shellService.normalizeAdminReleaseVendorManifestRecord,
-        validateAdminShellHtmlSource: shellService.validateAdminShellHtmlSource,
-      },
-      kernel,
-    ),
-    defineDatabaseNodeServiceMethods(
-      {
-        CacheManager: services.cacheManager,
-        persistCloudflareDnsRecordsForHost: services.dns.persistCloudflareDnsRecordsForHost,
-      },
-      kernel,
-    ),
-    defineDatabaseStatusMethods({
-      bindingPort: kernel,
-      schemaReadinessPort: kernel,
-      statusPersistence: kernel,
-    }),
-    defineDatabaseAnalyticsMethods(
-      {
-        CacheManager: services.cacheManager,
-        withAdminShellRuntimeStatus: shellService.withAdminShellRuntimeStatus,
-      },
-      kernel,
-    ),
-    defineDatabaseSchemaMethods({}, kernel),
-    defineDatabaseNodeKvMethods({}, kernel),
-  ];
-  for (const group of serviceGroups) {
-    for (const [name, value] of Object.entries(group)) kernel[name] = value;
+  );
+  const maintenanceService = Object.freeze({
+    getDB: (...args) => bindingService.getDB(...args),
+    getKV: (...args) => bindingService.getKV(...args),
+    patchOpsStatus: (...args) => statusService.patchOpsStatus(...args),
+    getOpsStatusSection: (...args) => statusService.getOpsStatusSection(...args),
+    renewScheduledLease: (...args) => statusService.renewScheduledLease(...args),
+    tryAcquireScheduledLeaseWithDb: (...args) =>
+      statusService.tryAcquireScheduledLeaseWithDb(...args),
+    releaseScheduledLease: (...args) => statusService.releaseScheduledLease(...args),
+    getPreviousD1TidyState: (...args) => tidyService.getPreviousD1TidyState(...args),
+    tidyD1Data: (...args) => tidyService.tidyD1Data(...args),
+    buildD1TidyStatusPayload: (...args) => tidyService.buildD1TidyStatusPayload(...args),
+    snapshotCfDailyTrafficArchive: (...args) =>
+      analyticsService.snapshotCfDailyTrafficArchive(...args),
+    sendDailyTelegramReport: (...args) => analyticsService.sendDailyTelegramReport(...args),
+    maybeSendRuntimeAlerts: (...args) => analyticsService.maybeSendRuntimeAlerts(...args),
+  });
+  const domainServices = {
+    adminService,
+    analyticsService,
+    bindingService,
+    cacheManager,
+    configService,
+    dnsService,
+    ipPoolService,
+    logger,
+    maintenanceService,
+    nodeService,
+    requestModelService,
+    schemaService,
+    shellService,
+    statusService,
+    tidyService,
+  };
+  if (import.meta.env?.WORKER_PRODUCTION !== true && !freezeServices) {
+    domainServices.kernel = defineTestingKernelBridge([
+      bindingService,
+      statusService,
+      schemaService,
+      nodeService,
+      configService,
+      dnsService,
+      ipPoolService,
+      analyticsService,
+      tidyService,
+      adminService,
+    ]);
   }
-  return kernel;
+  return domainServices;
 }
 //#region worker/features/proxy/medb-counts.js
 var MEDB_COUNTS_HOST = "video.emos.best";
@@ -28682,8 +29653,9 @@ function extractMedbItemsCounts(payload) {
     EpisodeCount: counts.episode ?? 0,
   };
 }
-async function fetchMedbItemsCounts() {
-  const cached = cacheState.MedbItemsCountsCache.get(MEDB_COUNTS_URL);
+async function fetchMedbItemsCounts(scope = null) {
+  const medbCache = getExecutionBindingCacheState(scope).MedbItemsCountsCache;
+  const cached = medbCache.get(MEDB_COUNTS_URL);
   if (cached && cached.expiresAt > nowMs()) return cached.counts;
   const controller = new AbortController();
   const timeoutId = setTimeout(
@@ -28698,7 +29670,7 @@ async function fetchMedbItemsCounts() {
     if (!response.ok) return null;
     const counts = extractMedbItemsCounts(await response.json());
     if (!counts) return null;
-    cacheState.MedbItemsCountsCache.set(MEDB_COUNTS_URL, {
+    medbCache.set(MEDB_COUNTS_URL, {
       counts,
       expiresAt: nowMs() + MEDB_COUNTS_CACHE_TTL_MS,
     });
@@ -28730,7 +29702,7 @@ async function serveMedbItemsCounts(request, env, node, name, path) {
   if (String(sanitizeProxyPath(path)).replace(/\/+$/, "").toLowerCase() !== "/emby/items/counts")
     return null;
   if (!isMedbCountsNode(node, name)) return null;
-  const counts = await fetchMedbItemsCounts();
+  const counts = await fetchMedbItemsCounts(env);
   return counts ? jsonResponse(counts, 200, getCorsHeadersForResponse(env, request)) : null;
 }
 //#endregion
@@ -28738,50 +29710,45 @@ async function serveMedbItemsCounts(request, env, node, name, path) {
  * Compose the three public workflow facades and the frozen Cloudflare handler.
  */
 function createWorkerApplication({ includeTestingSupport = false } = {}) {
-  const kernel = { ...DATA_SERVICE_CONSTANTS };
+  const enableTestingSupport =
+    import.meta.env?.WORKER_PRODUCTION !== true && includeTestingSupport === true;
+  const services = assembleApplicationDomainServices({
+    freezeServices: !enableTestingSupport,
+  });
   const configReader = Object.freeze({ getRuntimeConfig });
-  const cacheManager = buildCacheServices({ nodeRepository: kernel });
-  const logger = buildLogger({ logRepository: kernel });
-  const shellService = defineAdminShell({
-    indexRepository: kernel,
-    statusPort: kernel,
-  });
-  attachApplicationServices(kernel, {
-    cacheManager,
-    d1TidyExecutor: buildD1TidyExecutor(),
-    d1TidyPlanner: buildD1TidyPlanner(),
-    dns: buildDnsWorkflowServices(kernel),
-    logger,
-    logQueryPlanner: buildLogQueryPlanner(),
-    shellService,
-  });
   const proxyApi = buildNodeProxyWorkflow({
-    cachePort: cacheManager,
+    cachePort: services.cacheManager,
     configReader,
     fetchPort: { fetchRequest },
-    logger,
-    nodeRepository: kernel,
+    logger: services.logger,
+    nodeRepository: services.nodeService,
   });
   const adminConsole = new AdminConsoleFacade({
-    actionHandlers: kernel.adminActionHandlers,
-    bindingService: kernel,
+    actionHandlers: services.adminService.adminActionHandlers,
+    bindingService: services.bindingService,
     configReader,
-    repository: kernel,
-    requestModel: kernel,
-    shellService,
+    repository: bindLazyDomainPort([() => services.bindingService, () => services.statusService]),
+    requestModel: services.requestModelService,
+    shellService: services.shellService,
   });
   const nodeProxy = new NodeProxyFacade({
     configReader,
     httpService: Object.freeze({
-      buildCorsResponse: shellService.buildEdgeCorsResponse,
-      isPlaybackCriticalSegments: shellService.isPlaybackCriticalSegments,
+      buildCorsResponse: services.shellService.buildEdgeCorsResponse,
+      isPlaybackCriticalSegments: services.shellService.isPlaybackCriticalSegments,
     }),
-    nodeRouteReader: kernel,
+    nodeRouteReader: Object.freeze({
+      getNode: (...args) => services.nodeService.getNode(...args),
+      getVerifiedPlaybackRouteHotSnapshot: (...args) =>
+        services.nodeService.getVerifiedPlaybackRouteHotSnapshot(...args),
+      primePlaybackRouteHotSnapshot: (...args) =>
+        services.nodeService.primePlaybackRouteHotSnapshot(...args),
+    }),
     proxyApi,
   });
   const scheduledMaintenance = new ScheduledMaintenanceFacade({
-    logger,
-    service: kernel,
+    logger: services.logger,
+    service: services.maintenanceService,
   });
   const isPotentialAdminWorkflowRoute = (routeContext, requestMethod) => {
     const isGetOrHead = requestMethod === "GET" || requestMethod === "HEAD";
@@ -28844,15 +29811,15 @@ function createWorkerApplication({ includeTestingSupport = false } = {}) {
     scheduledMaintenance,
     workerHandler,
   };
-  if (import.meta.env?.WORKER_PRODUCTION !== true && includeTestingSupport === true) {
+  if (enableTestingSupport) {
     application.testingSupport = Object.freeze({
-      cacheManager,
-      kernel,
-      logger,
-      shellService,
+      cacheManager: services.cacheManager,
+      kernel: services.kernel,
+      logger: services.logger,
+      shellService: services.shellService,
       buildNodeRouteContext,
       buildRouteCorsResponse(request, env, body, status = 200) {
-        return shellService.buildEdgeCorsResponse(
+        return services.shellService.buildEdgeCorsResponse(
           getCorsHeadersForResponse(env, request),
           body,
           status,
@@ -28862,8 +29829,8 @@ function createWorkerApplication({ includeTestingSupport = false } = {}) {
       isPlaybackCriticalRouteContext(routeContext) {
         const segments = Array.isArray(routeContext?.segments) ? routeContext.segments : [];
         if (segments.length <= 1) return false;
-        if (shellService.isPlaybackCriticalSegments(segments, 1)) return true;
-        return segments.length > 2 && shellService.isPlaybackCriticalSegments(segments, 2);
+        if (services.shellService.isPlaybackCriticalSegments(segments, 1)) return true;
+        return segments.length > 2 && services.shellService.isPlaybackCriticalSegments(segments, 2);
       },
       isolateState,
       proxyService: proxyApi.testingSupport,
@@ -28879,6 +29846,7 @@ export {
   ScheduledMaintenanceFacade,
   buildDailyTelegramSummaryMessage,
   buildProxyAccessRuleProfile,
+  buildRequestIsolationContext,
   cacheState,
   convertTmdbRequestFromUrl,
   defineAnalyticsCacheMethods,
@@ -28891,13 +29859,17 @@ export {
   databaseReadinessState,
   fetchDnsIpItemsFromUrlSource,
   fetchRequest,
+  getExecutionBindingCacheState,
   getRuntimeConfig,
+  getRuntimeConfigCacheState,
+  getRuntimeConfigStrict,
   getNodeBindingCacheState,
   invalidateNodesRevisionCache,
   invalidateRuntimeConfigCache,
   isolateState,
   runKvDataMutation,
   runSingleFlight,
+  resetExecutionBindingCacheStates,
   resetNodeBindingCacheStates,
   resetRuntimeBindingStates,
   logBindingStates,

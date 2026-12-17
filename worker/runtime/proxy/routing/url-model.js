@@ -1,5 +1,4 @@
 import {
-  PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM,
   PLAYBACK_RELAY_QUERY_PARAM,
   PLAYBACK_RELAY_SEGMENT,
   consumeProxyLinkVariantPrefix,
@@ -23,6 +22,7 @@ const PROBE_ROOT_PREFIX_PATTERN = /^\/(?:emby|mediabrowser)(?=\/)/i;
 const PROBE_ROOT_ONLY_PATTERN = /^\/(?:emby|mediabrowser)$/i;
 const LEGACY_TARGET_ROOT_SEGMENTS = new Set(["emby", "mediabrowser"]);
 
+const PLAYBACK_RELAY_PATH_TARGET_PREFIX = "~";
 function matchCaseInsensitivePathPrefix(path, prefix) {
   if (!prefix) return path;
   const lowerPath = path.toLowerCase();
@@ -403,19 +403,6 @@ export function sanitizeSyntheticRedirectHeaders(headers) {
   ].forEach((header) => headers.delete(header));
 }
 
-export function buildPlaybackAbsoluteFallbackRelativeLocation(proxyPath = "/", requestUrl = null) {
-  const safeProxyPath = sanitizeProxyPath(
-    requestUrl instanceof URL ? requestUrl.pathname : proxyPath,
-  );
-  const fallbackSearchParams = new URLSearchParams(
-    requestUrl instanceof URL ? requestUrl.search : String(requestUrl || ""),
-  );
-  while (fallbackSearchParams.has(PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM))
-    fallbackSearchParams.delete(PLAYBACK_ABSOLUTE_FALLBACK_QUERY_PARAM);
-  const fallbackQuery = fallbackSearchParams.toString();
-  return `${safeProxyPath}${fallbackQuery ? `?${fallbackQuery}` : ""}`;
-}
-
 export function buildProxyPrefix(name, key, options = {}) {
   const variantSegment = getProxyLinkVariantSegment(options?.linkVariant);
   const variantPath = variantSegment ? "/" + encodeURIComponent(variantSegment) : "";
@@ -439,6 +426,13 @@ export function buildAbsoluteProxyUrl(requestUrl, name, key, proxyPath = "/", op
   return absoluteProxyUrl;
 }
 
+function buildPlaybackRelayTargetPath(targetUrl) {
+  const pathname = targetUrl.pathname || "/";
+  // HLS/DASH 清单里的相对分片会丢失 __pb_target 查询，把目标 origin 编进路径让分片继承。
+  if (!/\.(?:m3u8|mpd)$/i.test(pathname)) return pathname;
+  return `/${PLAYBACK_RELAY_PATH_TARGET_PREFIX}${encodeBase64UrlUtf8(targetUrl.origin)}${pathname}`;
+}
+
 export function buildPlaybackRelayProxyUrl(requestUrl, name, key, targetUrl, options = {}) {
   const absoluteTargetUrl =
     targetUrl instanceof URL ? new URL(targetUrl.toString()) : new URL(String(targetUrl || ""));
@@ -448,7 +442,7 @@ export function buildPlaybackRelayProxyUrl(requestUrl, name, key, targetUrl, opt
   relayUrl.pathname = `${buildProxyPrefix(name, key, {
     linkVariant: options.linkVariant,
     entryMode: options.entryMode,
-  })}/${PLAYBACK_RELAY_SEGMENT}${absoluteTargetUrl.pathname || "/"}`;
+  })}/${PLAYBACK_RELAY_SEGMENT}${buildPlaybackRelayTargetPath(absoluteTargetUrl)}`;
   relayUrl.search = absoluteTargetUrl.search || "";
   relayUrl.searchParams.append(
     PLAYBACK_RELAY_QUERY_PARAM,
@@ -518,23 +512,42 @@ export function resolvePlaybackRelayRequest(proxyPath = "", requestUrl = null) {
   const safeProxyPath = sanitizeProxyPath(proxyPath);
   const relayPrefix = `/${PLAYBACK_RELAY_SEGMENT}`;
   if (!safeProxyPath.startsWith(relayPrefix)) return null;
+  const relayPath = safeProxyPath.slice(relayPrefix.length) || "/";
   const targetParam =
     requestUrl instanceof URL
       ? [...requestUrl.searchParams.getAll(PLAYBACK_RELAY_QUERY_PARAM)].pop() || ""
       : "";
-  if (!targetParam) return { error: "missing_target" };
-  let targetUrl;
-  try {
-    targetUrl = new URL(decodeBase64UrlUtf8(targetParam));
-  } catch {
-    return { error: "invalid_target" };
+  if (targetParam) {
+    let targetUrl;
+    try {
+      targetUrl = new URL(decodeBase64UrlUtf8(targetParam));
+    } catch {
+      return { error: "invalid_target" };
+    }
+    if (!["http:", "https:"].includes(String(targetUrl.protocol || "").toLowerCase()))
+      return { error: "unsupported_target" };
+    return { targetUrl, visibleProxyPath: sanitizeProxyPath(relayPath) };
   }
-  if (!["http:", "https:"].includes(String(targetUrl.protocol || "").toLowerCase()))
-    return { error: "unsupported_target" };
-  return {
-    targetUrl,
-    visibleProxyPath: sanitizeProxyPath(safeProxyPath.slice(relayPrefix.length) || "/"),
-  };
+  // 清单里的相对分片不会继承 __pb_target，改从路径前缀的编码 origin 还原目标。
+  const pathTargetMatch = /^\/~([^/]+)(\/.*)?$/.exec(relayPath);
+  if (pathTargetMatch) {
+    try {
+      const targetUrl = new URL(
+        (pathTargetMatch[2] || "/").replace(/^\/+/, "/"),
+        decodeBase64UrlUtf8(pathTargetMatch[1]),
+      );
+      if (["http:", "https:"].includes(String(targetUrl.protocol || "").toLowerCase())) {
+        if (requestUrl instanceof URL)
+          for (const [key, value] of requestUrl.searchParams)
+            if (key !== PLAYBACK_RELAY_QUERY_PARAM) targetUrl.searchParams.append(key, value);
+        return {
+          targetUrl,
+          visibleProxyPath: sanitizeProxyPath(pathTargetMatch[2] || "/"),
+        };
+      }
+    } catch {}
+  }
+  return { error: "missing_target" };
 }
 
 export function tryNormalizeEmbeddedSameOriginPlaybackProxyPath(

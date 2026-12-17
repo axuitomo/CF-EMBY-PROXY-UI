@@ -1,7 +1,6 @@
 export function createBindingStateManager(createState) {
   let states = new WeakMap();
-  let defaultState = createState();
-  let currentState = defaultState;
+  const defaultState = createState();
   return {
     get(binding = null) {
       if (!binding || (typeof binding !== "object" && typeof binding !== "function"))
@@ -11,16 +10,17 @@ export function createBindingStateManager(createState) {
         state = createState();
         states.set(binding, state);
       }
-      currentState = state;
       return state;
-    },
-    current() {
-      return currentState;
     },
     reset() {
       states = new WeakMap();
-      defaultState = createState();
-      currentState = defaultState;
+      const freshState = createState();
+      for (const [key, value] of Object.entries(freshState)) {
+        const currentValue = defaultState[key];
+        if (currentValue instanceof Map || currentValue instanceof Set) currentValue.clear();
+        else if (Array.isArray(currentValue)) currentValue.length = 0;
+        else defaultState[key] = value;
+      }
     },
   };
 }

@@ -48,6 +48,8 @@ export const DEFAULT_VIDEO_PROGRESS_FORWARD_INTERVAL_SEC =
 export const DEFAULT_VIDEO_PROGRESS_SNAPSHOT_MAX_BYTES =
   CACHE_DEFAULTS.VideoProgressSnapshotMaxBytes;
 export const DEFAULT_IMAGE_CACHE_TTL_DAYS = CACHE_DEFAULTS.CacheTtlImagesDays;
+// 图片 404/410 表示“这张图确实不存在”，60 秒太短：客户端会反复回源探测。负缓存统一取 10 分钟。
+export const IMAGE_MISS_CACHE_TTL_SEC = 600;
 export const DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_TTL_MS = CACHE_DEFAULTS.PlaybackRouteHotCacheTtlMs;
 export const DEFAULT_PLAYBACK_ROUTE_HOT_CACHE_MAX = CACHE_DEFAULTS.PlaybackRouteHotCacheMax;
 

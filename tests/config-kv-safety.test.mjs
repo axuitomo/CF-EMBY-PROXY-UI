@@ -6,9 +6,13 @@ import { hashStableText } from "../worker/core/hashing.js";
 import {
   defineKvTidyMethods,
   defineSnapshotMethods,
+  getRuntimeConfig,
+  getRuntimeConfigStrict,
   invalidateRuntimeConfigCache,
 } from "../worker/runtime/application-facades.js";
-import { sanitizeRuntimeConfig } from "../worker/runtime/config/model.js";
+import { LEGACY_MIGRATION_POLICY } from "../worker/runtime/config/legacy-migration.js";
+import { sanitizeRuntimeConfig, sanitizeRuntimeConfigHot } from "../worker/runtime/config/model.js";
+import { resolveDailyTelegramReportKinds } from "../worker/runtime/maintenance/report-model.js";
 import { createTestApplication } from "../worker/testing/hooks.js";
 
 const hooks = createTestApplication();
@@ -1575,4 +1579,271 @@ test("full import without the referenced admin HTML fails closed", async () => {
   } finally {
     invalidateRuntimeConfigCache();
   }
+});
+
+test("restorePreviousConfig synchronizes active admin HTML keys and clears stale overrides", async () => {
+  const firstUpload = await buildAdminLocalIndexUploadRecord(
+    adminShellHtml("shell-v1"),
+    "index-v1.html",
+  );
+  const { kv, values } = createKv({
+    [kernel.CONFIG_KEY]: { rateLimitRpm: 10 },
+  });
+  const env = {
+    ENI_KV: kv,
+    __CONFIG_CACHE_NAMESPACE: "restore-prev-admin-active-sync",
+  };
+  invalidateRuntimeConfigCache();
+
+  try {
+    await kernel.persistAdminIndexUpload(firstUpload, { env, kv });
+    const saveAfterUpload = await adminActions.saveConfig(
+      { config: { rateLimitRpm: 77 } },
+      { env, ctx: null, kv, meta: { section: "security" } },
+    );
+    assert.equal(saveAfterUpload.status, 200);
+    assert.equal(
+      JSON.parse(values.get(kernel.ADMIN_ACTIVE_INDEX_KEY)).revision,
+      firstUpload.revision,
+    );
+
+    const restoreSaved = await adminActions.restorePreviousConfig({}, { env, ctx: null, kv });
+    assert.equal(restoreSaved.status, 200);
+    assert.equal(
+      (await kv.get(kernel.CONFIG_KEY, { type: "json" })).indexUrl,
+      firstUpload.sourceUrl,
+    );
+    assert.equal(
+      JSON.parse(values.get(kernel.ADMIN_ACTIVE_INDEX_KEY)).revision,
+      firstUpload.revision,
+    );
+    assert.equal(
+      JSON.parse(values.get(kernel.ADMIN_ACTIVE_INDEX_META_KEY)).revision,
+      firstUpload.revision,
+    );
+
+    // Reverting to a snapshot whose indexUrl was empty deletes both active index keys.
+    await kv.put(kernel.CONFIG_PREV_KEY, JSON.stringify({ rateLimitRpm: 10, indexUrl: "" }));
+    const restoreCleared = await adminActions.restorePreviousConfig({}, { env, ctx: null, kv });
+    assert.equal(restoreCleared.status, 200);
+    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).indexUrl, "");
+    assert.equal(values.has(kernel.ADMIN_ACTIVE_INDEX_KEY), false);
+    assert.equal(values.has(kernel.ADMIN_ACTIVE_INDEX_META_KEY), false);
+  } finally {
+    invalidateRuntimeConfigCache();
+  }
+});
+
+test("saveConfig and uploadAdminIndex serialize inside KV mutex to prevent TOCTOU secret/index loss", async () => {
+  const upload = await buildAdminLocalIndexUploadRecord(
+    adminShellHtml("concurrent-shell"),
+    "index.html",
+  );
+  const { kv } = createKv({
+    [kernel.CONFIG_KEY]: {
+      rateLimitRpm: 20,
+      cfApiToken: "initial-cf-secret",
+      tgBotToken: "initial-tg-secret",
+    },
+  });
+  const saveReadGate = createDeferred();
+  const saveWriteStarted = createDeferred();
+  const basePut = kv.put.bind(kv);
+  let gateFirstConfigPut = true;
+  kv.put = async (key, value) => {
+    if (key === kernel.CONFIG_KEY && gateFirstConfigPut) {
+      gateFirstConfigPut = false;
+      saveWriteStarted.resolve();
+      await saveReadGate.promise;
+    }
+    return basePut(key, value);
+  };
+  const env = {
+    ENI_KV: kv,
+    __CONFIG_CACHE_NAMESPACE: "config-write-toctou-mutex",
+  };
+  invalidateRuntimeConfigCache();
+
+  try {
+    const firstSavePromise = adminActions.saveConfig(
+      { config: { rateLimitRpm: 45, cfApiToken: "rotated-cf-secret" } },
+      { env, ctx: null, kv, meta: { section: "account" } },
+    );
+    await saveWriteStarted.promise;
+
+    const uploadPromise = adminActions.uploadAdminIndex(
+      { fileName: "index.html", indexHtml: upload.html },
+      { env, ctx: null, kv },
+    );
+    saveReadGate.resolve();
+
+    const [saveRes, uploadRes] = await Promise.all([firstSavePromise, uploadPromise]);
+    assert.equal(saveRes.status, 200);
+    assert.equal(uploadRes.status, 200);
+
+    const finalConfig = await kv.get(kernel.CONFIG_KEY, { type: "json" });
+    assert.equal(finalConfig.rateLimitRpm, 45);
+    assert.equal(finalConfig.cfApiToken, "rotated-cf-secret");
+    assert.equal(finalConfig.tgBotToken, "initial-tg-secret");
+    assert.equal(finalConfig.indexUrl, upload.sourceUrl);
+  } finally {
+    invalidateRuntimeConfigCache();
+  }
+});
+
+test("node save avoids duplicate KV gets and batch import deduplicates repeated names", async () => {
+  const { kv, values } = createKv({
+    [kernel.CONFIG_KEY]: { rateLimitRpm: 20 },
+    [`${kernel.PREFIX}existing`]: {
+      name: "existing",
+      target: "https://old-existing.test",
+      lines: [{ id: "line-1", target: "https://old-existing.test" }],
+    },
+  });
+  const prePutNodeGetCounts = new Map();
+  let sawFirstNodePut = false;
+  const baseGet = kv.get.bind(kv);
+  const basePut = kv.put.bind(kv);
+  kv.get = async (key, options = {}) => {
+    if (!sawFirstNodePut && String(key).startsWith(kernel.PREFIX)) {
+      prePutNodeGetCounts.set(key, (prePutNodeGetCounts.get(key) || 0) + 1);
+    }
+    return baseGet(key, options);
+  };
+  kv.put = async (key, value) => {
+    if (String(key).startsWith(kernel.PREFIX)) sawFirstNodePut = true;
+    return basePut(key, value);
+  };
+  const env = {
+    ENI_KV: kv,
+    __CONFIG_CACHE_NAMESPACE: "node-save-import-dedupe",
+  };
+  invalidateRuntimeConfigCache();
+
+  try {
+    const saveRes = await adminActions.saveOrImport(
+      { name: "alpha", target: "https://alpha.test" },
+      { action: "save", ctx: null, kv, env },
+    );
+    assert.equal(saveRes.status, 200);
+    assert.equal(prePutNodeGetCounts.get(`${kernel.PREFIX}alpha`), 1);
+
+    prePutNodeGetCounts.clear();
+    sawFirstNodePut = false;
+    const importRes = await adminActions.saveOrImport(
+      {
+        nodes: [
+          { name: "dupnode", target: "https://first-dup.test" },
+          { name: "dupnode", target: "https://final-dup.test" },
+          { name: "existing", target: "https://new-existing.test" },
+        ],
+      },
+      { action: "import", ctx: null, kv, env },
+    );
+    assert.equal(importRes.status, 200);
+    assert.equal(prePutNodeGetCounts.get(`${kernel.PREFIX}dupnode`), 1);
+    assert.equal(prePutNodeGetCounts.get(`${kernel.PREFIX}existing`), 1);
+    assert.equal(
+      JSON.parse(values.get(`${kernel.PREFIX}dupnode`)).target,
+      "https://final-dup.test:443",
+    );
+  } finally {
+    invalidateRuntimeConfigCache();
+  }
+});
+
+test("hot reads skip legacy migration writes and defer V19 cleanup to KV tidy", async () => {
+  assert.equal(LEGACY_MIGRATION_POLICY.cutoffEraVersion, "V19");
+  assert.equal(LEGACY_MIGRATION_POLICY.hotPathLegacyMigration, false);
+  const { kv, kernel: ops } = createKv({
+    [kernel.CONFIG_KEY]: {
+      rateLimitRpm: 50,
+      enableH2: true,
+      tgDailyReportTime: "07:15",
+    },
+    [`${kernel.PREFIX}legacy`]: {
+      target: "https://legacy-node.test",
+      port: 8096,
+      wangpanMode: true,
+    },
+    [kernel.NODES_INDEX_META_KEY]: { revision: "nodes-legacy-r1" },
+  });
+  const env = {
+    ENI_KV: kv,
+    __CONFIG_CACHE_NAMESPACE: "hot-read-no-legacy-migration",
+  };
+  invalidateRuntimeConfigCache();
+
+  try {
+    const hotConfig = await getRuntimeConfig(env);
+    assert.equal(hotConfig.rateLimitRpm, 50);
+    assert.equal(hotConfig.protocolStrategy, "compat");
+    assert.deepEqual(hotConfig.tgDailyReportClockTimes, ["09:00"]);
+
+    const hotNode = await kernel.getNode("legacy", env, null);
+    assert.ok(hotNode);
+    assert.equal(
+      ops.some((op) => op.type === "put" && op.key === `${kernel.PREFIX}legacy`),
+      false,
+      "hot getNode must not perform legacy write-back to KV",
+    );
+
+    const tidyPlan = await kernel.buildKvTidyPlan(env, { kv });
+    assert.equal(tidyPlan.summary.legacyMigrationPolicy.cutoffEraVersion, "V19");
+    assert.ok(tidyPlan.summary.migratedConfigKeys.includes("protocolStrategy"));
+    assert.ok(tidyPlan.summary.migratedConfigKeys.includes("tgDailyReportClockTimes"));
+    assert.equal(tidyPlan.summary.deletedLegacyFieldCount > 0, true);
+  } finally {
+    invalidateRuntimeConfigCache();
+  }
+});
+
+test("strict admin reads still migrate V19 aliases before sanitizing", async () => {
+  const { kv } = createKv({
+    [kernel.CONFIG_KEY]: {
+      logIncludeUa: false,
+      tgDailyReportTime: "07:15",
+      tgDailyReportEnabled: true,
+      tgBotToken: "{{SECRET_strictread}}",
+      tgChatId: "chat-id",
+    },
+  });
+  const env = {
+    ENI_KV: kv,
+    __CONFIG_CACHE_NAMESPACE: "strict-read-legacy-migration",
+  };
+  invalidateRuntimeConfigCache();
+
+  try {
+    // 热读（代理请求路径）按 LEGACY_MIGRATION_POLICY 跳过 V19 别名迁移。
+    assert.equal((await getRuntimeConfig(env)).logWriteUa, true);
+
+    const strictConfig = await getRuntimeConfigStrict(env);
+    assert.equal(strictConfig.logWriteUa, false, "管理端读取必须迁移 logIncludeUa");
+    assert.deepEqual(strictConfig.tgDailyReportClockTimes, ["07:15"]);
+    assert.equal(strictConfig.tgDailyReportSummaryEnabled, true);
+  } finally {
+    invalidateRuntimeConfigCache();
+  }
+});
+
+test("hot sanitizing still applies the current daily report kind compat", () => {
+  const legacyConfig = sanitizeRuntimeConfigHot({ tgDailyReportEnabled: true });
+  assert.deepEqual(
+    resolveDailyTelegramReportKinds(legacyConfig, legacyConfig),
+    ["summary"],
+    "只有总开关时定时日报必须回落到 summary，而不是静默不发",
+  );
+
+  const explicitConfig = sanitizeRuntimeConfigHot({
+    tgDailyReportEnabled: true,
+    tgDailyReportSummaryEnabled: false,
+    tgDailyReportKvEnabled: false,
+    tgDailyReportD1Enabled: false,
+  });
+  assert.deepEqual(
+    resolveDailyTelegramReportKinds(explicitConfig, explicitConfig),
+    [],
+    "显式关掉全部类型时不能强行补回 summary",
+  );
 });

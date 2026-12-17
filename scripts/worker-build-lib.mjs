@@ -46,3 +46,63 @@ export async function buildWorkerBundle({ outDir, write = true }) {
   console.log(`[worker-build] worker.js ${bundleBytes} bytes (budget ${MAX_WORKER_BUNDLE_BYTES})`);
   return chunks[0];
 }
+
+function minifyCssFragment(cssText = "") {
+  return String(cssText || "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([{};,])\s*/g, "$1")
+    .replace(/([a-zA-Z0-9-])\s*:\s+/g, "$1:")
+    .replace(/;\}/g, "}")
+    .trim();
+}
+
+function minifyHtmlFragment(htmlText = "") {
+  return String(htmlText || "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/>\s+</g, "><")
+    .replace(/^\s+</, "<")
+    .replace(/>\s+$/, ">");
+}
+
+function minifyStyleTagSegment(segment = "") {
+  return String(segment || "").replace(
+    /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
+    (_full, openTag, cssBody, closeTag) => `${openTag}${minifyCssFragment(cssBody)}${closeTag}`,
+  );
+}
+
+/**
+ * Minify HTML, SVG, and CSS sections inside raw template string fragments at build time
+ * while keeping inline `<script>` JS code intact.
+ *
+ * @param {string} rawText
+ * @param {{ cssOnly?: boolean }} [options]
+ */
+export function minifyInlineHtmlTemplateFragment(rawText = "", options = {}) {
+  const source = String(rawText || "");
+  if (!source) return source;
+  if (options?.cssOnly === true) {
+    return minifyCssFragment(source);
+  }
+  const segments = source.split(/(<script\b[^>]*>[\s\S]*?<\/script>)/gi);
+  return segments
+    .map((segment, index) => {
+      if (!segment) return "";
+      if (index % 2 === 1) {
+        return segment.replace(/^[ \t]+(?=\S)/gm, "").replace(/\r?\n[ \t]*\r?\n+/g, "\n");
+      }
+      const styleSplit = segment.split(/(<style\b[^>]*>[\s\S]*?<\/style>)/gi);
+      return styleSplit
+        .map((chunk, chunkIndex) => {
+          if (!chunk) return "";
+          if (chunkIndex % 2 === 1) {
+            return minifyStyleTagSegment(chunk);
+          }
+          return minifyHtmlFragment(chunk);
+        })
+        .join("");
+    })
+    .join("");
+}

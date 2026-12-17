@@ -6,6 +6,7 @@ import {
   fetchRequest,
   isolateState,
   logBindingStates,
+  resetExecutionBindingCacheStates,
   resetNodeBindingCacheStates,
   resetRuntimeBindingStates,
   runtimeState,
@@ -65,6 +66,7 @@ export function createTestApplication() {
 
 export function resetIsolateState() {
   resetNodeBindingCacheStates();
+  resetExecutionBindingCacheStates();
   resetRuntimeBindingStates();
   logBindingStates.reset();
   for (const partition of [cacheState, runtimeState, databaseReadinessState]) {
