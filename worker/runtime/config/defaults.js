@@ -15,8 +15,9 @@ export const CACHE_DEFAULTS = Object.freeze({
   PlaybackRouteHotCacheTtlMs: 86400 * 1e3,
   PlaybackRouteHotCacheMax: 256,
   // 只决定跨 colo 的节点变更可见延迟；同 isolate 写入走 generation 立即失效。
-  // 1s 时每个有流量的 isolate 恒定 1 次 KV 读/秒（86,400 次/天，免费版额度 100,000/天）。
-  NodesRevisionCacheTtlMs: 10 * 1e3,
+  // 1s 时每个有流量的 isolate 恒定 1 次 KV 读/秒（86,400 次/天，免费版额度 100,000/天）；
+  // 60s 与 CacheTTL 对齐，降到约 1,440 次/天。
+  NodesRevisionCacheTtlMs: 60 * 1e3,
   NodesReadConcurrency: 12,
   CacheTtlImagesDays: 30,
   PingCacheMinutes: 10,
@@ -24,7 +25,7 @@ export const CACHE_DEFAULTS = Object.freeze({
   PlaybackInfoCacheMax: 64,
   PlaybackInfoCacheEntryMaxBytes: 256 * 1024,
   PlaybackInfoCacheTotalMaxBytes: 4 * 1024 * 1024,
-  VideoProgressForwardIntervalSec: 8,
+  VideoProgressForwardIntervalSec: 15,
   VideoProgressForwardSessionMax: 128,
   VideoProgressSnapshotMaxBytes: 32 * 1024,
   RateLimitCacheMax: 4096,

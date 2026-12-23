@@ -88,16 +88,30 @@ function inspectRuntimeAssets(html = "") {
 async function checkAdminVendorStore() {
   const { ADMIN_VENDOR_PINS, buildAdminVendorAssetKey } = await import("./build-admin-vendor.mjs");
   const vendorDirectory = path.resolve(process.cwd(), "dist/vendor");
+  const sourceVendorDirectory = path.resolve(process.cwd(), "vendor");
   const problems = [];
   for (const pin of ADMIN_VENDOR_PINS) {
     const assetKey = buildAdminVendorAssetKey(pin.upstreamUrl, "script");
-    let size = 0;
+    let distBuffer = null;
+    let sourceBuffer = null;
     try {
-      size = (await readFile(path.join(vendorDirectory, assetKey))).length;
+      distBuffer = await readFile(path.join(vendorDirectory, assetKey));
     } catch {
-      size = 0;
+      distBuffer = null;
     }
-    if (size <= 0) problems.push(`${pin.key}: 缺少 dist/vendor/${assetKey}`);
+    try {
+      sourceBuffer = await readFile(path.join(sourceVendorDirectory, assetKey));
+    } catch {
+      sourceBuffer = null;
+    }
+    if (!distBuffer || distBuffer.length <= 0)
+      problems.push(`${pin.key}: 缺少 dist/vendor/${assetKey}`);
+    else if (!sourceBuffer || sourceBuffer.length <= 0)
+      problems.push(`${pin.key}: 缺少 frontend/vendor/${assetKey}`);
+    else if (!distBuffer.equals(sourceBuffer))
+      problems.push(
+        `${pin.key}: dist/vendor/${assetKey} 与 frontend/vendor/${assetKey} 内容不一致`,
+      );
   }
   return problems;
 }

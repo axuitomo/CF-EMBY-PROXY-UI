@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-V20.5-2563eb">
+  <img alt="version" src="https://img.shields.io/badge/version-V20.6-2563eb">
   <img alt="platform" src="https://img.shields.io/badge/platform-Cloudflare%20Workers-orange">
   <img alt="storage" src="https://img.shields.io/badge/storage-KV%20%2B%20D1-green">
   <img alt="ui" src="https://img.shields.io/badge/panel-SaaS%20UI-purple">
@@ -17,7 +17,7 @@ CF-EMBY-PROXY-UI 用一台 Cloudflare Worker 给多台 Emby / Jellyfin 服务器
 - 配置与节点存在 KV（`ENI_KV`），日志与统计存在 D1（`DB`，可选）
 - 大视频流尽量不经过 Worker 内存，交给 Cloudflare 数据面转发
 
-> 当前 **V20.5** 修复了 MediaStationGo 等兼容源站反代播放 404 的自回环问题：回源不再无条件注入 Worker 自身的 `X-Forwarded-Host` 与 `X-Forwarded-Proto`，防止源站在 `302` 跳转时拼出脱离节点前缀的 Worker 域名地址并导致自回环 404；同时在重定向跟随与直连探测路径补上自回环重映射兜底，并将 `/api/stream/{id}`（含 `/emby/api/stream/{id}`）纳入媒体主字节流与播放关键路径识别，支持直连分流与 `PlaybackInfo` 重写。逐条变更见 [CHANGELOG.md](./CHANGELOG.md)。
+> 当前 **V20.6** 加固了 Range 请求与 HLS/DASH 分片处理：跨源 `30x` 跳转跟随会剥离原源站 `If-Range` 并保留 `Range`（`playbackRelay` 首跳保留 `If-Range`）；`/hls*` 与 `/dash` 下的 `.mp4` / `.fmp4` / `.cmfv` / `.cmfa` 分片统一归类为 `segment`，`static=true` / `download=true` 判定改为大小写不敏感；CORS `Access-Control-Expose-Headers` 补充暴露 `Accept-Ranges` 与 `ETag`；无鉴权直连 Range 的 `HEAD` 探测剥离 `Range` / `If-Range`、仅负缓存 `200`/`204`/`206`、遵守 `Cache-Control` / `Expires` TTL 且不再做跨请求共享；二进制媒体 `Range` 请求强制 `Accept-Encoding: identity`。逐条变更见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ![CF-EMBY-PROXY-UI 管理后台截图](https://web.axuitomo.qzz.io/api/p/img/github/PixPin_2026-08-03_14-00-35.png?download=true&sign=TltPfTfUurzkQ5FsY4rpQ1Wd%2Bwu1Oji3rC%2FVo2NbV%2BM%3D%3A0)
 

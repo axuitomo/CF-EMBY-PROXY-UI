@@ -1,3 +1,4 @@
+import { getUtf8ByteLength } from "../../../core/primitives.js";
 import { isJsonHttpMediaType } from "../http/media-types.js";
 import {
   createPlaybackInfoRepresentation,
@@ -6,10 +7,8 @@ import {
 } from "./contract.js";
 import { sanitizePlaybackInfoSerializedResponseHeaders } from "./rewrite.js";
 
-const textEncoder = new TextEncoder();
-
 function encodedBodyBytes(bodyText) {
-  return textEncoder.encode(String(bodyText || "")).byteLength;
+  return getUtf8ByteLength(bodyText ?? "");
 }
 
 // 结构校验的唯一实现：请求路径的目标条目（get）与维护期分片清扫（cleanMap）共用。
@@ -42,6 +41,46 @@ export class PlaybackInfoCacheStore {
     this.maxEntries = Math.max(1, Number(options.maxEntries) || 1);
     this.maxEntryBytes = Math.max(1, Number(options.maxEntryBytes) || 1);
     this.maxTotalBytes = Math.max(1, Number(options.maxTotalBytes) || 1);
+    // 字节总量按条目增量记账：写入与淘汰都就地更新，热路径不再每写一次就全表求和。
+    this.totalBytes = 0;
+    this.recomputeTotalBytes();
+  }
+
+  dropEntry(cacheKey) {
+    const entry = this.entries.get(cacheKey);
+    if (!entry) return;
+    this.totalBytes = Math.max(0, this.totalBytes - (Number(entry.bodyBytes) || 0));
+    this.entries.delete(cacheKey);
+  }
+
+  recomputeTotalBytes() {
+    let totalBytes = 0;
+    for (const entry of this.entries.values()) {
+      const storedBytes = Number(entry?.bodyBytes);
+      const bodyBytes =
+        Number.isFinite(storedBytes) && storedBytes > 0
+          ? storedBytes
+          : encodedBodyBytes(entry?.bodyText);
+      if (entry && typeof entry === "object") entry.bodyBytes = bodyBytes;
+      totalBytes += bodyBytes;
+    }
+    this.totalBytes = totalBytes;
+    return totalBytes;
+  }
+
+  // 热路径版本：不做全表过期扫描（过期由 get() 懒删除，维护期 cleanup() 兜底），
+  // 只从队首按 maxEntries / maxTotalBytes 淘汰，复杂度是 O(被淘汰条目数)。
+  evictToLimits() {
+    while (this.entries.size > this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.dropEntry(oldestKey);
+    }
+    while (this.totalBytes > this.maxTotalBytes && this.entries.size > 0) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.dropEntry(oldestKey);
+    }
   }
 
   cleanup(now = this.now()) {
@@ -51,28 +90,21 @@ export class PlaybackInfoCacheStore {
     }
     while (this.entries.size > this.maxEntries) {
       const oldestKey = this.entries.keys().next().value;
-      if (!oldestKey) break;
+      if (oldestKey === undefined) break;
       this.entries.delete(oldestKey);
     }
-    let totalBytes = 0;
-    for (const entry of this.entries.values()) {
-      // shortcut: 这里只统计字节，不再逐条 JSON 校验或重新编码（该开销曾占满播放热点路径）；
-      // 入缓存时由 set() 完成结构校验，维护期清扫会再次校验，脏条目仍不可能被投递。
-      const storedBytes = Number(entry?.bodyBytes);
-      const bodyBytes =
-        Number.isFinite(storedBytes) && storedBytes > 0
-          ? storedBytes
-          : encodedBodyBytes(entry?.bodyText);
-      entry.bodyBytes = bodyBytes;
-      totalBytes += bodyBytes;
-    }
+    // shortcut: 这里只统计字节，不再逐条 JSON 校验或重新编码（该开销曾占满播放热点路径）；
+    // 入缓存时由 set() 完成结构校验，维护期清扫会再次校验，脏条目仍不可能被投递。
+    // 触发升级：若新增绕过 set() 直接写入缓存的入口，或清扫检测到脏条目，改为按写入签名/版本号校验。
+    let totalBytes = this.recomputeTotalBytes();
     while (this.entries.size > 0 && totalBytes > this.maxTotalBytes) {
       const oldestKey = this.entries.keys().next().value;
-      if (!oldestKey) break;
+      if (oldestKey === undefined) break;
       const oldestEntry = this.entries.get(oldestKey);
       totalBytes -= Number(oldestEntry?.bodyBytes) || 0;
       this.entries.delete(oldestKey);
     }
+    this.totalBytes = totalBytes;
   }
 
   set(cacheKey, representation, metadata = {}) {
@@ -101,7 +133,7 @@ export class PlaybackInfoCacheStore {
     const headers = sanitizePlaybackInfoSerializedResponseHeaders(response.headers);
     headers.delete("Set-Cookie");
     const now = this.now();
-    this.entries.delete(cacheKey);
+    if (this.entries.has(cacheKey)) this.dropEntry(cacheKey);
     this.entries.set(cacheKey, {
       nodeName: String(metadata.nodeName || "")
         .trim()
@@ -117,7 +149,8 @@ export class PlaybackInfoCacheStore {
       storedAt: now,
       expiresAt: now + ttlMs,
     });
-    this.cleanup(now);
+    this.totalBytes += bodyBytes;
+    this.evictToLimits();
     return true;
   }
 
@@ -127,7 +160,7 @@ export class PlaybackInfoCacheStore {
     if (!entry) return null;
     const expiresAt = Number(entry.expiresAt) || 0;
     if (expiresAt > 0 && expiresAt <= this.now()) {
-      this.entries.delete(cacheKey);
+      this.dropEntry(cacheKey);
       return null;
     }
     let response;
@@ -138,7 +171,7 @@ export class PlaybackInfoCacheStore {
         headers: new Headers(Array.isArray(entry.headers) ? entry.headers : []),
       });
     } catch {
-      this.entries.delete(cacheKey);
+      this.dropEntry(cacheKey);
       return null;
     }
     // 不变量：entry.payload 与写入时的表示层共享同一个对象，下游只读
@@ -150,7 +183,7 @@ export class PlaybackInfoCacheStore {
       payload: entry.payload,
     });
     if (!representation) {
-      this.entries.delete(cacheKey);
+      this.dropEntry(cacheKey);
       return null;
     }
     this.entries.delete(cacheKey);

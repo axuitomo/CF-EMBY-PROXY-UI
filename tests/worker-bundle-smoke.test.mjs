@@ -87,7 +87,8 @@ test("bundled worker.js serves ASSETS, rewrites vendor URLs, and handles schedul
     });
     const vendorBody = await vendorResponse.text();
     if (process.platform === "win32" && vendorResponse.status === 502) {
-      // miniflare@4.20260730.0 encodes nested Windows paths as `vendor%5Cfile` in assets-kv.worker.js.
+      // TODO(miniflare-win32): miniflare@4.20260730.0 encodes nested Windows paths as `vendor%5Cfile`
+      // in assets-kv.worker.js. Remove this branch once miniflare fixes nested static asset routing on win32.
       assert.match(vendorBody, /Bundled vendor asset fetch failed \(HTTP 500\)/);
     } else {
       assert.equal(vendorResponse.status, 200);

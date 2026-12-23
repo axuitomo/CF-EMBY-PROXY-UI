@@ -25,6 +25,7 @@ const defaultModuleMaxLines = 1500;
 // line counts (tab to space indentation, trailing commas, wrapping), so the
 // budget leaves headroom over the pre-format 1500-line limit.
 const facadeRegionMaxLines = 1800;
+const facadeModuleMaxLines = 30500;
 const facadeSignatures = new Map([
   ["AdminConsoleFacade", ["request", "env", "ctx"]],
   ["NodeProxyFacade", ["request", "env", "ctx", "routeContext"]],
@@ -52,22 +53,46 @@ function normalizeName(name) {
 function getFacadeRegionSpans(source) {
   const lines = String(source || "").split(/\r?\n/);
   const spans = [];
-  let active = null;
+  const errors = [];
+  const stack = [];
   for (let index = 0; index < lines.length; index += 1) {
     const region = /^\/\/#region\s+(.+)$/.exec(lines[index]);
     if (region) {
-      active = { name: region[1].trim(), line: index + 1 };
+      const entry = { name: region[1].trim(), line: index + 1 };
+      if (stack.length > 0) {
+        errors.push({
+          code: "FACADE_REGION_NESTED",
+          line: entry.line,
+          message: `nested //#region ${entry.name} inside ${stack[stack.length - 1].name}`,
+        });
+      }
+      stack.push(entry);
       continue;
     }
-    if (!/^\/\/#endregion\b/.test(lines[index]) || !active) continue;
+    if (!/^\/\/#endregion\b/.test(lines[index])) continue;
+    const active = stack.pop();
+    if (!active) {
+      errors.push({
+        code: "FACADE_REGION_UNMATCHED_END",
+        line: index + 1,
+        message: "unmatched //#endregion marker",
+      });
+      continue;
+    }
     spans.push({
       name: active.name,
       line: active.line,
       lines: index + 1 - active.line + 1,
     });
-    active = null;
   }
-  return spans;
+  for (const unclosed of stack) {
+    errors.push({
+      code: "FACADE_REGION_UNCLOSED",
+      line: unclosed.line,
+      message: `unclosed //#region ${unclosed.name}`,
+    });
+  }
+  return { spans, errors };
 }
 
 function classify(name) {
@@ -315,7 +340,23 @@ function analyzeFiles(fileSources, { strictRepository = false } = {}) {
       );
     }
     if (production && name === facadeModuleName) {
-      const spans = getFacadeRegionSpans(source);
+      const { spans, errors: regionErrors } = getFacadeRegionSpans(source);
+      if (lineCount > facadeModuleMaxLines) {
+        errors.push(
+          makeError(
+            "FACADE_TOO_LARGE",
+            name,
+            `facade exceeds its ${facadeModuleMaxLines}-line ceiling; found ${lineCount}`,
+          ),
+        );
+      }
+      for (const regionError of regionErrors) {
+        errors.push(
+          makeError(regionError.code, name, regionError.message, {
+            loc: { start: { line: regionError.line, column: 0 } },
+          }),
+        );
+      }
       if (!spans.length) {
         errors.push(
           makeError("FACADE_REGIONS", name, "facade modules must declare bounded //#region blocks"),

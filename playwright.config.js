@@ -3,22 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 // 与 frontend/.env.example 的默认管理员路径保持一致；架构文档里这是唯一入口。
 const adminPath = "/admin";
 const port = Number(process.env.E2E_PORT || 8787);
-const adminPassword = process.env.E2E_ADMIN_PASS || "e2e-local-admin-pass";
-const jwtSecret = process.env.E2E_JWT_SECRET || "e2e-local-jwt-secret";
-// 本地 KV/D1 状态分区。清空动作放在 webServer 命令里执行：配置模块在 worker 进程里会再跑一遍，
-// 那时 workerd 已经锁住 sqlite，删不掉。想续跑上一次状态就直接手动起 wrangler 再设 CI=0 复用。
-const persistDirectory = ".wrangler/e2e";
-// 每条命令前先清空状态分区，保证从空 KV/D1 开始（改前先看上面那段注释）。
-const wranglerCommand = [
-  `node -e "require('node:fs').rmSync('${persistDirectory}',{recursive:true,force:true})"`,
-  "&&",
-  "node node_modules/wrangler/bin/wrangler.js dev",
-  "--config wrangler.e2e.toml",
-  `--port ${port}`,
-  `--persist-to ${persistDirectory}`,
-  `--var ADMIN_PASS:${adminPassword}`,
-  `--var JWT_SECRET:${jwtSecret}`,
-].join(" ");
+// 通过独立启动器以 shell: false 传参，避免 E2E_ADMIN_PASS / E2E_JWT_SECRET 含空格或元字符时出错或注入。
+const wranglerCommand = "node ./scripts/run-e2e-server.mjs";
 
 export default defineConfig({
   testDir: "./tests/e2e",

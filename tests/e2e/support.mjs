@@ -2,9 +2,8 @@ import { expect } from "@playwright/test";
 
 export const adminPassword = process.env.E2E_ADMIN_PASS || "e2e-local-admin-pass";
 
-// 首帧依赖 4 个 jsdelivr 脚本 + 浏览器里编译整页 Tailwind：冷启动（首次握手、v4 首次
-// 编译）实测能把首帧拖到 26s，给某个选择器定 20s 死等就会假失败。
-// 这里等壳层自己的启动标志；真启动不起来时，失败信息里带上壳层记录的启动错误。
+// 首帧加载 3 个同源 /vendor/ 脚本并配合构建期预编译的 Tailwind CSS：
+// 冷启动时等待壳层自己的启动标志；真启动不起来时，失败信息里带上壳层记录的启动错误。
 export async function loginAndWaitForAdminBoot(page) {
   await page.goto("/admin");
   await page.fill("#admin-login-password", adminPassword);

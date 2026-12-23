@@ -23,6 +23,7 @@ export function buildProxyErrorState(execution, upstreamState, options = {}) {
   const responseHeaders = new Headers(response?.headers || {});
   [
     "Accept-Ranges",
+    "Content-Digest",
     "Content-Disposition",
     "Content-Encoding",
     "Content-Length",
@@ -33,6 +34,7 @@ export function buildProxyErrorState(execution, upstreamState, options = {}) {
     "Last-Modified",
     "Location",
     "Refresh",
+    "Repr-Digest",
     "Set-Cookie",
     "Transfer-Encoding",
   ].forEach((header) => responseHeaders.delete(header));

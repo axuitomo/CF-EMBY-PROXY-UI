@@ -4,8 +4,14 @@ import test from "node:test";
 
 import { minifyInlineHtmlTemplateFragment } from "../scripts/worker-build-lib.mjs";
 import { serializeBoundedJson as serializeBoundedLogDetailJson } from "../worker/core/bounded-json.js";
-import { hashStableStringParts, hashStableText } from "../worker/core/hashing.js";
-import { runWithConcurrency } from "../worker/core/primitives.js";
+import {
+  hashPlaybackSessionFingerprint,
+  hashStableStringParts,
+  hashStableText,
+  hashStableText64,
+} from "../worker/core/hashing.js";
+import { normalizeNodeNameList, runWithConcurrency } from "../worker/core/primitives.js";
+import { isForbiddenRuntimeAsset } from "../worker/runtime/admin/html-asset-policy.js";
 import { buildResolvedAdminIndexState } from "../worker/runtime/admin/index-source.js";
 import { detectCloudflareWorkerScriptUploadSyntax } from "../worker/runtime/admin/worker-upload.js";
 import {
@@ -51,26 +57,35 @@ import { resolveEffectiveNodeRealClientIpMode } from "../worker/runtime/nodes/le
 import { normalizeNodeRealClientIpMode } from "../worker/runtime/nodes/policy-model.js";
 import { createTargetRecord } from "../worker/runtime/nodes/target-model.js";
 import { IMAGE_MISS_CACHE_TTL_SEC } from "../worker/runtime/proxy/constants.js";
+import { buildProxyErrorState } from "../worker/runtime/proxy/http/proxy-error-response.js";
 import {
   buildCanonicalWorkerMetadataCacheKey,
+  buildNodeDerivedCacheRevision,
   buildWorkerMetadataCacheIdentityPartition,
   buildWorkerMetadataCacheLookupRequest,
   buildWorkerMetadataCachePolicyRevision,
   buildWorkerMetadataPrewarmIdentityPartition,
   hasWorkerMetadataPrivateIdentity,
+  PUBLIC_METADATA_IDENTITY_PARTITION,
 } from "../worker/runtime/proxy/metadata-cache/model.js";
 import { PlaybackInfoCacheStore } from "../worker/runtime/proxy/playback/cache.js";
 import {
   createPlaybackInfoRepresentation,
   inspectPlaybackInfoResponse,
 } from "../worker/runtime/proxy/playback/contract.js";
-import { isEmbyWebProxyPath } from "../worker/runtime/proxy/routing/path-model.js";
+import { sanitizePlaybackInfoSerializedResponseHeaders } from "../worker/runtime/proxy/playback/rewrite.js";
+import { isPlaybackCriticalProxyPath } from "../worker/runtime/proxy/routing/path-classification.js";
+import {
+  getCorsHeadersForResponse,
+  isEmbyWebProxyPath,
+} from "../worker/runtime/proxy/routing/path-model.js";
 import {
   buildPlaybackRelayProxyUrl,
   buildProbeUpstreamUrl,
   buildUpstreamProxyUrl,
   resolvePlaybackInfoRewriteUrlMode,
   resolvePlaybackRelayRequest,
+  sanitizeSyntheticRedirectHeaders,
 } from "../worker/runtime/proxy/routing/url-model.js";
 import { createTestApplication } from "../worker/testing/hooks.js";
 // 与 frontend/scripts/build-admin-vendor.mjs 的 pins 一致：vendor 产物文件名 = hashStableText(upstreamUrl)。
@@ -1784,7 +1799,6 @@ test("stable admin shell cache-hit status writes are throttled per D1 binding", 
     assert.equal(writes.length, 1);
     assert.deepEqual(Object.keys(isolateState.AdminShellStatusWriteState.get(db) || {}).sort(), [
       "fingerprint",
-      "writePromise",
       "writtenAt",
     ]);
 
@@ -2303,9 +2317,6 @@ test("remote shell cache identity separates legacy, transform, and full bootstra
 
 test("legacy stale cache migrates to the current key before one failing SWR task", async () => {
   const adminEnv = { ADMIN_PATH: "/admin" };
-  const adminEnvState = getExecutionBindingCacheState(adminEnv);
-  adminEnvState.SingleFlightTasks.clear();
-  adminEnvState.AdminRemoteShellCacheMutationChains.clear();
   const remoteShellIndexUrl = "https://example.test/releases/v1/index.html";
   const legacyHtml =
     '<!doctype html><html><head><script id="admin-bootstrap" type="application/json">{"old":true}</script><script>tailwind.config={}</script></head><body><div id="app"></div></body></html>';
@@ -2393,15 +2404,10 @@ test("legacy stale cache migrates to the current key before one failing SWR task
   assert.match(storedWrites[0].html, /id="admin-tailwind-prelude"/);
   assert.equal(storedResponses.has(storedWrites[0].url.href), true);
   assert.equal(reportedWarnings.length, 1);
-  assert.equal(adminEnvState.SingleFlightTasks.size, 0);
-  assert.equal(adminEnvState.AdminRemoteShellCacheMutationChains.size, 0);
 });
 
-test("concurrent legacy migration cannot overwrite a fresh revalidation in one isolate", async () => {
+test("concurrent legacy migrations run independently without cross-request promise chains", async () => {
   const adminEnv = { ADMIN_PATH: "/admin" };
-  const adminEnvState = getExecutionBindingCacheState(adminEnv);
-  adminEnvState.SingleFlightTasks.clear();
-  adminEnvState.AdminRemoteShellCacheMutationChains.clear();
   const remoteShellIndexUrl = "https://example.test/releases/v1/index.html";
   const legacyHtml = adminShellDocument({
     head: "<script>tailwind.config={}</script>",
@@ -2415,7 +2421,6 @@ test("concurrent legacy migration cannot overwrite a fresh revalidation in one i
     sourceUrl: remoteShellIndexUrl,
     cachedAt: 1,
   });
-  const freshCommitted = createDeferred();
   const backgroundTasks = [];
   let currentMatchCount = 0;
   let legacyMatchCount = 0;
@@ -2435,16 +2440,10 @@ test("concurrent legacy migration cannot overwrite a fresh revalidation in one i
     },
     async put(_request, response) {
       const html = await response.clone().text();
-      if (html.includes("legacy-marker")) {
-        staleWriteCount += 1;
-        if (staleWriteCount > 1) await freshCommitted.promise;
-      } else if (html.includes("fresh-marker")) {
-        freshWriteCount += 1;
-      } else {
-        throw new Error("unexpected remote shell cache write");
-      }
+      if (html.includes("legacy-marker")) staleWriteCount += 1;
+      else if (html.includes("fresh-marker")) freshWriteCount += 1;
+      else throw new Error("unexpected remote shell cache write");
       currentStoredResponse = response.clone();
-      if (html.includes("fresh-marker")) freshCommitted.resolve();
     },
   };
   const ctx = {
@@ -2458,7 +2457,6 @@ test("concurrent legacy migration cannot overwrite a fresh revalidation in one i
       caches: { default: edgeCache },
       fetch: async () => {
         revalidationFetchCount += 1;
-        if (revalidationFetchCount > 1) throw new Error("duplicate revalidation");
         return new Response(adminShellDocument({ body: '<div id="app">fresh-marker</div>' }), {
           headers: {
             "Content-Type": "text/html; charset=utf-8",
@@ -2486,21 +2484,16 @@ test("concurrent legacy migration cannot overwrite a fresh revalidation in one i
     },
   );
 
-  assert.equal(currentMatchCount, 2);
-  assert.equal(legacyMatchCount, 1);
-  assert.equal(staleWriteCount, 1);
-  assert.equal(freshWriteCount, 1);
-  assert.equal(revalidationFetchCount, 1);
+  assert.equal(currentMatchCount, 4);
+  assert.equal(legacyMatchCount, 2);
+  assert.equal(staleWriteCount, 2);
+  assert.equal(freshWriteCount, 2);
+  assert.equal(revalidationFetchCount, 2);
   assert.match(await currentStoredResponse.text(), /fresh-marker/);
-  assert.equal(adminEnvState.SingleFlightTasks.size, 0);
-  assert.equal(adminEnvState.AdminRemoteShellCacheMutationChains.size, 0);
 });
 
-test("legacy migration waits for an in-flight fresh write after current-cache eviction", async () => {
+test("legacy migration proceeds independently after current-cache eviction", async () => {
   const adminEnv = { ADMIN_PATH: "/admin" };
-  const adminEnvState = getExecutionBindingCacheState(adminEnv);
-  adminEnvState.SingleFlightTasks.clear();
-  adminEnvState.AdminRemoteShellCacheMutationChains.clear();
   const remoteShellIndexUrl = "https://example.test/releases/v1/index.html";
   const staleResponse = buildAdminRemoteShellStoredResponse(
     adminShellDocument({ body: '<div id="app">stale-marker</div>' }),
@@ -2521,7 +2514,6 @@ test("legacy migration waits for an in-flight fresh write after current-cache ev
   const revalidationFetchStarted = createDeferred();
   const allowFreshFetch = createDeferred();
   const legacyMatchObserved = createDeferred();
-  const freshCommitted = createDeferred();
   const backgroundTasks = [];
   let currentStoredResponse = staleResponse.clone();
   let revalidationFetchCount = 0;
@@ -2542,12 +2534,10 @@ test("legacy migration waits for an in-flight fresh write after current-cache ev
       if (html.includes("fresh-marker")) {
         freshWriteCount += 1;
         currentStoredResponse = response.clone();
-        freshCommitted.resolve();
         return;
       }
       if (html.includes("legacy-marker")) {
         staleWriteCount += 1;
-        await freshCommitted.promise;
         currentStoredResponse = response.clone();
         return;
       }
@@ -2587,23 +2577,19 @@ test("legacy migration waits for an in-flight fresh write after current-cache ev
       await revalidationFetchStarted.promise;
 
       currentStoredResponse = null;
-      const secondResponsePromise = render();
+      const secondResponse = await render();
       await legacyMatchObserved.promise;
+      assert.match(await secondResponse.text(), /legacy-marker/);
       allowFreshFetch.resolve();
-
-      const secondResponse = await secondResponsePromise;
-      assert.match(await secondResponse.text(), /fresh-marker/);
       await Promise.all(backgroundTasks);
     },
   );
 
-  assert.equal(revalidationFetchCount, 1);
+  assert.equal(revalidationFetchCount, 2);
   assert.equal(legacyMatchCount, 1);
-  assert.equal(staleWriteCount, 0);
-  assert.equal(freshWriteCount, 1);
+  assert.equal(staleWriteCount, 1);
+  assert.equal(freshWriteCount, 2);
   assert.match(await currentStoredResponse.text(), /fresh-marker/);
-  assert.equal(adminEnvState.SingleFlightTasks.size, 0);
-  assert.equal(adminEnvState.AdminRemoteShellCacheMutationChains.size, 0);
 });
 
 test("304 refresh preserves representation and upstream validators", async () => {
@@ -2669,8 +2655,6 @@ test("304 refresh preserves representation and upstream validators", async () =>
 
 test("cached remote shell route returns a stable conditional 304", async () => {
   const adminEnv = { ADMIN_PATH: "/admin" };
-  const adminEnvState = getExecutionBindingCacheState(adminEnv);
-  adminEnvState.SingleFlightTasks.clear();
   const remoteShellIndexUrl = "https://example.test/releases/v1/index.html";
   const cachedResponse = buildAdminRemoteShellStoredResponse(
     adminShellDocument({ body: '<div id="app">cached</div>' }),
@@ -2722,11 +2706,9 @@ test("cached remote shell route returns a stable conditional 304", async () => {
 
   assert.equal(cacheReadCount, 1);
   assert.equal(fetchCount, 0);
-  assert.equal(adminEnvState.SingleFlightTasks.size, 0);
 });
 
 test("remote shell does not reuse source Last-Modified for transformed representations", async () => {
-  isolateState.SingleFlightTasks.clear();
   const remoteShellIndexUrl = "https://example.test/releases/v1/index.html";
   const cachedResponse = buildAdminRemoteShellStoredResponse(
     adminShellDocument({ body: '<div id="app">new-bootstrap</div>' }),
@@ -2768,10 +2750,8 @@ test("remote shell does not reuse source Last-Modified for transformed represent
   );
 });
 
-test("concurrent remote shell cold loads share one upstream fetch", async () => {
+test("concurrent remote shell cold loads do not share cross-request promises", async () => {
   const adminEnv = { ADMIN_PATH: "/admin" };
-  const adminEnvState = getExecutionBindingCacheState(adminEnv);
-  adminEnvState.SingleFlightTasks.clear();
   const remoteShellIndexUrl = "https://example.test/releases/v1/index.html";
   const fetchGate = createDeferred();
   let upstreamFetchCount = 0;
@@ -2824,16 +2804,12 @@ test("concurrent remote shell cold loads share one upstream fetch", async () => 
     kernel.patchOpsStatus = originalPatchOpsStatus;
   }
 
-  assert.equal(upstreamFetchCount, 1);
-  assert.equal(cacheWriteCount, 1);
-  assert.equal(adminEnvState.SingleFlightTasks.size, 0);
+  assert.equal(upstreamFetchCount, 6);
+  assert.equal(cacheWriteCount, 6);
 });
 
 test("cached remote shell responses are materialized before leaving their loader", async () => {
   const adminEnv = { ADMIN_PATH: "/admin" };
-  const adminEnvState = getExecutionBindingCacheState(adminEnv);
-  adminEnvState.SingleFlightTasks.clear();
-  adminEnvState.AdminRemoteShellCacheMutationChains.clear();
   const remoteShellIndexUrl = "https://example.test/releases/v1/index.html";
   const matchedResponse = buildAdminRemoteShellStoredResponse(
     adminShellDocument({ body: '<div id="app">cached-shell</div>' }),
@@ -2880,8 +2856,6 @@ test("cached remote shell responses are materialized before leaving their loader
     kernel.patchOpsStatus = originalPatchOpsStatus;
   }
   assert.equal(cacheWriteCount, 0);
-  assert.equal(adminEnvState.SingleFlightTasks.size, 0);
-  assert.equal(adminEnvState.AdminRemoteShellCacheMutationChains.size, 0);
 });
 
 test("vendor warmup preserves order and limits concurrency", async () => {
@@ -2947,7 +2921,9 @@ test("metadata cache keys partition identities without exposing credentials", as
     buildWorkerMetadataCacheIdentityPartition(secondIdentityRequest),
   ]);
 
-  assert.match(anonymousPartition, /^[a-f0-9]{64}$/);
+  assert.equal(anonymousPartition, PUBLIC_METADATA_IDENTITY_PARTITION);
+  assert.match(firstPartition, /^[a-f0-9]{16}$/);
+  assert.match(secondPartition, /^[a-f0-9]{16}$/);
   assert.notEqual(firstPartition, secondPartition);
   assert.equal(hasWorkerMetadataPrivateIdentity(anonymousRequest), false);
   assert.equal(hasWorkerMetadataPrivateIdentity(firstIdentityRequest), true);
@@ -3016,14 +2992,13 @@ test("metadata prewarm partitions each target's sensitive query", async () => {
     ),
   ]);
 
-  assert.match(firstPartition, /^[a-f0-9]{64}$/);
+  assert.match(firstPartition, /^[a-f0-9]{16}$/);
   assert.notEqual(firstPartition, secondPartition);
   assert.doesNotMatch(firstPartition, /target-secret|shared-header-secret|shared-session/);
 });
 
 test("metadata prewarm single-flight has four slots and always releases failed entries", async () => {
-  const tasks = isolateState.MetadataPrewarmTasks;
-  tasks.clear();
+  const tasks = new Map();
   const gate = createDeferred();
   let started = 0;
   const flights = Array.from({ length: 4 }, (_, index) =>
@@ -3034,6 +3009,7 @@ test("metadata prewarm single-flight has four slots and always releases failed e
         await gate.promise;
         return { cached: true, bytes: 1 };
       },
+      tasks,
     ),
   );
   await Promise.resolve();
@@ -3043,11 +3019,13 @@ test("metadata prewarm single-flight has four slots and always releases failed e
   const rejectedForCapacity = await proxyService.runMetadataPrewarmSingleFlight(
     new Request("https://cache.test/asset-5"),
     async () => ({ cached: true, bytes: 1 }),
+    tasks,
   );
   assert.equal(rejectedForCapacity.skipped, true);
   const joined = proxyService.runMetadataPrewarmSingleFlight(
     new Request("https://cache.test/asset-0"),
     async () => assert.fail("same final cache key must join the active task"),
+    tasks,
   );
 
   gate.resolve();
@@ -3062,10 +3040,12 @@ test("metadata prewarm single-flight has four slots and always releases failed e
       async () => {
         throw new Error("prewarm failed");
       },
+      tasks,
     ),
     /prewarm failed/,
   );
   assert.equal(tasks.size, 0);
+  assert.equal("MetadataPrewarmTasks" in isolateState, false);
 });
 
 test("metadata prewarm byte guards cancel declared and streaming overages", async () => {
@@ -3228,6 +3208,7 @@ test("private metadata responses stay browser-private and upstream fetch bypasse
   const fetchOptions = await buildFetchOptions(
     new URL("https://origin.test/Items/1/Images/Primary"),
   );
+  assert.equal(fetchOptions.headers.get("Accept-Encoding"), "identity");
   assert.equal(fetchOptions.cache, "no-store");
   assert.equal(Object.hasOwn(fetchOptions, "cf"), false);
 });
@@ -3262,59 +3243,99 @@ test("only image 404/410 responses receive a short client cache lifetime", () =>
   );
 });
 
-test("single-flight deduplicates equal keys while distinct keys run independently", async () => {
-  isolateState.SingleFlightTasks.clear();
+test("single-flight deduplicates equal keys only within a caller-supplied request map", async () => {
+  const tasks = new Map();
   const sharedGate = createDeferred();
   let sharedLoadCount = 0;
-  const first = runSingleFlight("test:shared", async () => {
-    sharedLoadCount += 1;
-    return sharedGate.promise;
-  });
-  const second = runSingleFlight("test:shared", async () => {
-    sharedLoadCount += 1;
-    return "unexpected";
-  });
+  const first = runSingleFlight(
+    "test:shared",
+    async () => {
+      sharedLoadCount += 1;
+      return sharedGate.promise;
+    },
+    tasks,
+  );
+  const second = runSingleFlight(
+    "test:shared",
+    async () => {
+      sharedLoadCount += 1;
+      return "unexpected";
+    },
+    tasks,
+  );
   await Promise.resolve();
   assert.equal(sharedLoadCount, 1);
   sharedGate.resolve("shared-result");
   assert.deepEqual(await Promise.all([first, second]), ["shared-result", "shared-result"]);
 
+  let unscopedCount = 0;
+  const unscopedGate = createDeferred();
+  const unscopedFirst = runSingleFlight("test:unscoped", async () => {
+    unscopedCount += 1;
+    return unscopedGate.promise;
+  });
+  const unscopedSecond = runSingleFlight("test:unscoped", async () => {
+    unscopedCount += 1;
+    return "independent";
+  });
+  await Promise.resolve();
+  assert.equal(unscopedCount, 2);
+  unscopedGate.resolve("first");
+  assert.deepEqual(await Promise.all([unscopedFirst, unscopedSecond]), ["first", "independent"]);
+  assert.equal("SingleFlightTasks" in isolateState, false);
+
   const runningKeys = [];
   const [left, right] = await Promise.all([
-    runSingleFlight("test:left", async () => {
-      runningKeys.push("left");
-      await Promise.resolve();
-      return "left";
-    }),
-    runSingleFlight("test:right", async () => {
-      runningKeys.push("right");
-      await Promise.resolve();
-      return "right";
-    }),
+    runSingleFlight(
+      "test:left",
+      async () => {
+        runningKeys.push("left");
+        await Promise.resolve();
+        return "left";
+      },
+      tasks,
+    ),
+    runSingleFlight(
+      "test:right",
+      async () => {
+        runningKeys.push("right");
+        await Promise.resolve();
+        return "right";
+      },
+      tasks,
+    ),
   ]);
   assert.deepEqual(new Set(runningKeys), new Set(["left", "right"]));
   assert.deepEqual([left, right], ["left", "right"]);
 });
 
 test("single-flight rejection clears the key for a later retry", async () => {
-  isolateState.SingleFlightTasks.clear();
+  const tasks = new Map();
   let loadCount = 0;
   await assert.rejects(
-    runSingleFlight("test:retry", async () => {
-      loadCount += 1;
-      throw new Error("first attempt failed");
-    }),
+    runSingleFlight(
+      "test:retry",
+      async () => {
+        loadCount += 1;
+        throw new Error("first attempt failed");
+      },
+      tasks,
+    ),
     /first attempt failed/,
   );
-  assert.equal(isolateState.SingleFlightTasks.has("test:retry"), false);
+  assert.equal(tasks.has("test:retry"), false);
 
-  const retriedValue = await runSingleFlight("test:retry", async () => {
-    loadCount += 1;
-    return "recovered";
-  });
+  const retriedValue = await runSingleFlight(
+    "test:retry",
+    async () => {
+      loadCount += 1;
+      return "recovered";
+    },
+    tasks,
+  );
   assert.equal(retriedValue, "recovered");
   assert.equal(loadCount, 2);
-  assert.equal(isolateState.SingleFlightTasks.has("test:retry"), false);
+  assert.equal(tasks.has("test:retry"), false);
 });
 
 test("media auth normalization targets the documented Emby and Jellyfin schemes", () => {
@@ -4030,6 +4051,72 @@ test("TMDB fallback retry releases the upstream body it refuses", async () => {
   );
 });
 
+test("TMDB fallback retry replaces releaseFetchController and stays bound to execution lifecycle", async () => {
+  const client = new AbortController();
+  const lifecycle = createProxyRequestLifecycle(client.signal);
+  let retrySignal = null;
+  let originalReleased = 0;
+  let originalBodyCancelled = 0;
+  await withWorkerGlobals(
+    {
+      fetch: async (_url, init = {}) => {
+        retrySignal = init.signal || null;
+        return new Response(JSON.stringify({ TotalRecordCount: 1, Items: [{ Name: "Hit" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+    async () => {
+      const response = new Response(JSON.stringify({ TotalRecordCount: 0, Items: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+      const originalClone = response.clone.bind(response);
+      response.clone = () => {
+        const cloned = originalClone();
+        const postCloneBody = response.body;
+        const originalCancel = postCloneBody.cancel.bind(postCloneBody);
+        postCloneBody.cancel = (...args) => {
+          originalBodyCancelled += 1;
+          return originalCancel(...args);
+        };
+        return cloned;
+      };
+      const state = {
+        response,
+        finalUrl: new URL("https://origin.test/emby/Items?SearchTerm=x&IncludeItemTypes=Movie"),
+        releaseFetchController() {
+          originalReleased += 1;
+        },
+      };
+      const execution = {
+        tmdbConversion: { fallbackTitle: "Blade Runner" },
+        requestMethod: "GET",
+        upstreamTimeoutMs: 8000,
+        request: { signal: client.signal },
+        requestLifecycle: lifecycle,
+      };
+      const next = await proxyService.applyTmdbEmptyResultFallback(execution, state, async () => ({
+        method: "GET",
+      }));
+      assert.equal(originalBodyCancelled, 1);
+      assert.equal(originalReleased, 1);
+      assert.notEqual(next.releaseFetchController, state.releaseFetchController);
+      assert.ok(retrySignal, "retry fetch must carry an abort signal");
+      assert.equal(retrySignal.aborted, false);
+      client.abort();
+      assert.equal(
+        retrySignal.aborted,
+        true,
+        "client abort after fallback selection must abort the retry fetch",
+      );
+      next.releaseFetchController();
+      lifecycle.dispose();
+    },
+  );
+});
+
 test("concurrent TMDB lookups for one id share a single request", async () => {
   isolateState.TmdbLookupCache.clear();
   let fetchCount = 0;
@@ -4060,7 +4147,9 @@ test("concurrent TMDB lookups for one id share a single request", async () => {
       for (let index = 0; index < 20; index += 1) await Promise.resolve();
       release();
       const converted = await Promise.all(pending);
-      assert.equal(fetchCount, 1, "同一个 id 的并发查询应合并成一次 TMDB 请求");
+      assert.equal(fetchCount, 3, "冷并发不跨请求共享 Promise，避免前请求结束导致 1101");
+      await convertTmdbRequestFromUrl(buildUrl(), credentials);
+      assert.equal(fetchCount, 3, "结果写入纯数据缓存后后续请求直接命中");
       for (const url of converted) {
         assert.equal(url.searchParams.get("SearchTerm"), "Blade Runner");
         assert.equal(url.searchParams.get("Years"), "1982");
@@ -5055,6 +5144,66 @@ test("cross-target retry asks for the range without the client validator", async
   }
 });
 
+test("fetchUpstreamWithRetryLoop resolves lastFinalUrl lazily on error and passes finalUrlText on segment fast path", async () => {
+  const primaryTarget = createTargetRecord("https://origin-a.test");
+  const originalPerformUpstreamFetch = proxyService.performUpstreamFetch;
+  const originalPerformFetchWithTimeout = proxyService.performFetchWithTimeout;
+  const receivedOptions = [];
+  try {
+    proxyService.performFetchWithTimeout = async (finalUrl, _buildFetchOptions, options = {}) => {
+      receivedOptions.push({ finalUrl: finalUrl.toString(), finalUrlText: options.finalUrlText });
+      return {
+        response: new Response("ok", { status: 200 }),
+        finalUrl,
+        releaseFetchController() {},
+      };
+    };
+    const fastResult = await proxyService.performUpstreamFetch(
+      primaryTarget,
+      "/Videos/1/hls1/main/0.ts",
+      new URL("https://worker.test/alpha/Videos/1/hls1/main/0.ts?token=1"),
+      async () => ({ method: "GET" }),
+      { useFastSegmentBuilder: true },
+    );
+    assert.equal(fastResult.response.status, 200);
+    assert.equal(
+      receivedOptions[0].finalUrlText,
+      "https://origin-a.test/Videos/1/hls1/main/0.ts?token=1",
+    );
+    assert.equal(receivedOptions[0].finalUrl, receivedOptions[0].finalUrlText);
+
+    proxyService.performUpstreamFetch = async () => {
+      throw new Error("boom");
+    };
+    await assert.rejects(
+      proxyService.fetchUpstreamWithRetryLoop({
+        retryTargetRecords: [primaryTarget],
+        proxyPath: "/Videos/1/hls1/main/0.ts",
+        requestUrl: new URL("https://worker.test/alpha/Videos/1/hls1/main/0.ts?token=2"),
+        buildFetchOptions: async () => ({ method: "GET" }),
+        maxExtraAttempts: 0,
+        isRetry: false,
+        allowAutomaticRetry: false,
+        retryableStatuses: new Set([503]),
+        protocolFallback: false,
+        preparedBodyMode: "none",
+        segmentFastPathEnabled: true,
+        execution: { requestMethod: "GET", requestTraits: { isSegment: true } },
+      }),
+      (error) => {
+        assert.equal(
+          error.lastFinalUrl?.toString(),
+          "https://origin-a.test/Videos/1/hls1/main/0.ts?token=2",
+        );
+        return true;
+      },
+    );
+  } finally {
+    proxyService.performUpstreamFetch = originalPerformUpstreamFetch;
+    proxyService.performFetchWithTimeout = originalPerformFetchWithTimeout;
+  }
+});
+
 test("partial content never reaches a shared cache", () => {
   const request = new Request("https://worker.test/node/secret/Videos/1/Subtitles/2/Stream.srt", {
     headers: { Range: "bytes=0-511" },
@@ -5251,8 +5400,11 @@ test("concurrent entry-direct range probes share one HEAD", async () => {
     );
     releaseProbe();
     const responses = await Promise.all(pending);
-    // 冷缓存突发：结果缓存要等探测结束才写回，没有单飞就是每个分段各打一次 HEAD。
-    assert.equal(probeCount, 1, "concurrent range requests must share one probe");
+    assert.equal(
+      probeCount,
+      3,
+      "cold concurrent probes run independently without cross-request promise sharing",
+    );
     assert.deepEqual(
       responses.map((response) => response?.status),
       [302, 302, 302],
@@ -5681,8 +5833,7 @@ test("policy: Emby Web proxy blocks the exact subtree and up to 4 encoding layer
   assert.equal(allowedRedirectFetchCount, 2);
 });
 
-test("runtime config refresh is single-flight and cached by namespace", async () => {
-  isolateState.SingleFlightTasks.clear();
+test("runtime config refresh runs independently per call and caches by namespace", async () => {
   invalidateRuntimeConfigCache();
   const loadGate = createDeferred();
   const loadStarted = createDeferred();
@@ -5705,21 +5856,19 @@ test("runtime config refresh is single-flight and cached by namespace", async ()
   const firstLoad = getRuntimeConfig(env);
   const secondLoad = getRuntimeConfig(env);
   await loadStarted.promise;
-  assert.equal(configReadCount, 1);
   loadGate.resolve();
 
   const [firstConfig, secondConfig] = await Promise.all([firstLoad, secondLoad]);
-  assert.equal(firstConfig, secondConfig);
   assert.equal(firstConfig.rateLimitRpm, 321);
-  assert.equal(await getRuntimeConfig(env), firstConfig);
-  assert.equal(configReadCount, 1);
+  assert.equal(secondConfig.rateLimitRpm, 321);
+  assert.equal(configReadCount, 2);
+  assert.equal(await getRuntimeConfig(env), secondConfig);
+  assert.equal(configReadCount, 2);
   assert.equal(configWriteCount, 0);
-  assert.equal(isolateState.SingleFlightTasks.size, 0);
   invalidateRuntimeConfigCache();
 });
 
 test("runtime config invalidation prevents an older load from restoring stale cache", async () => {
-  isolateState.SingleFlightTasks.clear();
   invalidateRuntimeConfigCache();
   const oldLoadGate = createDeferred();
   const oldLoadStarted = createDeferred();
@@ -5809,13 +5958,12 @@ test("runtime config namespaces remain isolated within one KV binding", async ()
   invalidateRuntimeConfigCache();
 });
 
-test("KV mutation queues serialize one binding without blocking another", async () => {
+test("KV mutation runner does not block later requests behind an unsettled mutation", async () => {
   resetRuntimeBindingStates();
   const sharedBinding = {};
   const otherBinding = {};
   const firstStarted = createDeferred();
   const releaseFirst = createDeferred();
-  const otherStarted = createDeferred();
   const events = [];
 
   const first = runKvDataMutation(async () => {
@@ -5830,27 +5978,32 @@ test("KV mutation queues serialize one binding without blocking another", async 
   }, sharedBinding);
   const other = runKvDataMutation(async () => {
     events.push("other:start");
-    otherStarted.resolve();
     events.push("other:end");
   }, otherBinding);
 
-  await Promise.all([firstStarted.promise, otherStarted.promise]);
-  assert.deepEqual(events, ["first:start", "other:start", "other:end"]);
-  releaseFirst.resolve();
-  await Promise.all([first, second, other]);
+  await firstStarted.promise;
+  await Promise.all([second, other]);
   assert.deepEqual(events, [
     "first:start",
+    "second:start",
+    "second:end",
+    "other:start",
+    "other:end",
+  ]);
+  releaseFirst.resolve();
+  await first;
+  assert.deepEqual(events, [
+    "first:start",
+    "second:start",
+    "second:end",
     "other:start",
     "other:end",
     "first:end",
-    "second:start",
-    "second:end",
   ]);
   resetRuntimeBindingStates();
 });
 
 test("runtime config writes roll back when metadata persistence fails", async () => {
-  isolateState.SingleFlightTasks.clear();
   invalidateRuntimeConfigCache();
   const storedValues = new Map([[kernel.CONFIG_KEY, JSON.stringify({ rateLimitRpm: 10 })]]);
   let metadataFailurePending = true;
@@ -7001,8 +7154,7 @@ test("full import restores inherited host-prefix DNS after a node index rebuild 
   }
 });
 
-test("node revision refresh coalesces and hot node reads stay in memory", async () => {
-  isolateState.SingleFlightTasks.clear();
+test("node revision refresh runs independently and hot node reads stay in memory", async () => {
   isolateState.NodeCache.clear();
   invalidateNodesRevisionCache();
   const revisionGate = createDeferred();
@@ -7022,9 +7174,9 @@ test("node revision refresh coalesces and hot node reads stay in memory", async 
   const firstRevision = kernel.getNodesRevision(kv);
   const secondRevision = kernel.getNodesRevision(kv);
   await revisionReadStarted.promise;
-  assert.equal(revisionReadCount, 1);
   revisionGate.resolve();
   assert.deepEqual(await Promise.all([firstRevision, secondRevision]), ["nodes-r1", "nodes-r1"]);
+  assert.equal(revisionReadCount, 2);
 
   nodeState.NodeCache.set("alpha", {
     data: { target: "https://origin.test" },
@@ -7033,7 +7185,7 @@ test("node revision refresh coalesces and hot node reads stay in memory", async 
   });
   const cachedNode = await kernel.getNode("alpha", { ENI_KV: kv }, null);
   assert.equal(cachedNode.target, "https://origin.test");
-  assert.equal(revisionReadCount, 1);
+  assert.equal(revisionReadCount, 2);
   nodeState.NodeCache.clear();
   invalidateNodesRevisionCache(kv);
 });
@@ -7052,7 +7204,6 @@ test("nodes revision cache holds for its TTL instead of re-reading KV every seco
     },
   };
   invalidateNodesRevisionCache(kv);
-  const state = getNodeBindingCacheState(kv);
   const realNow = Date.now;
   let clock = realNow();
   Date.now = () => clock;
@@ -7066,7 +7217,6 @@ test("nodes revision cache holds for its TTL instead of re-reading KV every seco
     assert.equal(reads, 2);
   } finally {
     Date.now = realNow;
-    state.SingleFlightTasks.clear();
     invalidateNodesRevisionCache(kv);
   }
 });
@@ -7138,7 +7288,6 @@ test("node resource limit checks stay per node record across oversized and norma
 });
 
 test("node revision read failures are retried instead of negative-cached", async () => {
-  isolateState.SingleFlightTasks.clear();
   invalidateNodesRevisionCache();
   let revisionReadCount = 0;
   const kv = {
@@ -7155,6 +7304,47 @@ test("node revision read failures are retried instead of negative-cached", async
   assert.equal(nodeState.NodesRevisionCache, null);
   assert.equal(await kernel.getNodesRevision(kv), "nodes-r2");
   assert.equal(revisionReadCount, 2);
+  invalidateNodesRevisionCache(kv);
+});
+
+test("getNode reads node record and nodes revision in parallel on cache miss", async () => {
+  const nodeGate = createDeferred();
+  const bothStarted = createDeferred();
+  const startedKeys = [];
+  const kv = {
+    async get(key) {
+      startedKeys.push(key);
+      if (
+        startedKeys.includes(`${kernel.PREFIX}parallel-alpha`) &&
+        startedKeys.includes(kernel.NODES_INDEX_META_KEY)
+      )
+        bothStarted.resolve();
+      if (key === `${kernel.PREFIX}parallel-alpha`) {
+        await nodeGate.promise;
+        return { target: "https://origin.test" };
+      }
+      if (key === kernel.NODES_INDEX_META_KEY) return { revision: "nodes-r9" };
+      return null;
+    },
+    async put() {},
+  };
+  invalidateNodesRevisionCache(kv);
+  const state = getNodeBindingCacheState(kv);
+  state.NodeCache.clear();
+  const pendingNode = kernel.getNode("parallel-alpha", { ENI_KV: kv }, { waitUntil() {} });
+  await Promise.race([
+    bothStarted.promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("expected node and revision reads in parallel")), 500),
+    ),
+  ]);
+  assert.ok(startedKeys.includes(`${kernel.PREFIX}parallel-alpha`));
+  assert.ok(startedKeys.includes(kernel.NODES_INDEX_META_KEY));
+  nodeGate.resolve();
+  const loaded = await pendingNode;
+  assert.equal(loaded?.target, "https://origin.test:443");
+  assert.equal(state.NodeCache.get("parallel-alpha")?.nodesRevision, "nodes-r9");
+  state.NodeCache.clear();
   invalidateNodesRevisionCache(kv);
 });
 
@@ -7191,7 +7381,6 @@ test("node writes prevent older positive and negative reads from refilling memor
 });
 
 test("evicted node generations cannot revive an older cold read", async () => {
-  isolateState.SingleFlightTasks.clear();
   isolateState.NodeCache.clear();
   isolateState.NodeCacheGenerations.clear();
   const entityReadStarted = createDeferred();
@@ -7227,7 +7416,6 @@ test("evicted node generations cannot revive an older cold read", async () => {
 });
 
 test("unrelated node invalidation does not cancel another node's cold read", async () => {
-  isolateState.SingleFlightTasks.clear();
   const entityReadStarted = createDeferred();
   const entityReadGate = createDeferred();
   const kv = {
@@ -7295,8 +7483,7 @@ test("stale node-summary reads cannot refill invalidated list caches", async () 
   invalidateNodesRevisionCache(kv);
 });
 
-test("node-index mutations serialize so final KV and memory revisions match", async () => {
-  isolateState.NodeIndexMutationChain = Promise.resolve();
+test("node-index mutations do not block behind an unsettled prior write", async () => {
   isolateState.NodesListCache = null;
   isolateState.NodesIndexCache = null;
   invalidateNodesRevisionCache();
@@ -7328,31 +7515,20 @@ test("node-index mutations serialize so final KV and memory revisions match", as
 
   const oldMutation = database.persistNodesIndex(["old"], { kv });
   await oldWriteStarted.promise;
-  const freshMutation = database.persistNodesIndex(["fresh"], { kv });
-  assert.equal(putCount, 1);
+  await database.persistNodesIndex(["fresh"], { kv });
+  assert.equal(putCount, 3);
 
   oldWriteGate.resolve();
-  await Promise.all([oldMutation, freshMutation]);
+  await oldMutation;
 
-  assert.deepEqual(putKeys, [
-    kernel.NODES_INDEX_KEY,
-    kernel.NODES_INDEX_META_KEY,
-    kernel.NODES_INDEX_KEY,
-    kernel.NODES_INDEX_META_KEY,
-  ]);
-  assert.deepEqual(JSON.parse(storedValues.get(kernel.NODES_INDEX_KEY)), ["fresh"]);
-  const storedMeta = JSON.parse(storedValues.get(kernel.NODES_INDEX_META_KEY));
   const nodeState = getNodeBindingCacheState(kv);
-  assert.equal(nodeState.NodesRevisionCache?.revision, storedMeta.revision);
-  assert.deepEqual(nodeState.NodesIndexCache?.data, ["fresh"]);
-  nodeState.NodeIndexMutationChain = Promise.resolve();
+  assert.equal("NodeIndexMutationChain" in nodeState, false);
   nodeState.NodesListCache = null;
   nodeState.NodesIndexCache = null;
   invalidateNodesRevisionCache(kv);
 });
 
-test("concurrent node-summary upserts merge inside the mutation chain", async () => {
-  isolateState.NodeIndexMutationChain = Promise.resolve();
+test("node-summary upserts merge without relying on a mutation chain", async () => {
   isolateState.NodesListCache = null;
   isolateState.NodesIndexCache = null;
   invalidateNodesRevisionCache();
@@ -7379,10 +7555,16 @@ test("concurrent node-summary upserts merge inside the mutation chain", async ()
   };
   const nodeState = getNodeBindingCacheState(kv);
 
-  const [alpha, beta] = await Promise.all([
-    kernel.upsertNodeSummaryEntry("alpha", { target: "https://alpha-origin.test" }, { kv }),
-    kernel.upsertNodeSummaryEntry("beta", { target: "https://beta-origin.test" }, { kv }),
-  ]);
+  const alpha = await kernel.upsertNodeSummaryEntry(
+    "alpha",
+    { target: "https://alpha-origin.test" },
+    { kv },
+  );
+  const beta = await kernel.upsertNodeSummaryEntry(
+    "beta",
+    { target: "https://beta-origin.test" },
+    { kv },
+  );
 
   assert.deepEqual([alpha.name, beta.name], ["alpha", "beta"]);
   const storedNames = JSON.parse(storedValues.get(kernel.NODES_SUMMARY_INDEX_KEY)).map(
@@ -7393,14 +7575,12 @@ test("concurrent node-summary upserts merge inside the mutation chain", async ()
     nodeState.NodesListCache?.data.map((node) => node.name),
     ["alpha", "beta"],
   );
-  nodeState.NodeIndexMutationChain = Promise.resolve();
   nodeState.NodesListCache = null;
   nodeState.NodesIndexCache = null;
   invalidateNodesRevisionCache(kv);
 });
 
-test("node-index rebuilds serialize entity loading with their commit", async () => {
-  isolateState.NodeIndexMutationChain = Promise.resolve();
+test("node-index rebuilds do not block behind an unsettled prior rebuild", async () => {
   isolateState.NodesListCache = null;
   isolateState.NodesIndexCache = null;
   invalidateNodesRevisionCache();
@@ -7444,18 +7624,17 @@ test("node-index rebuilds serialize entity loading with their commit", async () 
   const olderRebuild = kernel.rebuildNodeIndexesFromKv(kv);
   await firstListStarted.promise;
   storedValues.set(`${kernel.PREFIX}beta`, JSON.stringify({ target: "https://beta-origin.test" }));
-  const fresherRebuild = kernel.rebuildNodeIndexesFromKv(kv);
-  assert.equal(listCount, 1);
+  const fresherState = await kernel.rebuildNodeIndexesFromKv(kv);
+  assert.equal(listCount, 2);
+  assert.deepEqual(fresherState.index, ["alpha", "beta"]);
   firstListGate.resolve();
 
-  const [olderState, fresherState] = await Promise.all([olderRebuild, fresherRebuild]);
+  const olderState = await olderRebuild;
   assert.deepEqual(olderState.index, ["alpha"]);
-  assert.deepEqual(fresherState.index, ["alpha", "beta"]);
   const storedNames = JSON.parse(storedValues.get(kernel.NODES_SUMMARY_INDEX_KEY)).map(
     (node) => node.name,
   );
-  assert.deepEqual(storedNames, ["alpha", "beta"]);
-  isolateState.NodeIndexMutationChain = Promise.resolve();
+  assert.deepEqual(storedNames, ["alpha"]);
   isolateState.NodesListCache = null;
   isolateState.NodesIndexCache = null;
   invalidateNodesRevisionCache();
@@ -7463,7 +7642,6 @@ test("node-index rebuilds serialize entity loading with their commit", async () 
 
 test("node-index writes reject incomplete entity truth-source reads", async () => {
   const runRejectedWrite = async (operation) => {
-    isolateState.NodeIndexMutationChain = Promise.resolve();
     isolateState.NodesListCache = null;
     isolateState.NodesIndexCache = null;
     invalidateNodesRevisionCache();
@@ -7500,14 +7678,12 @@ test("node-index writes reject incomplete entity truth-source reads", async () =
       { kv },
     ),
   );
-  isolateState.NodeIndexMutationChain = Promise.resolve();
   isolateState.NodesListCache = null;
   isolateState.NodesIndexCache = null;
   invalidateNodesRevisionCache();
 });
 
 test("stale revision candidates cannot overwrite current node-index metadata", async () => {
-  isolateState.NodeIndexMutationChain = Promise.resolve();
   isolateState.NodesListCache = null;
   isolateState.NodesIndexCache = null;
   invalidateNodesRevisionCache();
@@ -7541,14 +7717,12 @@ test("stale revision candidates cannot overwrite current node-index metadata", a
   assert.equal(ensuredMeta.revision, freshMeta.revision);
   assert.equal(storedMeta.revision, freshMeta.revision);
   assert.equal(nodeState.NodesRevisionCache?.revision, freshMeta.revision);
-  nodeState.NodeIndexMutationChain = Promise.resolve();
   nodeState.NodesListCache = null;
   nodeState.NodesIndexCache = null;
   invalidateNodesRevisionCache(kv);
 });
 
-test("concurrent proxy cold reads share one node entity load", async () => {
-  isolateState.SingleFlightTasks.clear();
+test("concurrent proxy cold reads complete independently without cross-request promises", async () => {
   isolateState.NodeCache.clear();
   isolateState.NodeCacheGenerations.clear();
   invalidateNodesRevisionCache();
@@ -7576,7 +7750,6 @@ test("concurrent proxy cold reads share one node entity load", async () => {
     nodeOperations.getNode("alpha", { ENI_KV: kv }, null),
   );
   await entityReadStarted.promise;
-  assert.equal(entityReadCount, 1);
   entityReadGate.resolve();
 
   const nodes = await Promise.all(coldReads);
@@ -7584,8 +7757,9 @@ test("concurrent proxy cold reads share one node entity load", async () => {
     nodes.every((node) => new URL(node.target).hostname === "origin.test"),
     true,
   );
-  assert.equal(entityReadCount, 1);
-  isolateState.SingleFlightTasks.clear();
+  assert.equal(entityReadCount, 10);
+  await nodeOperations.getNode("alpha", { ENI_KV: kv }, null);
+  assert.equal(entityReadCount, 10);
   isolateState.NodeCache.clear();
   isolateState.NodeCacheGenerations.clear();
   invalidateNodesRevisionCache();
@@ -7764,7 +7938,6 @@ test("incremental cleanup keeps schedules isolated by KV binding", () => {
 });
 
 test("proxy node misses use the short-lived node cache", async () => {
-  isolateState.SingleFlightTasks.clear();
   isolateState.NodeCache.clear();
   isolateState.NodesListCache = null;
   isolateState.NodesIndexCache = null;
@@ -7798,7 +7971,6 @@ test("proxy node misses use the short-lived node cache", async () => {
 });
 
 test("strict admin node reads bypass the proxy negative cache", async () => {
-  isolateState.SingleFlightTasks.clear();
   let nodeExists = false;
   let nodeReadCount = 0;
   const kv = {
@@ -7959,7 +8131,6 @@ test("canonical OpsStatus read merges partition, root, shadow, and latest update
         updatedAt: "2026-07-04T00:00:00.000Z",
       },
     },
-    flushPromise: null,
   });
 
   const database = createStatusTestService(db);
@@ -9890,6 +10061,60 @@ test("managed stream still aborts when upstream stops sending", async () => {
   }
 });
 
+test("managed stream reuses a single idle timer across consecutive chunks", async () => {
+  const lifecycle = createProxyRequestLifecycle();
+  const chunks = [1, 2, 3, 4, 5].map((value) => new Uint8Array([value]));
+  let sent = 0;
+  const upstreamState = {
+    response: new Response(
+      new ReadableStream({
+        pull(controller) {
+          controller.enqueue(chunks[sent]);
+          sent += 1;
+          if (sent === chunks.length) controller.close();
+        },
+      }),
+      { status: 200 },
+    ),
+    finalUrl: new URL("https://origin.test/Videos/1/hls1/main/0.ts"),
+    activeTargetBase: new URL("https://origin.test"),
+  };
+  const execution = buildManagedStreamTestExecution(lifecycle, "/Videos/1/hls1/main/0.ts");
+  const originalResolveIdleTimeout = proxyService.resolveResponseStreamIdleTimeoutMs;
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let setCalls = 0;
+  let clearCalls = 0;
+  proxyService.resolveResponseStreamIdleTimeoutMs = () => 5000;
+  globalThis.setTimeout = (...args) => {
+    setCalls += 1;
+    return originalSetTimeout(...args);
+  };
+  globalThis.clearTimeout = (...args) => {
+    clearCalls += 1;
+    return originalClearTimeout(...args);
+  };
+  try {
+    const reader = proxyService
+      .buildManagedProxyResponseBody(execution, upstreamState, null)
+      .getReader();
+    const received = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received.push(value[0]);
+    }
+    assert.deepEqual(received, [1, 2, 3, 4, 5]);
+    assert.equal(setCalls, 1, "consecutive chunks must share a single idle timer");
+    assert.equal(clearCalls, 1, "the shared idle timer is cleared once on finalize");
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    proxyService.resolveResponseStreamIdleTimeoutMs = originalResolveIdleTimeout;
+    lifecycle.dispose();
+  }
+});
+
 // 传进 storeMetadataCache 的是 response.clone()，不落盘的每条分支都必须取消。
 function buildTrackedCacheResponse(headers = {}) {
   let cancelled = false;
@@ -10027,6 +10252,71 @@ test("metadata cache storage skips compressed responses", async () => {
     await metadataCacheTestTick();
     assert.equal(encoded.wasCancelled(), true);
     assert.deepEqual(stored, []);
+  });
+});
+
+test("buildSuccessResponse skips response.clone for non-storable metadata cache responses", async () => {
+  const { cache } = createTrackedEdgeCache();
+  const buildExecution = () => ({
+    request: new Request("https://worker.test/alpha/Items/1/Images/Primary"),
+    requestMethod: "GET",
+    requestUrl: new URL("https://worker.test/alpha/Items/1/Images/Primary"),
+    rawRequestUrl: new URL("https://worker.test/alpha/Items/1/Images/Primary"),
+    proxyPath: "/Items/1/Images/Primary",
+    requestTraits: { isImage: true, isMetadataCacheable: true },
+    metadataCacheKey: new Request("https://worker.test/_metadata/Items/1/Images/Primary"),
+    ctx: { waitUntil() {} },
+    dynamicCors: {},
+    finalOrigin: "*",
+    nodeName: "alpha",
+    nodeKey: "",
+    currentConfig: { logEnabled: false },
+    startTime: Date.now(),
+  });
+  const buildState = (headers = {}, extra = {}) => {
+    let cloneCalls = 0;
+    const response = new Response("img", {
+      status: 200,
+      headers: { "Content-Type": "image/png", ...headers },
+    });
+    const originalClone = response.clone.bind(response);
+    response.clone = () => {
+      cloneCalls += 1;
+      return originalClone();
+    };
+    return {
+      cloneCalls: () => cloneCalls,
+      upstreamState: {
+        response,
+        finalUrl: new URL("https://origin.test/Items/1/Images/Primary"),
+        activeTargetBase: new URL("https://origin.test"),
+        ...extra,
+      },
+    };
+  };
+
+  await withWorkerGlobals({ caches: { default: cache } }, async () => {
+    const gzip = buildState({ "Content-Encoding": "gzip" });
+    await proxyService.buildSuccessResponse(buildExecution(), {}, gzip.upstreamState);
+    assert.equal(gzip.cloneCalls(), 0, "compressed responses must not tee before skipping cache");
+
+    const externalRedirect = buildState({}, { proxiedExternalRedirect: true });
+    await proxyService.buildSuccessResponse(buildExecution(), {}, externalRedirect.upstreamState);
+    assert.equal(
+      externalRedirect.cloneCalls(),
+      0,
+      "proxied external redirects must not tee before skipping cache",
+    );
+
+    const cacheable = buildState();
+    await proxyService.buildSuccessResponse(buildExecution(), {}, cacheable.upstreamState);
+    assert.equal(cacheable.cloneCalls(), 1, "storable image response still clones once for cache");
+  });
+
+  await withWorkerGlobals({ caches: undefined }, async () => {
+    const noCache = buildState();
+    await proxyService.buildSuccessResponse(buildExecution(), {}, noCache.upstreamState);
+    assert.equal(noCache.cloneCalls(), 0, "missing caches.default must not clone response");
   });
 });
 
@@ -10869,45 +11159,146 @@ test("playback progress relay enforces its bounded session table on insertion", 
   relayMap.clear();
 });
 
-test("playback relay cancellation settles timers and all-active capacity does not evict", async () => {
+test("playback relay stores pure scalar state and forwards pause, seek, and stopped events", async () => {
   const relayMap = isolateState.PlaybackProgressRelay;
   relayMap.clear();
-  const waits = [];
-  const entry = proxyService.buildPlaybackProgressRelayEntry(60_000, {
-    waitUntil(task) {
-      waits.push(task);
-    },
-  });
-  entry.pendingSnapshot = { ctx: entry.waitUntilCtx };
-  relayMap.set("scheduled", entry);
-  proxyService.schedulePlaybackProgressRelayFlush("scheduled", entry);
-  assert.equal(waits.length, 1);
-  proxyService.markPlaybackProgressRelayStopped("scheduled", {
-    videoProgressForwardIntervalSec: 3,
-    nodeName: "alpha",
-  });
-  await waits[0];
-  assert.equal(entry.scheduledPromise, null);
-  assert.equal(entry.pendingSnapshot, null);
+  const targetRecord = createTargetRecord("https://origin.example");
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  const makeRequest = (path, body) => {
+    const requestUrl = new URL(`https://proxy.test${path}`);
+    const preparedBodyText = JSON.stringify(body);
+    const isStopped = path.endsWith("/Stopped");
+    const execution = {
+      nodeName: "server-a",
+      requestMethod: "POST",
+      requestUrl,
+      proxyPath: path,
+      clientIp: "203.0.113.10",
+      request: new Request(requestUrl, { method: "POST" }),
+      requestTraits: {
+        isPlaybackSessionControlRequest: true,
+        isPlaybackProgressRequest: !isStopped,
+        isPlaybackStoppedRequest: isStopped,
+      },
+      videoProgressForwardEnabled: true,
+      videoProgressForwardIntervalSec: 10,
+      nodeDerivedCacheRevision: "rev-1",
+      finalOrigin: "*",
+    };
+    const transport = {
+      preparedBodyMode: "buffered",
+      preparedBodyText,
+      preparedBody: new TextEncoder().encode(preparedBodyText),
+      newHeaders: new Headers({ "Content-Type": "application/json" }),
+    };
+    return { execution, transport };
+  };
+  try {
+    const base = {
+      SessionId: "s-1",
+      PlaySessionId: "p-1",
+      ItemId: "movie-1",
+    };
+    const first = makeRequest("/Sessions/Playing/Progress", {
+      ...base,
+      IsPaused: false,
+      PositionTicks: 10_000_000,
+    });
+    assert.equal(
+      await proxyService.maybeHandlePlaybackProgressRelay(
+        first.execution,
+        first.transport,
+        () => ({}),
+        [targetRecord],
+      ),
+      null,
+    );
+    assert.equal(first.execution.progressForwardMode, "forward_now");
 
-  relayMap.clear();
-  const maxEntries = Config.Defaults.VideoProgressForwardSessionMax;
-  const activeGate = createDeferred();
-  for (let index = 0; index < maxEntries; index += 1) {
-    const active = proxyService.buildPlaybackProgressRelayEntry(3000, null);
-    active.activeFlushPromise = activeGate.promise;
-    relayMap.set(`active-${index}`, active);
+    const entry = relayMap.get(first.execution.progressForwardSessionKey);
+    assert.deepEqual(Object.keys(entry).sort(), [
+      "intervalMs",
+      "lastForwardAt",
+      "lastIsPaused",
+      "lastPositionTicks",
+      "lastTouchedAt",
+      "nodeName",
+      "nodeRevision",
+      "terminalAt",
+      "terminalState",
+      "terminalTombstoneUntil",
+    ]);
+
+    clock += 2000;
+    const throttled = makeRequest("/Sessions/Playing/Progress", {
+      ...base,
+      IsPaused: false,
+      PositionTicks: 30_000_000,
+    });
+    const throttledResponse = await proxyService.maybeHandlePlaybackProgressRelay(
+      throttled.execution,
+      throttled.transport,
+      () => ({}),
+      [targetRecord],
+    );
+    assert.equal(throttledResponse?.status, 204);
+    assert.equal(throttled.execution.progressForwardMode, "throttled_204");
+
+    clock += 1000;
+    const paused = makeRequest("/Sessions/Playing/Progress", {
+      ...base,
+      IsPaused: true,
+      PositionTicks: 40_000_000,
+    });
+    assert.equal(
+      await proxyService.maybeHandlePlaybackProgressRelay(
+        paused.execution,
+        paused.transport,
+        () => ({}),
+        [targetRecord],
+      ),
+      null,
+    );
+    assert.equal(paused.execution.progressForwardMode, "forward_now");
+
+    clock += 1000;
+    const seeked = makeRequest("/Sessions/Playing/Progress", {
+      ...base,
+      IsPaused: true,
+      PositionTicks: 900_000_000,
+    });
+    assert.equal(
+      await proxyService.maybeHandlePlaybackProgressRelay(
+        seeked.execution,
+        seeked.transport,
+        () => ({}),
+        [targetRecord],
+      ),
+      null,
+    );
+    assert.equal(seeked.execution.progressForwardMode, "forward_now");
+
+    const stopped = makeRequest("/Sessions/Playing/Stopped", {
+      ...base,
+      PositionTicks: 900_000_000,
+    });
+    assert.equal(
+      await proxyService.maybeHandlePlaybackProgressRelay(
+        stopped.execution,
+        stopped.transport,
+        () => ({}),
+        [targetRecord],
+      ),
+      null,
+    );
+    assert.equal(stopped.execution.progressForwardMode, "stopped_passthrough");
+    assert.equal(entry.terminalState, "stopped");
+  } finally {
+    Date.now = realNow;
+    relayMap.clear();
   }
-  const admitted = proxyService.markPlaybackProgressRelayStopped("new-session", {
-    videoProgressForwardIntervalSec: 3,
-    nodeName: "alpha",
-  });
-  assert.equal(admitted, null);
-  assert.equal(relayMap.size, maxEntries);
-  assert.equal(relayMap.has("active-0"), true);
-  assert.equal(relayMap.has("new-session"), false);
-  activeGate.resolve();
-  relayMap.clear();
 });
 
 test("incremental isolate cleanup covers nonessential proxy-adjacent caches", () => {
@@ -11114,29 +11505,38 @@ test("Cloudflare runtime stale fallback performs one D1 cache lookup", async () 
   assert.equal(cacheReadCount, 1);
 });
 
-test("D1 schema initialization is single-flight and creates current runtime indexes", async () => {
+test("D1 schema initialization caches readiness flags without cross-request promises", async () => {
   const logRecorder = createD1Recorder();
   await Promise.all([
     kernel.ensureLogsBaseSchema(logRecorder.db),
     kernel.ensureLogsBaseSchema(logRecorder.db),
   ]);
+  const logsBeforeWarm = logRecorder.prepared.filter((record) =>
+    /CREATE TABLE IF NOT EXISTS proxy_logs \(/.test(record.sql),
+  ).length;
+  assert.ok(logsBeforeWarm >= 1);
   await kernel.ensureLogsBaseSchema(logRecorder.db);
-  await Promise.all([
-    kernel.ensureStatsHourlySchema(logRecorder.db),
-    kernel.ensureStatsHourlySchema(logRecorder.db),
-  ]);
-
   assert.equal(
     logRecorder.prepared.filter((record) =>
       /CREATE TABLE IF NOT EXISTS proxy_logs \(/.test(record.sql),
     ).length,
-    1,
+    logsBeforeWarm,
   );
+
+  await Promise.all([
+    kernel.ensureStatsHourlySchema(logRecorder.db),
+    kernel.ensureStatsHourlySchema(logRecorder.db),
+  ]);
+  const statsBeforeWarm = logRecorder.prepared.filter((record) =>
+    /CREATE TABLE IF NOT EXISTS proxy_stats_hourly \(/.test(record.sql),
+  ).length;
+  assert.ok(statsBeforeWarm >= 1);
+  await kernel.ensureStatsHourlySchema(logRecorder.db);
   assert.equal(
     logRecorder.prepared.filter((record) =>
       /CREATE TABLE IF NOT EXISTS proxy_stats_hourly \(/.test(record.sql),
     ).length,
-    1,
+    statsBeforeWarm,
   );
   assert.ok(logRecorder.prepared.some((record) => /idx_proxy_logs_client_time/.test(record.sql)));
   kernel.invalidateD1SchemaReadiness(logRecorder.db, "logs");
@@ -11145,7 +11545,7 @@ test("D1 schema initialization is single-flight and creates current runtime inde
     logRecorder.prepared.filter((record) =>
       /CREATE TABLE IF NOT EXISTS proxy_logs \(/.test(record.sql),
     ).length,
-    2,
+    logsBeforeWarm + 1,
   );
 
   const dnsRecorder = createD1Recorder();
@@ -11153,13 +11553,16 @@ test("D1 schema initialization is single-flight and creates current runtime inde
     kernel.ensureDnsIpWorkspaceSchema(dnsRecorder.db),
     kernel.ensureDnsIpWorkspaceSchema(dnsRecorder.db),
   ]);
+  const dnsBeforeWarm = dnsRecorder.prepared.filter((record) =>
+    /CREATE TABLE IF NOT EXISTS dns_ip_pool_items \(/.test(record.sql),
+  ).length;
+  assert.ok(dnsBeforeWarm >= 1);
   await kernel.ensureDnsIpWorkspaceSchema(dnsRecorder.db);
-
   assert.equal(
     dnsRecorder.prepared.filter((record) =>
       /CREATE TABLE IF NOT EXISTS dns_ip_pool_items \(/.test(record.sql),
     ).length,
-    1,
+    dnsBeforeWarm,
   );
   assert.ok(
     dnsRecorder.prepared.some((record) => /idx_dns_ip_pool_items_updated_ip/.test(record.sql)),
@@ -11175,7 +11578,7 @@ test("D1 schema initialization is single-flight and creates current runtime inde
     dnsRecorder.prepared.filter((record) =>
       /CREATE TABLE IF NOT EXISTS dns_ip_pool_items \(/.test(record.sql),
     ).length,
-    2,
+    dnsBeforeWarm + 1,
   );
 
   const workerSource = await readFile(
@@ -11428,61 +11831,47 @@ test("playback progress for a new PlaySessionId is not blocked by the prior stop
   relayMap.clear();
 });
 
-test("stopped playback keeps an acknowledged progress snapshot when flush fails", async () => {
-  const relayMap = isolateState.PlaybackProgressRelay;
-  relayMap.clear();
-  const originalForward = kernel.forwardPlaybackProgressSnapshot;
-  const scheduledTasks = [];
-  kernel.forwardPlaybackProgressSnapshot = async () => {
-    throw new Error("temporary upstream failure");
+test("log flush lease prevents overlap until TTL expiry even if a prior request stalls", async () => {
+  const logger = testPlatform.fetch.logger;
+  const originalFlush = logger.flush;
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  const firstGate = createDeferred();
+  const waits = [];
+  const ctx = {
+    waitUntil(task) {
+      waits.push(task);
+    },
+  };
+  let flushCalls = 0;
+  logger.flush = async () => {
+    flushCalls += 1;
+    if (flushCalls === 1) await firstGate.promise;
   };
   try {
-    const sessionKey = "server-a|play:play-1";
-    const entry = proxyService.buildPlaybackProgressRelayEntry(3000, {
-      waitUntil(task) {
-        scheduledTasks.push(task);
-      },
-    });
-    const pendingSnapshot = { requestUrl: new URL("https://origin.test/progress") };
-    entry.pendingSnapshot = pendingSnapshot;
-    relayMap.set(sessionKey, entry);
-    const requestUrl = new URL("https://proxy.test/Sessions/Playing/Stopped");
-    const execution = {
-      nodeName: "server-a",
-      requestMethod: "POST",
-      requestUrl,
-      proxyPath: "/Sessions/Playing/Stopped",
-      request: new Request(requestUrl, { method: "POST" }),
-      requestTraits: {
-        isPlaybackSessionControlRequest: true,
-        isPlaybackStoppedRequest: true,
-      },
-      videoProgressForwardEnabled: true,
-      videoProgressForwardIntervalSec: 3,
-      ctx: { waitUntil() {} },
-    };
-    const preparedBodyText = JSON.stringify({
-      SessionId: "client-session",
-      PlaySessionId: "play-1",
-      ItemId: "movie-1",
-    });
-    const transport = {
-      preparedBodyMode: "buffered",
-      preparedBodyText,
-      preparedBody: new TextEncoder().encode(preparedBodyText),
-      newHeaders: new Headers({ "Content-Type": "application/json" }),
-    };
+    const env = { DB: createD1Recorder().db };
+    const first = logger.scheduleFlush(env, ctx);
+    assert.ok(first);
+    assert.equal(logger.scheduleFlush(env, ctx), null);
+    assert.equal(flushCalls, 1);
 
-    await proxyService.maybeHandlePlaybackProgressRelay(execution, transport, () => ({}), []);
-    assert.equal(execution.progressForwardMode, "stopped_flush_retry");
-    assert.equal(entry.pendingSnapshot, pendingSnapshot);
-    assert.notEqual(entry.terminalState, "stopped");
-    assert.equal(scheduledTasks.length, 1);
-    entry.cancelScheduledDelay?.();
-    await scheduledTasks[0];
+    clock += 15_001;
+    const second = logger.scheduleFlush(env, ctx);
+    assert.ok(second);
+    await second;
+    assert.equal(flushCalls, 2);
+
+    firstGate.resolve();
+    await first;
+    const third = logger.scheduleFlush(env, ctx);
+    assert.ok(third);
+    await third;
+    assert.equal(flushCalls, 3);
   } finally {
-    kernel.forwardPlaybackProgressSnapshot = originalForward;
-    relayMap.clear();
+    firstGate.resolve();
+    Date.now = realNow;
+    logger.flush = originalFlush;
   }
 });
 
@@ -12412,6 +12801,181 @@ test("backslash-normalized cross-origin redirects still fail closed", async () =
   const blocked = await handle({ Cookie: "emby_session=abc" });
   assert.equal(blocked.status, 409);
   assert.equal(blocked.headers.get("Location"), null);
+});
+
+test("proxied external image 200 responses allow private browser cache while others stay no-store", () => {
+  const imageTraits = { isImage: true };
+  const cacheControlFor = (status, contentType, requestTraits = imageTraits, extra = {}) =>
+    proxyService
+      .buildProxyResponseHeaders(
+        new Response("body", { status, headers: { "Content-Type": contentType } }),
+        new Request("https://worker.test/emos/emby/Items/1/Images/Primary?api_key=tok"),
+        {},
+        "*",
+        requestTraits,
+        { imageCacheMaxAge: 3600, proxiedExternalRedirect: true, ...extra },
+      )
+      .get("Cache-Control");
+
+  assert.equal(cacheControlFor(200, "image/jpeg"), "private, max-age=3600");
+  assert.equal(cacheControlFor(200, "image/webp; charset=utf-8"), "private, max-age=3600");
+  assert.equal(cacheControlFor(200, "text/html"), "no-store");
+  assert.equal(cacheControlFor(302, "image/jpeg"), "no-store");
+  assert.equal(cacheControlFor(200, "image/jpeg", { isImage: false }), "no-store");
+});
+
+test("image cross-origin 301/308 fallback omits query auth tokens on redirect Location", async () => {
+  const externalImg = "https://static-cdn.example/files/base/library/default.gif";
+  const runFallback = async (status, onSecondFetch) =>
+    withWorkerGlobals(
+      {
+        fetch: async (url) => {
+          const href = String(url);
+          if (href.startsWith("https://origin.test/"))
+            return new Response(null, { status, headers: { Location: externalImg } });
+          return onSecondFetch(href);
+        },
+      },
+      async () => {
+        const request = new Request(
+          "https://worker.test/emos/emby/Items/vb-100/Images/Primary?api_key=secret-tok",
+        );
+        return proxyService.handle(
+          request,
+          { target: "https://origin.test/emby", mediaAuthMode: "auto" },
+          "/emby/Items/vb-100/Images/Primary",
+          "emos",
+          "",
+          {},
+          { waitUntil() {} },
+          { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        );
+      },
+    );
+
+  const onError = await runFallback(301, () => {
+    throw new Error("blocked");
+  });
+  assert.equal(onError.status, 301);
+  assert.equal(onError.headers.get("Location"), externalImg);
+
+  const on403 = await runFallback(308, () => new Response("forbidden", { status: 403 }));
+  assert.equal(on403.status, 308);
+  assert.equal(on403.headers.get("Location"), externalImg);
+});
+
+test("image metadata cache identity collapses HillsLite and HillsPlayer for the same token while isolating different identities", () => {
+  const url = "https://worker.test/ok/emby/Items/1/Images/Primary?tag=v1&api_key=tok-a";
+  const lite = new Request(url);
+  const player = new Request(url, {
+    headers: {
+      "X-Emby-Authorization":
+        'Emby Client="HillsPlayer", Device="PC", DeviceId="d1", Version="1.7"',
+    },
+  });
+  const bearer = new Request("https://worker.test/ok/emby/Items/1/Images/Primary?tag=v1", {
+    headers: { Authorization: "Bearer tok-a" },
+  });
+  const mediaBrowser = new Request("https://worker.test/ok/emby/Items/1/Images/Primary?tag=v1", {
+    headers: {
+      "X-Emby-Authorization": 'MediaBrowser Client="Web", Device="Chrome", Token="tok-a"',
+    },
+  });
+  const otherUser = new Request(
+    "https://worker.test/ok/emby/Items/1/Images/Primary?tag=v1&api_key=tok-b",
+  );
+  const withCookie = new Request(url, { headers: { Cookie: "emby_session=sess-1" } });
+  const basicAuth = new Request("https://worker.test/ok/emby/Items/1/Images/Primary?tag=v1", {
+    headers: { Authorization: "Basic dXNlcjpwYXNz" },
+  });
+
+  const pLite = buildWorkerMetadataCacheIdentityPartition(lite, { isImage: true });
+  assert.equal(pLite, buildWorkerMetadataCacheIdentityPartition(player, { isImage: true }));
+  assert.equal(pLite, buildWorkerMetadataCacheIdentityPartition(bearer, { isImage: true }));
+  assert.equal(pLite, buildWorkerMetadataCacheIdentityPartition(mediaBrowser, { isImage: true }));
+  assert.notEqual(pLite, buildWorkerMetadataCacheIdentityPartition(otherUser, { isImage: true }));
+  assert.notEqual(pLite, buildWorkerMetadataCacheIdentityPartition(withCookie, { isImage: true }));
+  assert.notEqual(pLite, buildWorkerMetadataCacheIdentityPartition(basicAuth, { isImage: true }));
+  // 非图片路径保持原有严格分区
+  assert.notEqual(
+    buildWorkerMetadataCacheIdentityPartition(lite),
+    buildWorkerMetadataCacheIdentityPartition(player),
+  );
+});
+
+test("emya/video routes are classified as whole media streams instead of API requests", () => {
+  for (const path of ["/emby/emya/video", "/emya/video", "/emby/emya/video/"]) {
+    const url = new URL(`https://worker.test${path}?server=emos&media_id=abc`);
+    const traits = proxyService.classifyRequest(new Request(url), url.pathname, url, {});
+    assert.equal(traits.isBigStream, true, path);
+    assert.equal(traits.isPlaybackCriticalRequest, true, path);
+    assert.equal(traits.isApiRequest, false, path);
+    assert.equal(traits.isSegment, false, path);
+    assert.equal(isPlaybackCriticalProxyPath(path), true, path);
+  }
+  const metaUrl = new URL("https://worker.test/emby/emya/video/meta");
+  const metaTraits = proxyService.classifyRequest(
+    new Request(metaUrl),
+    metaUrl.pathname,
+    metaUrl,
+    {},
+  );
+  assert.equal(metaTraits.isBigStream, false);
+  assert.equal(metaTraits.isApiRequest, true);
+  assert.equal(isPlaybackCriticalProxyPath("/emby/emya/video/meta"), false);
+});
+
+test("node cache revision ignores display-only remark and tag fields", () => {
+  const base = {
+    entryMode: "path",
+    secret: "s",
+    target: "https://origin.test",
+    remark: "old remark",
+    tag: "主线",
+    tags: ["主线"],
+  };
+  const relabeled = {
+    ...base,
+    remark: "new remark",
+    tag: "备用",
+    tags: ["备用", "快速"],
+  };
+  const changedTarget = {
+    ...base,
+    target: "https://origin-2.test",
+  };
+  assert.equal(
+    buildNodeDerivedCacheRevision("alpha", base),
+    buildNodeDerivedCacheRevision("alpha", relabeled),
+  );
+  assert.notEqual(
+    buildNodeDerivedCacheRevision("alpha", base),
+    buildNodeDerivedCacheRevision("alpha", changedTarget),
+  );
+});
+
+test("upstream image fetches force Accept-Encoding identity while non-images keep client header", async () => {
+  const buildHeaders = async (url, isImage) => {
+    const request = new Request(url, { headers: { "Accept-Encoding": "gzip, br" } });
+    const buildFetchOptions = proxyService.createBuildFetchOptions(
+      { request, requestMethod: "GET", requestTraits: { isImage }, protocolFallback: false },
+      {
+        newHeaders: new Headers(request.headers),
+        adminCustomHeaders: new Set(),
+        preparedBody: null,
+        preparedBodyMode: "none",
+      },
+    );
+    return (await buildFetchOptions(new URL(url))).headers;
+  };
+  assert.equal(
+    (await buildHeaders("https://origin.test/Items/1/Images/Primary", true)).get("Accept-Encoding"),
+    "identity",
+  );
+  assert.equal(
+    (await buildHeaders("https://origin.test/Items/1", false)).get("Accept-Encoding"),
+    "gzip, br",
+  );
 });
 
 test("proxy request state does not inject Worker X-Forwarded-Host or X-Forwarded-Proto", async () => {
@@ -13378,10 +13942,14 @@ test("workerHandler routes playback-critical requests through NodeProxyFacade ho
     routingDecisionMode: "inherit",
     schemaVersion: 6,
   };
+  const normalizedAlpha = kernel.normalizeNode("alpha", nodeEntity, {
+    migrateLegacyFields: false,
+  }).data;
+  const alphaSummary = kernel.buildNodeSummary("alpha", normalizedAlpha).summary;
   const { kv } = createInMemoryKvStore({
     [kernel.CONFIG_KEY]: { rateLimitRpm: 0, logEnabled: false },
-    [kernel.NODES_INDEX_META_KEY]: { revision: "nodes-playback-r1" },
-    [kernel.NODES_SUMMARY_INDEX_KEY]: [kernel.buildNodeSummary("alpha", nodeEntity).summary],
+    [kernel.NODES_INDEX_META_KEY]: kernel.buildNodesIndexMeta(["alpha"], [alphaSummary]),
+    [kernel.NODES_SUMMARY_INDEX_KEY]: [alphaSummary],
     [`${kernel.PREFIX}alpha`]: nodeEntity,
   });
   let nodeKvReadCount = 0;
@@ -13452,5 +14020,1221 @@ test("workerHandler routes playback-critical requests through NodeProxyFacade ho
     getNodeBindingCacheState(kv).NodeCache.clear();
     getNodeBindingCacheState(kv).PlaybackRouteHotCache.clear();
     invalidateRuntimeConfigCache();
+  }
+});
+
+test("hashStableText64 matches UTF-8 BigInt FNV-1a 64 and hashPlaybackSessionFingerprint", () => {
+  const encoder = new TextEncoder();
+  const reference = (input = "") => {
+    const bytes = encoder.encode(String(input || ""));
+    let hash = 0xcbf29ce484222325n;
+    const prime = 0x100000001b3n;
+    for (const byte of bytes) {
+      hash ^= BigInt(byte);
+      hash = BigInt.asUintN(64, hash * prime);
+    }
+    return hash.toString(16).padStart(16, "0");
+  };
+  let seed = 0x12345678;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const samples = ["", "a", "abc", "api_key=secret", "中文测试", "🦄", "x".repeat(512)];
+  for (let index = 0; index < 200; index += 1) {
+    let sample = "";
+    const length = Math.floor(nextRand() * 40);
+    for (let cursor = 0; cursor < length; cursor += 1)
+      sample += String.fromCharCode(Math.floor(nextRand() * 65536));
+    samples.push(sample);
+  }
+  for (const sample of samples) {
+    assert.equal(hashStableText64(sample), reference(sample));
+    assert.equal(hashPlaybackSessionFingerprint(sample), hashStableText64(sample));
+  }
+  assert.match(hashStableText64("abc"), /^[a-f0-9]{16}$/);
+});
+
+test("normalizeNodeNameList splits newlines without mangling r/n characters", () => {
+  assert.deepEqual(
+    normalizeNodeNameList("main-node, backup-node\r\nthird;fourth|fifth，sixth；seventh"),
+    ["main-node", "backup-node", "third", "fourth", "fifth", "sixth", "seventh"],
+  );
+  assert.deepEqual(normalizeNodeNameList("alpha\nMAIN-NODE\nalpha"), ["alpha", "MAIN-NODE"]);
+});
+
+test("isForbiddenRuntimeAsset fails closed on malformed percent-encoding", () => {
+  assert.equal(isForbiddenRuntimeAsset("https://cdn.jsdelivr.net/gh/foo/bar@%ZZ/a.js"), true);
+});
+
+test("PlaybackInfo cache keeps its byte bound while evicting oldest entries", () => {
+  const entries = new Map();
+  const store = new PlaybackInfoCacheStore({
+    entries,
+    now: () => 1_000,
+    maxEntries: 8,
+    maxEntryBytes: 4_096,
+    maxTotalBytes: 250,
+  });
+  const write = (key, padding) => {
+    const bodyText = JSON.stringify({ MediaSources: [], pad: "x".repeat(padding) });
+    const representation = createPlaybackInfoRepresentation({
+      response: new Response(bodyText, { headers: { "Content-Type": "application/json" } }),
+      bodyText,
+      bodyBytes: Buffer.byteLength(bodyText),
+      payload: { MediaSources: [] },
+    });
+    assert.ok(representation);
+    assert.equal(store.set(key, representation, { ttlMs: 60_000 }), true);
+  };
+  for (const key of ["k1", "k2", "k3", "k4"]) write(key, 60);
+
+  const sumBytes = () => [...entries.values()].reduce((total, entry) => total + entry.bodyBytes, 0);
+  assert.equal(store.totalBytes, sumBytes());
+  assert.ok(store.totalBytes <= 250, `totalBytes ${store.totalBytes} must stay bounded`);
+  assert.ok(entries.size < 4, "the oldest entry must be evicted by the byte bound");
+  assert.equal(entries.has("k4"), true, "the newest entry must survive");
+
+  // Replacing an existing key must not double count its bytes.
+  write("k4", 60);
+  assert.equal(store.totalBytes, sumBytes());
+  assert.ok(store.totalBytes <= 250);
+
+  // Lazy expiry in get() must return the accounting to zero.
+  store.now = () => 1_000 + 60_001;
+  for (const key of entries.keys()) assert.equal(store.get(key), null);
+  assert.equal(entries.size, 0);
+  assert.equal(store.totalBytes, 0);
+});
+
+test("buildPlaybackInfoCacheKey partitions custom private auth headers and keeps keys compact", () => {
+  const makeExecution = (headers, bodyText = "") => ({
+    requestTraits: { isPlaybackInfoRequest: true },
+    playbackInfoCacheEnabled: true,
+    playbackInfoCacheTtlSec: 60,
+    requestMethod: bodyText ? "POST" : "GET",
+    nodeName: "alpha",
+    nodeDerivedCacheRevision: "rev-1",
+    effectivePlaybackInfoMode: "passthrough",
+    playbackInfoRewriteUrlMode: "relative",
+    proxyPath: "/Items/1/PlaybackInfo",
+    requestUrl: new URL("https://worker.test/alpha/Items/1/PlaybackInfo"),
+    request: new Request("https://worker.test/alpha/Items/1/PlaybackInfo", { headers }),
+  });
+  const keyA = proxyService.buildPlaybackInfoCacheKey(
+    makeExecution({ "X-Api-Key": "secret-user-a-token" }),
+  );
+  const keyB = proxyService.buildPlaybackInfoCacheKey(
+    makeExecution({ "X-Api-Key": "secret-user-b-token" }),
+  );
+  const keyDeviceA = proxyService.buildPlaybackInfoCacheKey(
+    makeExecution({ "X-MediaBrowser-Device-Id": "device-a" }),
+  );
+  const keyDeviceB = proxyService.buildPlaybackInfoCacheKey(
+    makeExecution({ "X-MediaBrowser-Device-Id": "device-b" }),
+  );
+  const largeBody = JSON.stringify({ DeviceProfile: { pad: "x".repeat(65_536) } });
+  const keyLarge = proxyService.buildPlaybackInfoCacheKey(
+    makeExecution({ Authorization: "Bearer super-secret-token" }),
+    { preparedBodyMode: "buffered", preparedBodyText: largeBody },
+  );
+  assert.notEqual(keyA, keyB);
+  assert.notEqual(keyDeviceA, keyDeviceB);
+  assert.doesNotMatch(keyA, /secret-user-a-token/);
+  assert.doesNotMatch(keyLarge, /super-secret-token|xxxxx/);
+  assert.ok(keyLarge.length < 256, `expected compact cache key, got ${keyLarge.length}`);
+});
+
+test("buildPlaybackInfoCacheKey normalizes query params, strips secret query tokens, and reuses request objects", async () => {
+  const makeExecution = (search, headers = {}) => {
+    const requestUrl = new URL(`https://worker.test/alpha/Items/1/PlaybackInfo${search}`);
+    return {
+      requestTraits: { isPlaybackInfoRequest: true },
+      playbackInfoCacheEnabled: true,
+      playbackInfoCacheTtlSec: 60,
+      requestMethod: "GET",
+      nodeName: "alpha",
+      nodeDerivedCacheRevision: "rev-1",
+      effectivePlaybackInfoMode: "passthrough",
+      playbackInfoRewriteUrlMode: "",
+      proxyPath: "/Items/1/PlaybackInfo",
+      requestUrl,
+      request: new Request(requestUrl.toString(), { headers }),
+    };
+  };
+
+  const keyOrderA = proxyService.buildPlaybackInfoCacheKey(
+    makeExecution("?MediaSourceId=ms1&api_key=super-secret-query-token&Foo=bar"),
+  );
+  const keyOrderB = proxyService.buildPlaybackInfoCacheKey(
+    makeExecution("?Foo=bar&api_key=super-secret-query-token&MediaSourceId=ms1"),
+  );
+  const keyDifferentToken = proxyService.buildPlaybackInfoCacheKey(
+    makeExecution("?MediaSourceId=ms1&api_key=other-secret-query-token&Foo=bar"),
+  );
+  const keyDifferentParam = proxyService.buildPlaybackInfoCacheKey(
+    makeExecution("?MediaSourceId=ms2&api_key=super-secret-query-token&Foo=bar"),
+  );
+  assert.equal(keyOrderA, keyOrderB);
+  assert.doesNotMatch(keyOrderA, /super-secret-query-token/);
+  assert.notEqual(keyOrderA, keyDifferentToken);
+  assert.notEqual(keyOrderA, keyDifferentParam);
+
+  const OriginalRequest = globalThis.Request;
+  let constructedRequests = 0;
+  globalThis.Request = new Proxy(OriginalRequest, {
+    construct(target, args, newTarget) {
+      constructedRequests += 1;
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  try {
+    const reusableExecution = makeExecution("?MediaSourceId=ms1");
+    constructedRequests = 0;
+    proxyService.buildPlaybackInfoAuthSignature(reusableExecution);
+    assert.equal(
+      constructedRequests,
+      0,
+      "matching execution.request must be reused so WeakMap memo hits",
+    );
+
+    const overriddenExecution = makeExecution("?MediaSourceId=ms1");
+    const transportWithHeaders = {
+      newHeaders: new Headers({ "X-Emby-Token": "override-token" }),
+    };
+    const sigBase = proxyService.buildPlaybackInfoAuthSignature(overriddenExecution);
+    const sigOverride = proxyService.buildPlaybackInfoAuthSignature(
+      overriddenExecution,
+      transportWithHeaders,
+    );
+    assert.notEqual(sigBase, sigOverride);
+    assert.ok(constructedRequests >= 1, "overridden transport.newHeaders must still be inspected");
+  } finally {
+    globalThis.Request = OriginalRequest;
+  }
+
+  const originalStore = proxyService.storePlaybackInfoResponseCache;
+  let receivedTransport = undefined;
+  const fakeTransport = {
+    newHeaders: new Headers(),
+    preparedBodyMode: "buffered",
+    preparedBodyText: '{"MediaSourceId":"ms1"}',
+  };
+  proxyService.storePlaybackInfoResponseCache = async (_execution, _response, transport) => {
+    receivedTransport = transport;
+    return false;
+  };
+  try {
+    const execution = {
+      ...makeExecution("?MediaSourceId=ms1"),
+      requestMethod: "POST",
+      dynamicCors: {},
+      finalOrigin: "*",
+      currentConfig: { logEnabled: false },
+      startTime: Date.now(),
+    };
+    await proxyService.buildSuccessResponse(
+      execution,
+      {},
+      {
+        response: new Response(JSON.stringify({ MediaSources: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+        finalUrl: new URL("https://origin.test/Items/1/PlaybackInfo"),
+        activeTargetBase: new URL("https://origin.test"),
+      },
+      fakeTransport,
+    );
+    assert.equal(receivedTransport, fakeTransport);
+  } finally {
+    proxyService.storePlaybackInfoResponseCache = originalStore;
+  }
+});
+
+test("buildProxyRequestState strips spoofed proxy IP headers in full mode while keeping CDN-Loop", async () => {
+  const request = new Request("https://worker.test/alpha/Items", {
+    headers: {
+      "True-Client-IP": "1.2.3.4",
+      "Client-IP": "5.6.7.8",
+      "CDN-Loop": "cloudflare; loops=1",
+    },
+  });
+  const state = await proxyService.buildProxyRequestState(
+    request,
+    { headers: {}, realClientIpMode: "forward" },
+    "/Items",
+    new URL(request.url),
+    "203.0.113.10",
+    { isWsUpgrade: false, isBigStream: false },
+    false,
+    [createTargetRecord("https://origin.example")],
+    { effectiveRealClientIpMode: "forward" },
+  );
+  assert.equal(state.newHeaders.get("True-Client-IP"), null);
+  assert.equal(state.newHeaders.get("Client-IP"), null);
+  assert.equal(state.newHeaders.get("CDN-Loop"), "cloudflare; loops=1");
+  assert.equal(state.newHeaders.get("X-Real-IP"), "203.0.113.10");
+  assert.equal(state.newHeaders.get("X-Forwarded-For"), "203.0.113.10");
+});
+
+test("createDnsRecord rejects recordId and updateDnsRecord enforces matching confirm header", async () => {
+  const createResp = await adminActions.createDnsRecord(
+    { recordId: "rec-1", host: "a.example.com", type: "A", content: "1.1.1.1" },
+    {
+      env: {},
+      kv: null,
+      request: new Request("https://worker.test/admin", {
+        method: "POST",
+        headers: { "X-Admin-Confirm": "createDnsRecord" },
+      }),
+    },
+  );
+  assert.equal(createResp.status, 400);
+
+  const updateResp = await adminActions.updateDnsRecord(
+    { recordId: "rec-1", host: "a.example.com", type: "A", content: "1.1.1.1" },
+    {
+      env: {},
+      kv: null,
+      request: new Request("https://worker.test/admin", {
+        method: "POST",
+        headers: { "X-Admin-Confirm": "createDnsRecord" },
+      }),
+    },
+  );
+  assert.equal(updateResp.status, 428);
+});
+
+test("deleteDnsIpPoolItems fails closed with 503 when D1 is unavailable", async () => {
+  const response = await adminActions.deleteDnsIpPoolItems(
+    { target: "items", ips: ["1.1.1.1"] },
+    { env: {}, kv: null, db: null },
+  );
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.equal(body.error?.code, "DB_NOT_CONFIGURED");
+});
+
+test("testTelegram rejects malformed tokens and scrubs URL tokens without mangling words", async () => {
+  const badResp = await adminActions.testTelegram({
+    tgBotToken: "123:abc/getMe?",
+    tgChatId: "12345",
+  });
+  assert.equal(badResp.status, 400);
+  const badBody = await badResp.json();
+  assert.match(badBody.error?.message || "", /格式无效/);
+
+  const originalFetch = globalThis.fetch;
+  const fakeToken = ["123456789", "A".repeat(35)].join(":");
+  globalThis.fetch = async () => {
+    throw new Error(`both bottom failed https://api.telegram.org/bot${fakeToken}/sendMessage`);
+  };
+  try {
+    const resp = await adminActions.testTelegram({
+      tgBotToken: fakeToken,
+      tgChatId: "12345",
+    });
+    assert.equal(resp.status, 400);
+    const body = await resp.json();
+    assert.doesNotMatch(body.error?.message || "", new RegExp(fakeToken));
+    assert.match(
+      body.error?.message || "",
+      /both bottom failed https:\/\/api\.telegram\.org\/bot\[REDACTED\]\/sendMessage/,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("PlaybackInfoCacheStore dropEntry keeps totalBytes consistent after external cleanup", () => {
+  const envScope = {};
+  const envState = getExecutionBindingCacheState(envScope);
+  envState.PlaybackInfoResponseCache.clear();
+  const makeRep = (pad) => {
+    const bodyText = JSON.stringify({ MediaSources: [], pad: "y".repeat(pad) });
+    return createPlaybackInfoRepresentation({
+      response: new Response(bodyText, { headers: { "Content-Type": "application/json" } }),
+      bodyText,
+      bodyBytes: Buffer.byteLength(bodyText),
+      payload: { MediaSources: [] },
+    });
+  };
+  const store = new PlaybackInfoCacheStore({
+    entries: envState.PlaybackInfoResponseCache,
+    now: () => 1_000,
+    maxEntries: 8,
+    maxEntryBytes: 4_096,
+    maxTotalBytes: 250,
+  });
+  for (const key of ["a", "b", "c"])
+    assert.equal(store.set(key, makeRep(40), { ttlMs: 60_000 }), true);
+  store.dropEntry("a");
+  store.dropEntry("b");
+  const expectedAfterDrop = [...envState.PlaybackInfoResponseCache.values()].reduce(
+    (sum, item) => sum + item.bodyBytes,
+    0,
+  );
+  assert.equal(store.totalBytes, expectedAfterDrop);
+  assert.equal(store.set("d", makeRep(60), { ttlMs: 60_000 }), true);
+  assert.equal(envState.PlaybackInfoResponseCache.has("c"), true);
+  assert.equal(envState.PlaybackInfoResponseCache.has("d"), true);
+});
+
+test("cross-origin redirect hop strips If-Range while preserving Range", async () => {
+  const request = new Request("https://worker.test/node/secret/Videos/1/stream.mp4", {
+    headers: { Range: "bytes=1024-2047", "If-Range": '"origin-a-etag"' },
+  });
+  const requestTraits = {
+    isBigStream: true,
+    rangeHeader: "bytes=1024-2047",
+    ifRangeHeader: '"origin-a-etag"',
+    canStripAuthOnProtocolFallback: false,
+  };
+  const buildFetchOptions = proxyService.createBuildFetchOptions(
+    { request, requestMethod: "GET", requestTraits, protocolFallback: false },
+    {
+      newHeaders: new Headers(request.headers),
+      adminCustomHeaders: new Set(),
+      preparedBody: null,
+      preparedBodyMode: "none",
+    },
+  );
+  const originalPerformUpstreamFetch = proxyService.performUpstreamFetch;
+  const originalFetchAbsoluteWithRetryLoop = proxyService.fetchAbsoluteWithRetryLoop;
+  const captured = [];
+  const primaryTarget = createTargetRecord("https://origin-a.test");
+  proxyService.performUpstreamFetch = async () => ({
+    response: new Response(null, {
+      status: 302,
+      headers: { Location: "https://cdn-b.test/media/video.mp4" },
+    }),
+    finalUrl: new URL("https://origin-a.test/Videos/1/stream.mp4"),
+    targetRecord: primaryTarget,
+    releaseFetchController() {},
+  });
+  proxyService.fetchAbsoluteWithRetryLoop = async (state) => {
+    const built = await state.buildFetchOptions(state.absoluteUrl, state.fetchOptions);
+    captured.push({
+      url: state.absoluteUrl.toString(),
+      range: built.headers.get("Range"),
+      ifRange: built.headers.get("If-Range"),
+      stripRangeValidator: state.fetchOptions.stripRangeValidator === true,
+    });
+    return {
+      response: new Response("partial", {
+        status: 206,
+        headers: { "Content-Range": "bytes 1024-2047/4096" },
+      }),
+      finalUrl: state.absoluteUrl,
+      releaseFetchController() {},
+    };
+  };
+  try {
+    const result = await proxyService.executeUpstreamFlow(
+      {
+        request,
+        requestUrl: new URL(request.url),
+        requestMethod: "GET",
+        proxyPath: "/Videos/1/stream.mp4",
+        requestTraits,
+        node: { target: "https://origin-a.test", mainVideoStreamMode: "proxy" },
+        currentConfig: {},
+        nodeName: "node-a",
+        nodeKey: "secret",
+        linkVariant: "main",
+        entryMode: "path",
+        forceWorkerProxy: true,
+        forceWorkerProxyReason: "test",
+        routingDecisionMode: "simple",
+        protocolFallback: false,
+        upstreamTimeoutMs: 8000,
+        upstreamRetryAttempts: 0,
+        requestLifecycle: null,
+        effectiveMediaAuthMode: "auto",
+        dynamicCors: {},
+      },
+      {
+        newHeaders: new Headers(request.headers),
+        adminCustomHeaders: new Set(),
+        preparedBody: null,
+        preparedBodyMode: "none",
+        retryTargetRecords: [primaryTarget],
+        allowAutomaticRetry: false,
+        allowSameTargetRetry: false,
+      },
+      buildFetchOptions,
+    );
+    assert.equal(result.response.status, 206);
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].stripRangeValidator, true);
+    assert.equal(captured[0].range, "bytes=1024-2047");
+    assert.equal(captured[0].ifRange, null);
+  } finally {
+    proxyService.performUpstreamFetch = originalPerformUpstreamFetch;
+    proxyService.fetchAbsoluteWithRetryLoop = originalFetchAbsoluteWithRetryLoop;
+  }
+});
+
+test("playbackRelay initial fetch preserves client If-Range validator", async () => {
+  const relayTarget = new URL("https://cdn-b.test/media/video.mp4");
+  const request = new Request("https://worker.test/node/secret/__playback-relay/media/video.mp4", {
+    headers: { Range: "bytes=1024-2047", "If-Range": '"cdn-b-etag"' },
+  });
+  const requestTraits = {
+    isBigStream: true,
+    rangeHeader: "bytes=1024-2047",
+    ifRangeHeader: '"cdn-b-etag"',
+    canStripAuthOnProtocolFallback: false,
+  };
+  const buildFetchOptions = proxyService.createBuildFetchOptions(
+    {
+      request,
+      requestMethod: "GET",
+      requestTraits,
+      protocolFallback: false,
+      playbackRelayTargetUrl: relayTarget,
+    },
+    {
+      newHeaders: new Headers(request.headers),
+      adminCustomHeaders: new Set(),
+      preparedBody: null,
+      preparedBodyMode: "none",
+    },
+  );
+  const originalFetchAbsoluteWithRetryLoop = proxyService.fetchAbsoluteWithRetryLoop;
+  let capturedHeaders = null;
+  proxyService.fetchAbsoluteWithRetryLoop = async (state) => {
+    capturedHeaders = (await state.buildFetchOptions(state.absoluteUrl, state.fetchOptions))
+      .headers;
+    return {
+      response: new Response("partial", { status: 206 }),
+      finalUrl: state.absoluteUrl,
+      releaseFetchController() {},
+    };
+  };
+  try {
+    await proxyService.executeUpstreamFlow(
+      {
+        request,
+        requestUrl: new URL(request.url),
+        requestMethod: "GET",
+        proxyPath: "/media/video.mp4",
+        playbackRelayTargetUrl: relayTarget,
+        requestTraits,
+        node: { target: "https://origin-a.test" },
+        currentConfig: {},
+        nodeName: "node-a",
+        nodeKey: "secret",
+        linkVariant: "main",
+        entryMode: "path",
+        forceWorkerProxy: true,
+        routingDecisionMode: "simple",
+        protocolFallback: false,
+        upstreamTimeoutMs: 8000,
+        upstreamRetryAttempts: 0,
+        requestLifecycle: null,
+        effectiveMediaAuthMode: "auto",
+        dynamicCors: {},
+      },
+      {
+        newHeaders: new Headers(request.headers),
+        adminCustomHeaders: new Set(),
+        preparedBody: null,
+        preparedBodyMode: "none",
+        retryTargetRecords: [],
+        allowAutomaticRetry: false,
+        allowSameTargetRetry: false,
+      },
+      buildFetchOptions,
+    );
+    assert.equal(capturedHeaders.get("Range"), "bytes=1024-2047");
+    assert.equal(capturedHeaders.get("If-Range"), '"cdn-b-etag"');
+  } finally {
+    proxyService.fetchAbsoluteWithRetryLoop = originalFetchAbsoluteWithRetryLoop;
+  }
+});
+
+test("classifyRequest treats HLS/DASH fMP4 segments as segment and handles lowercase static/download flags", () => {
+  for (const urlText of [
+    "https://worker.test/Videos/1/hls1/main/0.mp4",
+    "https://worker.test/Videos/1/hls1/main/-1.mp4",
+    "https://worker.test/Videos/1/dash/segment_1.mp4",
+    "https://worker.test/Videos/1/hls1/main/0.fmp4",
+    "https://worker.test/Videos/1/dash/video_1.cmfv",
+    "https://worker.test/Videos/1/dash/audio_1.cmfa",
+  ]) {
+    const url = new URL(urlText);
+    const traits = proxyService.classifyRequest(
+      new Request(url),
+      url.pathname,
+      url,
+      {},
+      {
+        directHlsDash: true,
+      },
+    );
+    assert.equal(traits.isSegment, true, `${urlText} should be segment`);
+    assert.equal(traits.isBigStream, false, `${urlText} should not be bigStream`);
+    assert.equal(traits.directHlsDash, true, `${urlText} should match directHlsDash`);
+  }
+
+  for (const urlText of [
+    "https://worker.test/custom/media.ts?static=true",
+    "https://worker.test/custom/media.m4s?download=true",
+  ]) {
+    const url = new URL(urlText);
+    const traits = proxyService.classifyRequest(new Request(url), url.pathname, url, {});
+    assert.equal(traits.isSegment, false, `${urlText} should be whole media stream`);
+    assert.equal(traits.isBigStream, true, `${urlText} should be bigStream`);
+  }
+
+  const hlsWithStatic = new URL("https://worker.test/Videos/1/hls1/main/0.mp4?static=true");
+  const hlsStaticTraits = proxyService.classifyRequest(
+    new Request(hlsWithStatic),
+    hlsWithStatic.pathname,
+    hlsWithStatic,
+    {},
+  );
+  assert.equal(hlsStaticTraits.isSegment, true);
+  assert.equal(hlsStaticTraits.isBigStream, false);
+});
+
+test("CORS response headers expose Accept-Ranges for browser Range clients", () => {
+  const headers = getCorsHeadersForResponse(
+    {},
+    new Request("https://worker.test/Videos/1/stream.mp4", {
+      headers: { Origin: "https://player.test" },
+    }),
+  );
+  assert.match(headers["Access-Control-Expose-Headers"], /\bContent-Length\b/);
+  assert.match(headers["Access-Control-Expose-Headers"], /\bContent-Range\b/);
+  assert.match(headers["Access-Control-Expose-Headers"], /\bAccept-Ranges\b/);
+  assert.match(headers["Access-Control-Expose-Headers"], /\bETag\b/);
+});
+
+test("entry direct range HEAD probe strips Range/If-Range, skips caching 4xx/5xx, and respects Cache-Control no-store", async () => {
+  isolateState.EntryDirectRangeProbeCache.clear();
+  const originalPerformFetch = proxyService.performFetchWithTimeout;
+  const originalRecordLog = proxyService.recordEntryDirectRangeProbeAccessLog;
+  proxyService.recordEntryDirectRangeProbeAccessLog = () => {};
+  const capturedHeaders = [];
+  let statusToReturn = 405;
+  let cacheControlToReturn = "";
+  let expiresToReturn = "";
+  let probeCount = 0;
+  proxyService.performFetchWithTimeout = async (url, buildFetchOptions, options = {}) => {
+    probeCount += 1;
+    const built = await buildFetchOptions(url, options);
+    capturedHeaders.push(built.headers);
+    const headers = {};
+    if (statusToReturn >= 300 && statusToReturn < 400)
+      headers.Location = "https://cdn.test/signed/stream?token=abc";
+    if (cacheControlToReturn) headers["Cache-Control"] = cacheControlToReturn;
+    if (expiresToReturn) headers.Expires = expiresToReturn;
+    return {
+      response: new Response(null, { status: statusToReturn, headers }),
+      finalUrl: null,
+      releaseFetchController() {},
+    };
+  };
+  const buildExecution = (nodeName) => ({
+    request: new Request("https://worker.test/node/secret/Videos/1/stream.mp4", {
+      headers: { Range: "bytes=0-1023", "If-Range": '"etag-1"' },
+    }),
+    requestMethod: "GET",
+    requestTraits: {
+      isBigStream: true,
+      rangeHeader: "bytes=0-1023",
+      ifRangeHeader: '"etag-1"',
+    },
+    nodeName,
+    nodeKey: "secret",
+    nodeDerivedCacheRevision: "rev-1",
+    entryMode: "path",
+    linkVariant: "main",
+    dynamicCors: {},
+    finalOrigin: "*",
+    enableH3: false,
+    forceH1: false,
+    imageCacheMaxAge: 3600,
+    upstreamTimeoutMs: 8000,
+    entryRoutingDecision: { dataPlaneMode: "entry_direct", reason: "entry_direct_media" },
+  });
+  const baseBuildFetchOptions = async () => ({
+    method: "HEAD",
+    headers: new Headers({ Range: "bytes=0-1023", "If-Range": '"etag-1"' }),
+  });
+  try {
+    for (const status of [405, 416, 503]) {
+      statusToReturn = status;
+      const before = probeCount;
+      await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+        buildExecution(`node-${status}`),
+        new URL("https://origin-a.test"),
+        baseBuildFetchOptions,
+        { reason: "entry_direct_media" },
+      );
+      await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+        buildExecution(`node-${status}`),
+        new URL("https://origin-a.test"),
+        baseBuildFetchOptions,
+        { reason: "entry_direct_media" },
+      );
+      assert.equal(probeCount - before, 2, `status ${status} must not be negative-cached`);
+    }
+    assert.equal(capturedHeaders[0].get("Range"), null);
+    assert.equal(capturedHeaders[0].get("If-Range"), null);
+
+    statusToReturn = 302;
+    cacheControlToReturn = "no-store";
+    const beforeNoStore = probeCount;
+    await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+      buildExecution("node-nostore"),
+      new URL("https://origin-a.test"),
+      baseBuildFetchOptions,
+      { reason: "entry_direct_media" },
+    );
+    await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+      buildExecution("node-nostore"),
+      new URL("https://origin-a.test"),
+      baseBuildFetchOptions,
+      { reason: "entry_direct_media" },
+    );
+    assert.equal(probeCount - beforeNoStore, 2, "3xx with Cache-Control: no-store must not cache");
+
+    cacheControlToReturn = "s-maxage=0";
+    expiresToReturn = "";
+    const beforeSMaxAgeZero = probeCount;
+    await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+      buildExecution("node-smaxage-zero"),
+      new URL("https://origin-a.test"),
+      baseBuildFetchOptions,
+      { reason: "entry_direct_media" },
+    );
+    await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+      buildExecution("node-smaxage-zero"),
+      new URL("https://origin-a.test"),
+      baseBuildFetchOptions,
+      { reason: "entry_direct_media" },
+    );
+    assert.equal(
+      probeCount - beforeSMaxAgeZero,
+      2,
+      "3xx with Cache-Control: s-maxage=0 must not cache",
+    );
+
+    cacheControlToReturn = "";
+    expiresToReturn = "Wed, 01 Jan 2020 00:00:00 GMT";
+    const beforeExpired = probeCount;
+    await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+      buildExecution("node-expired"),
+      new URL("https://origin-a.test"),
+      baseBuildFetchOptions,
+      { reason: "entry_direct_media" },
+    );
+    await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+      buildExecution("node-expired"),
+      new URL("https://origin-a.test"),
+      baseBuildFetchOptions,
+      { reason: "entry_direct_media" },
+    );
+    assert.equal(probeCount - beforeExpired, 2, "3xx with past Expires must not cache");
+  } finally {
+    proxyService.performFetchWithTimeout = originalPerformFetch;
+    proxyService.recordEntryDirectRangeProbeAccessLog = originalRecordLog;
+    isolateState.EntryDirectRangeProbeCache.clear();
+  }
+});
+
+test("binary media Range fetches force Accept-Encoding identity while non-range manifests keep client header", async () => {
+  const buildHeaders = async (url, requestTraits, extraHeaders = {}) => {
+    const request = new Request(url, {
+      headers: { "Accept-Encoding": "gzip, br", ...extraHeaders },
+    });
+    const buildFetchOptions = proxyService.createBuildFetchOptions(
+      { request, requestMethod: "GET", requestTraits, protocolFallback: false },
+      {
+        newHeaders: new Headers(request.headers),
+        adminCustomHeaders: new Set(),
+        preparedBody: null,
+        preparedBodyMode: "none",
+      },
+    );
+    return (await buildFetchOptions(new URL(url))).headers;
+  };
+  assert.equal(
+    (
+      await buildHeaders(
+        "https://origin.test/Videos/1/stream.mp4",
+        { isBigStream: true, rangeHeader: "bytes=0-1023" },
+        { Range: "bytes=0-1023" },
+      )
+    ).get("Accept-Encoding"),
+    "identity",
+  );
+  assert.equal(
+    (
+      await buildHeaders(
+        "https://origin.test/Videos/1/hls1/main/0.mp4",
+        { isSegment: true, rangeHeader: "bytes=0-511" },
+        { Range: "bytes=0-511" },
+      )
+    ).get("Accept-Encoding"),
+    "identity",
+  );
+  assert.equal(
+    (await buildHeaders("https://origin.test/Videos/1/master.m3u8", { isManifest: true })).get(
+      "Accept-Encoding",
+    ),
+    "gzip, br",
+  );
+});
+
+test("RFC 9110 §7.6.1 strips Connection-nominated hop-by-hop headers while preserving 101 Upgrade", async () => {
+  const req = new Request("https://proxy.test/node/System/Info", {
+    headers: {
+      Connection: "keep-alive, X-Client-Hop, X-Another-Hop",
+      "X-Client-Hop": "secret",
+      "X-Another-Hop": "secret-2",
+      "X-Keep-Me": "ok",
+    },
+  });
+  const transport = await proxyService.buildProxyRequestState(
+    req,
+    { target: "https://origin.test", headers: {} },
+    "/System/Info",
+    new URL(req.url),
+    "198.51.100.10",
+    { isWsUpgrade: false },
+    false,
+    [createTargetRecord("https://origin.test")],
+  );
+  assert.equal(transport.newHeaders.get("Connection"), null);
+  assert.equal(transport.newHeaders.get("X-Client-Hop"), null);
+  assert.equal(transport.newHeaders.get("X-Another-Hop"), null);
+  assert.equal(transport.newHeaders.get("X-Keep-Me"), "ok");
+
+  const normalResp = new Response("ok", {
+    status: 200,
+    headers: {
+      "Alt-Svc": 'h3="origin.real.example:8443"; ma=86400',
+      Connection: "X-Upstream-Hop, Upgrade",
+      "X-Upstream-Hop": "leak",
+      Upgrade: "h2c",
+      "Proxy-Authenticate": "Basic",
+      "Proxy-Authorization": "Basic abc",
+      "X-End-To-End": "stay",
+    },
+  });
+  const normalHeaders = proxyService.buildProxyResponseHeaders(
+    normalResp,
+    req,
+    {},
+    "*",
+    {},
+    {
+      enableH3: true,
+      forceH1: false,
+    },
+  );
+  assert.equal(normalHeaders.get("Alt-Svc"), null);
+  assert.equal(normalHeaders.get("Connection"), null);
+  assert.equal(normalHeaders.get("X-Upstream-Hop"), null);
+  assert.equal(normalHeaders.get("Upgrade"), null);
+  assert.equal(normalHeaders.get("Proxy-Authenticate"), null);
+  assert.equal(normalHeaders.get("Proxy-Authorization"), null);
+  assert.equal(normalHeaders.get("X-End-To-End"), "stay");
+
+  const upgradeHeaders = new Headers({
+    Connection: "Upgrade, X-Hop-Only",
+    Upgrade: "websocket",
+    "X-Hop-Only": "drop",
+  });
+  const wsHeaders = proxyService.buildProxyResponseHeaders(
+    { status: 101, headers: upgradeHeaders },
+    req,
+    {},
+    "*",
+    { isWsUpgrade: true },
+  );
+  assert.equal(wsHeaders.get("Connection"), "Upgrade");
+  assert.equal(wsHeaders.get("Upgrade"), "websocket");
+  assert.equal(wsHeaders.get("X-Hop-Only"), null);
+
+  const bare101Headers = proxyService.buildProxyResponseHeaders(
+    { status: 101, headers: new Headers() },
+    req,
+    {},
+    "*",
+    { isWsUpgrade: true },
+  );
+  assert.equal(bare101Headers.get("Connection"), null);
+
+  const postWsReq = new Request("https://proxy.test/node/embywebsocket", {
+    method: "POST",
+    headers: { Upgrade: "websocket", Connection: "Upgrade" },
+  });
+  assert.equal(
+    proxyService.classifyRequest(postWsReq, "/embywebsocket", new URL(postWsReq.url), {})
+      .isWsUpgrade,
+    false,
+  );
+  const getWsReq = new Request("https://proxy.test/node/embywebsocket", {
+    method: "GET",
+    headers: { Upgrade: "websocket", Connection: "Upgrade" },
+  });
+  assert.equal(
+    proxyService.classifyRequest(getWsReq, "/embywebsocket", new URL(getWsReq.url), {}).isWsUpgrade,
+    true,
+  );
+
+  const forceH1Transport = await proxyService.buildProxyRequestState(
+    new Request("https://proxy.test/node/System/Info"),
+    { target: "https://origin.test", headers: {} },
+    "/System/Info",
+    new URL("https://proxy.test/node/System/Info"),
+    "198.51.100.10",
+    { isWsUpgrade: false },
+    true,
+    [createTargetRecord("https://origin.test")],
+  );
+  assert.equal(forceH1Transport.newHeaders.get("Connection"), null);
+
+  const fallbackFetchOptions = proxyService.createBuildFetchOptions(
+    {
+      request: new Request("https://proxy.test/node/Videos/1/stream.mp4"),
+      requestMethod: "GET",
+      requestTraits: { isBigStream: true },
+      protocolFallback: true,
+    },
+    forceH1Transport,
+  );
+  const fallbackInit = await fallbackFetchOptions(
+    new URL("https://origin.test/Videos/1/stream.mp4"),
+    {
+      protocolFallbackRetry: true,
+      stripAuthOnProtocolFallback: false,
+    },
+  );
+  assert.equal(fallbackInit.headers.get("Connection"), null);
+});
+
+test("RFC 9530 removes Content-Digest and Repr-Digest on rewritten and synthetic responses", () => {
+  const playbackHeaders = sanitizePlaybackInfoSerializedResponseHeaders(
+    new Headers({
+      "Content-Type": "application/json",
+      "Content-Digest": "sha-256=:abc:",
+      "Repr-Digest": "sha-256=:def:",
+      Digest: "SHA-256=ghi",
+      "Content-MD5": "jkl",
+      ETag: '"123"',
+    }),
+  );
+  for (const name of ["Content-Digest", "Repr-Digest", "Digest", "Content-MD5", "ETag"])
+    assert.equal(playbackHeaders.get(name), null, `playback should strip ${name}`);
+
+  const errorState = buildProxyErrorState(
+    { requestMethod: "GET" },
+    {
+      response: new Response("<html>err</html>", {
+        status: 502,
+        headers: {
+          "Content-Type": "text/html",
+          "Content-Digest": "sha-256=:abc:",
+          "Repr-Digest": "sha-256=:def:",
+        },
+      }),
+    },
+    { status: 502, message: "bad gateway" },
+  );
+  assert.equal(errorState.response.headers.get("Content-Digest"), null);
+  assert.equal(errorState.response.headers.get("Repr-Digest"), null);
+
+  const redirectHeaders = new Headers({
+    "Content-Digest": "sha-256=:abc:",
+    "Repr-Digest": "sha-256=:def:",
+    Digest: "SHA-256=ghi",
+    "Content-MD5": "jkl",
+    Location: "https://cdn.example/video.mp4",
+  });
+  sanitizeSyntheticRedirectHeaders(redirectHeaders);
+  for (const name of ["Content-Digest", "Repr-Digest", "Digest", "Content-MD5"])
+    assert.equal(redirectHeaders.get(name), null, `synthetic redirect should strip ${name}`);
+  assert.equal(redirectHeaders.get("Location"), "https://cdn.example/video.mp4");
+});
+
+test("executeUpstreamFlow leaves 304 Not Modified untouched and POST->GET strips representation headers", async () => {
+  const originalFetch = proxyService.fetchUpstreamWithRetryLoop;
+  const originalAbsoluteFetch = proxyService.fetchAbsoluteWithRetryLoop;
+  try {
+    proxyService.fetchUpstreamWithRetryLoop = async () => ({
+      response: new Response(null, { status: 304, statusText: "Not Modified" }),
+      finalUrl: new URL("https://origin.test/Items/1/Images/Primary"),
+      targetRecord: createTargetRecord("https://origin.test"),
+      releaseFetchController: () => {},
+    });
+    const execution = {
+      request: new Request("https://proxy.test/node/Items/1/Images/Primary"),
+      requestMethod: "GET",
+      requestUrl: new URL("https://proxy.test/node/Items/1/Images/Primary"),
+      proxyPath: "/Items/1/Images/Primary",
+      node: { target: "https://origin.test" },
+      nodeName: "node",
+      nodeKey: "",
+      currentConfig: {},
+      requestTraits: { isImage: true },
+      upstreamTimeoutMs: 5000,
+      upstreamRetryAttempts: 0,
+      protocolFallback: false,
+      routingDecisionMode: "simplified",
+    };
+    const state = await proxyService.executeUpstreamFlow(
+      execution,
+      {
+        newHeaders: new Headers(),
+        preparedBody: null,
+        preparedBodyMode: "none",
+        retryTargetRecords: [createTargetRecord("https://origin.test")],
+        allowAutomaticRetry: true,
+        allowSameTargetRetry: true,
+      },
+      async () => ({}),
+    );
+    assert.equal(state.response.status, 304);
+    assert.notEqual(state.redirectTrace?.terminalMode, "invalid_redirect_target");
+
+    // 302 -> 304：循环正常退出后，收尾也不应把 304 误标成 upstream_redirect_passthrough。
+    proxyService.fetchUpstreamWithRetryLoop = async () => ({
+      response: new Response(null, {
+        status: 302,
+        statusText: "Found",
+        headers: { Location: "https://origin.test/Items/1/Images/Primary?v=2" },
+      }),
+      finalUrl: new URL("https://origin.test/Items/1/Images/Primary"),
+      targetRecord: createTargetRecord("https://origin.test"),
+      releaseFetchController: () => {},
+    });
+    proxyService.fetchAbsoluteWithRetryLoop = async () => ({
+      response: new Response(null, { status: 304, statusText: "Not Modified" }),
+      finalUrl: new URL("https://origin.test/Items/1/Images/Primary?v=2"),
+      targetRecord: createTargetRecord("https://origin.test"),
+      releaseFetchController: () => {},
+    });
+    const redirectThen304 = await proxyService.executeUpstreamFlow(
+      { ...execution },
+      {
+        newHeaders: new Headers(),
+        preparedBody: null,
+        preparedBodyMode: "none",
+        retryTargetRecords: [createTargetRecord("https://origin.test")],
+        allowAutomaticRetry: true,
+        allowSameTargetRetry: true,
+      },
+      async () => ({}),
+    );
+    assert.equal(redirectThen304.response.status, 304);
+    assert.equal(redirectThen304.redirectTrace?.terminalMode, "proxied_follow");
+    assert.equal(redirectThen304.redirectTrace?.finalStatus, 304);
+
+    proxyService.fetchUpstreamWithRetryLoop = async () => ({
+      response: new Response(null, {
+        status: 302,
+        statusText: "Found",
+        headers: { Location: "https://cdn.test/poster.jpg" },
+      }),
+      finalUrl: new URL("https://origin.test/Items/1/Images/Primary"),
+      targetRecord: createTargetRecord("https://origin.test"),
+      releaseFetchController: () => {},
+    });
+    proxyService.fetchAbsoluteWithRetryLoop = async () => {
+      throw new Error("cdn_unreachable");
+    };
+    const fallbackState = await proxyService.executeUpstreamFlow(
+      { ...execution },
+      {
+        newHeaders: new Headers(),
+        preparedBody: null,
+        preparedBodyMode: "none",
+        retryTargetRecords: [createTargetRecord("https://origin.test")],
+        allowAutomaticRetry: true,
+        allowSameTargetRetry: true,
+      },
+      async () => ({}),
+    );
+    assert.equal(fallbackState.response.status, 302);
+    assert.equal(fallbackState.response.statusText, "Found");
+  } finally {
+    proxyService.fetchUpstreamWithRetryLoop = originalFetch;
+    proxyService.fetchAbsoluteWithRetryLoop = originalAbsoluteFetch;
+  }
+
+  const postReq = new Request("https://proxy.test/node/Submit", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Encoding": "gzip",
+      "Content-Language": "en",
+      "Content-Location": "/old",
+      "Content-Digest": "sha-256=:abc:",
+      "Repr-Digest": "sha-256=:def:",
+      Digest: "SHA-256=ghi",
+      "Content-MD5": "jkl",
+      "Content-Length": "42",
+    },
+  });
+  const buildFetchOptions = proxyService.createBuildFetchOptions(
+    { request: postReq, requestMethod: "POST", requestTraits: {}, protocolFallback: false },
+    {
+      newHeaders: new Headers(postReq.headers),
+      adminCustomHeaders: new Set(),
+      preparedBody: null,
+      preparedBodyMode: "none",
+    },
+  );
+  const downgraded = await buildFetchOptions(new URL("https://origin.test/Next"), {
+    method: "GET",
+    bodyMode: "none",
+    body: null,
+  });
+  for (const name of [
+    "Content-Length",
+    "Content-Type",
+    "Content-Encoding",
+    "Content-Language",
+    "Content-Location",
+    "Content-Digest",
+    "Content-MD5",
+    "Digest",
+    "Repr-Digest",
+  ])
+    assert.equal(downgraded.headers.get(name), null, `POST->GET should strip ${name}`);
+});
+
+test("HEAD error/firewall/rate-limit/invalid-target return empty body, 429 sends Retry-After, and OPTIONS varies on ACRH", async () => {
+  const errResp = proxyService.buildErrorResponse(
+    {
+      request: new Request("https://proxy.test/node/System/Info", { method: "HEAD" }),
+      requestMethod: "HEAD",
+      finalOrigin: "*",
+      requestTraits: {},
+      currentConfig: { logEnabled: false },
+    },
+    new Error("boom"),
+  );
+  assert.equal(errResp.status, 502);
+  assert.equal(await errResp.text(), "");
+
+  const fwResp = proxyService.evaluateFirewall(
+    { ipBlacklist: "198.51.100.77" },
+    "198.51.100.77",
+    "US",
+    "*",
+    "HEAD",
+  );
+  assert.equal(fwResp.status, 403);
+  assert.equal(await fwResp.text(), "");
+
+  const rlConfig = { rateLimitRpm: 1 };
+  const traits = { isPlaybackCriticalRequest: false };
+  assert.equal(
+    proxyService.applyRateLimit(rlConfig, "198.51.100.78", traits, 1000, "*", null, false, "HEAD"),
+    null,
+  );
+  const rlResp = proxyService.applyRateLimit(
+    rlConfig,
+    "198.51.100.78",
+    traits,
+    1000,
+    "*",
+    null,
+    false,
+    "HEAD",
+  );
+  assert.equal(rlResp.status, 429);
+  assert.equal(await rlResp.text(), "");
+  assert.equal(rlResp.headers.get("Retry-After"), "60");
+
+  const { invalidResponse } = proxyService.parseTargetRecords({ target: "" }, "*", {
+    requestMethod: "HEAD",
+  });
+  assert.equal(invalidResponse.status, 502);
+  assert.equal(await invalidResponse.text(), "");
+
+  const optReq = new Request("https://proxy.test/node/System/Info", {
+    method: "OPTIONS",
+    headers: {
+      Origin: "https://app.test",
+      "Access-Control-Request-Headers": "X-Custom-Token",
+    },
+  });
+  const optResp = proxyService.buildOptionsResponse({
+    request: optReq,
+    finalOrigin: "https://app.test",
+    dynamicCors: getCorsHeadersForResponse({}, optReq, "https://app.test"),
+  });
+  const varyParts = String(optResp.headers.get("Vary") || "")
+    .split(",")
+    .map((item) => item.trim().toLowerCase());
+  assert.ok(varyParts.includes("access-control-request-headers"));
+  assert.ok(varyParts.includes("origin"));
+});
+
+test("entry direct range probe lets s-maxage override max-age per RFC 9111 §5.2.2.10", async () => {
+  const originalPerformFetch = proxyService.performFetchWithTimeout;
+  const originalRecordLog = proxyService.recordEntryDirectRangeProbeAccessLog;
+  let probeCount = 0;
+  proxyService.recordEntryDirectRangeProbeAccessLog = () => {};
+  proxyService.performFetchWithTimeout = async () => {
+    probeCount += 1;
+    return {
+      response: new Response(null, {
+        status: 302,
+        headers: {
+          Location: "https://cdn.example/video.mp4",
+          "Cache-Control": "s-maxage=30, max-age=0",
+        },
+      }),
+      releaseFetchController: () => {},
+    };
+  };
+  const buildExecution = (nodeName) => ({
+    nodeName,
+    nodeKey: "",
+    nodeDerivedCacheRevision: "rev",
+    entryMode: "kv_route",
+    proxyPath: "/Videos/1/stream.mp4",
+    requestMethod: "GET",
+    requestUrl: new URL(`https://proxy.test/${nodeName}/Videos/1/stream.mp4`),
+    request: new Request(`https://proxy.test/${nodeName}/Videos/1/stream.mp4`),
+    dynamicCors: {},
+    finalOrigin: "*",
+    requestTraits: { isBigStream: true, rangeHeader: "bytes=0-1" },
+    enableH3: true,
+    forceH1: false,
+    imageCacheMaxAge: 86400,
+    upstreamTimeoutMs: 5000,
+    linkVariant: "main",
+  });
+  const noopBuildFetchOptions = async () => ({ headers: new Headers() });
+  try {
+    isolateState.EntryDirectRangeProbeCache.clear();
+    await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+      buildExecution("node-smaxage-wins"),
+      new URL("https://origin-a.test"),
+      noopBuildFetchOptions,
+      { reason: "entry_direct_media" },
+    );
+    await proxyService.maybeProbeEntryDirectRangeRedirectResponse(
+      buildExecution("node-smaxage-wins"),
+      new URL("https://origin-a.test"),
+      noopBuildFetchOptions,
+      { reason: "entry_direct_media" },
+    );
+    assert.equal(probeCount, 1, "s-maxage=30 must override max-age=0 for shared probe cache");
+  } finally {
+    proxyService.performFetchWithTimeout = originalPerformFetch;
+    proxyService.recordEntryDirectRangeProbeAccessLog = originalRecordLog;
+    isolateState.EntryDirectRangeProbeCache.clear();
   }
 });

@@ -80,11 +80,6 @@ export function resetIsolateState() {
   cacheState.NodesListCache = null;
   cacheState.NodesRevisionCache = null;
   cacheState.NodesIndexCache = null;
-  runtimeState.LogFlushPending = false;
-  runtimeState.LogFlushTask = null;
-  runtimeState.OpsStatusWriteChain = Promise.resolve();
-  runtimeState.NodeIndexMutationChain = Promise.resolve();
-  runtimeState.KvDataMutationChain = Promise.resolve();
-  runtimeState.KvTidyMutationChain = Promise.resolve();
+  runtimeState.LogFlushInFlightUntil = 0;
   return isolateState;
 }

@@ -1112,7 +1112,7 @@ test("concurrent high-risk initialization executes one shadow switch per plan", 
       const secondToken = (
         await kernel.createD1SchemaRepairToken(env, plan, { nowMs: baseNow + 1000 })
       ).token;
-      const results = await Promise.all([
+      const settled = await Promise.allSettled([
         kernel.initializeD1Database(db, {
           includeFts: true,
           env,
@@ -1126,10 +1126,12 @@ test("concurrent high-risk initialization executes one shadow switch per plan", 
           confirmHighRisk: true,
         }),
       ]);
-      assert.equal(
-        results.every((result) => result.schemaReady === true),
-        true,
-      );
+      const fulfilled = settled.filter((item) => item.status === "fulfilled");
+      const rejected = settled.filter((item) => item.status === "rejected");
+      assert.equal(fulfilled.length, 1);
+      assert.equal(fulfilled[0].value.schemaReady, true);
+      assert.equal(rejected.length, 1);
+      assert.equal(rejected[0].reason?.code, "D1_SCHEMA_REPAIR_IN_PROGRESS");
       assert.equal(
         events.filter((event) => /^ALTER TABLE "sys_status" RENAME TO /i.test(event.sql.trim()))
           .length,

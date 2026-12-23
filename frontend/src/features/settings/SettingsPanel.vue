@@ -971,7 +971,7 @@ function createEmptyForm() {
     playbackInfoCacheEnabled: true,
     playbackInfoCacheTtlSec: "60",
     videoProgressForwardEnabled: true,
-    videoProgressForwardIntervalSec: "8",
+    videoProgressForwardIntervalSec: "15",
     directStaticAssets: false,
     directHlsDash: false,
     multiLinkCopyPanelEnabled: false,
@@ -1084,7 +1084,7 @@ function buildFormFromConfig(rawConfig = {}) {
     videoProgressForwardEnabled: currentConfig.videoProgressForwardEnabled !== false,
     videoProgressForwardIntervalSec: formatIntegerInput(
       currentConfig.videoProgressForwardIntervalSec,
-      8,
+      15,
     ),
     directStaticAssets: currentConfig.directStaticAssets === true,
     directHlsDash: currentConfig.directHlsDash === true,
@@ -1205,7 +1205,7 @@ function buildConfigPayload(currentConfig = {}, currentForm = {}) {
     videoProgressForwardIntervalSec: parseIntegerValue(
       currentForm.videoProgressForwardIntervalSec,
       fallbackConfig.videoProgressForwardIntervalSec,
-      8,
+      15,
     ),
     directStaticAssets: currentForm.directStaticAssets === true,
     directHlsDash: currentForm.directHlsDash === true,

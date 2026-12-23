@@ -135,7 +135,13 @@ test.describe("管理台视觉基线", () => {
       await ensureSkin(page, theme.skin);
       if (theme.skin === "claude") {
         const fontsLoaded = await settleSkinFonts(page);
-        test.skip(!fontsLoaded, "claude 皮肤的中文字体 CDN 不可达，本轮只有回退字形，不跟基线比");
+        if (!fontsLoaded) {
+          const message = "claude 皮肤的中文字体 CDN 不可达，本轮只有回退字形，不跟基线比";
+          test.info().annotations.push({ type: "font-fallback-skip", description: message });
+          console.warn(`[visual] ${message}`);
+          if (process.env.STRICT_VISUAL_FONTS === "1") throw new Error(message);
+          test.skip(true, message);
+        }
       }
       for (const view of VIEWS) {
         await openView(page, view.hash);

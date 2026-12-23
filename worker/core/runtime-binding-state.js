@@ -28,7 +28,6 @@ export function makeRuntimeConfigBindingStateManager() {
       entry = {
         ConfigCache: null,
         RuntimeConfigCacheGeneration: 0,
-        SingleFlightTasks: new Map(),
       };
       state.namespaces.set(normalizedNamespace, entry);
     }
@@ -46,10 +45,7 @@ export function makeRuntimeConfigBindingStateManager() {
 }
 
 export function makeKvMutationBindingStateManager() {
-  const bindings = createBindingStateManager(() => ({
-    KvDataMutationChain: Promise.resolve(),
-    KvTidyMutationChain: Promise.resolve(),
-  }));
+  const bindings = createBindingStateManager(() => ({}));
   return {
     get(binding = null) {
       return bindings.get(binding);

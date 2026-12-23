@@ -1,7 +1,6 @@
-import { hashStableText } from "../../../core/hashing.js";
+import { hashStableText, hashStableText64 } from "../../../core/hashing.js";
 import { serializeConfigValue } from "../../../core/primitives.js";
-import { getCryptoSubtle } from "../../../core/runtime-globals.js";
-import { normalizeNodeEntryMode, normalizeNodeTags } from "../../nodes/policy-model.js";
+import { normalizeNodeEntryMode } from "../../nodes/policy-model.js";
 import {
   EMBY_IMAGE_PATH_REGEX,
   IMAGE_FILE_EXTENSION_REGEX,
@@ -18,6 +17,7 @@ import {
   normalizeLooseHeaderEntries,
   normalizeWorkerCacheParamName,
 } from "../transport/header-model.js";
+import { parseMediaAuthHeaderForCacheIdentity } from "../transport/media-auth.js";
 
 const WORKER_CACHE_DROP_QUERY_PARAMS = new Set([
   "apikey",
@@ -70,7 +70,7 @@ function shouldStripWorkerCacheQueryParam(name = "") {
   return WORKER_CACHE_DROP_QUERY_PARAMS.has(normalizeWorkerCacheParamName(name));
 }
 
-function normalizeWorkerCacheUrl(url) {
+export function normalizeWorkerCacheUrl(url) {
   const normalizedUrl = url instanceof URL ? new URL(url.toString()) : new URL(String(url || ""));
   normalizedUrl.hash = "";
   const keptParams = [];
@@ -90,7 +90,7 @@ function normalizeWorkerCacheUrl(url) {
 
 const workerMetadataCacheIdentityMemo = new WeakMap();
 
-function collectWorkerMetadataCacheIdentity(request) {
+export function collectWorkerMetadataCacheIdentity(request) {
   const cacheable = request !== null && typeof request === "object";
   if (cacheable) {
     const cached = workerMetadataCacheIdentityMemo.get(request);
@@ -149,20 +149,96 @@ export function hasWorkerMetadataPrivateIdentity(request) {
   return identity.queryEntries.length > 0 || identity.headerEntries.length > 0;
 }
 
-export async function buildWorkerMetadataCacheIdentityPartition(request) {
-  const identity = collectWorkerMetadataCacheIdentity(request);
-  const digest = await getCryptoSubtle().digest(
-    "SHA-256",
-    new TextEncoder().encode(serializeConfigValue(identity)),
-  );
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+// 无鉴权身份的公开资源共用一个分区，省掉对每个图片/字幕请求的哈希开销。
+export const PUBLIC_METADATA_IDENTITY_PARTITION = "public";
+
+const IMAGE_CACHE_DIRECT_TOKEN_QUERY_KEYS = new Set([
+  "apikey",
+  "accesstoken",
+  "token",
+  "xembytoken",
+  "xmediabrowsertoken",
+]);
+const IMAGE_CACHE_AUTH_HEADER_QUERY_KEYS = new Set([
+  "authorization",
+  "xembyauthorization",
+  "xmediabrowserauthorization",
+]);
+const IMAGE_CACHE_DIRECT_TOKEN_HEADERS = new Set(["x-emby-token", "x-mediabrowser-token"]);
+const IMAGE_CACHE_AUTH_HEADERS = new Set([
+  "authorization",
+  "x-emby-authorization",
+  "x-mediabrowser-authorization",
+]);
+
+function normalizeImageMetadataIdentity(identity) {
+  const tokenSet = new Set();
+  const extra = [];
+  for (const [name, rawValue] of identity.queryEntries) {
+    if (IMAGE_CACHE_DIRECT_TOKEN_QUERY_KEYS.has(name)) {
+      const value = String(rawValue || "").trim();
+      if (value) tokenSet.add(value);
+      continue;
+    }
+    if (IMAGE_CACHE_AUTH_HEADER_QUERY_KEYS.has(name)) {
+      const parsed = parseMediaAuthHeaderForCacheIdentity(rawValue);
+      if (parsed.isSafeMetadata) {
+        if (parsed.token) tokenSet.add(parsed.token);
+        continue;
+      }
+      extra.push(["q:" + name, String(rawValue)]);
+    }
+  }
+  for (const [name, rawValue] of identity.headerEntries) {
+    if (IMAGE_CACHE_DIRECT_TOKEN_HEADERS.has(name)) {
+      const value = String(rawValue || "").trim();
+      if (value) tokenSet.add(value);
+      continue;
+    }
+    if (IMAGE_CACHE_AUTH_HEADERS.has(name)) {
+      const parsed = parseMediaAuthHeaderForCacheIdentity(rawValue);
+      if (parsed.isSafeMetadata) {
+        if (parsed.token) tokenSet.add(parsed.token);
+        continue;
+      }
+    }
+    extra.push([name, String(rawValue)]);
+  }
+  if (tokenSet.size === 0 && extra.length === 0) return null;
+  return {
+    v: "img-tok-v1",
+    tokens: [...tokenSet].sort(),
+    extra: extra.sort((left, right) =>
+      left[0] !== right[0] ? left[0].localeCompare(right[0]) : left[1].localeCompare(right[1]),
+    ),
+  };
 }
 
-export async function buildWorkerMetadataPrewarmIdentityPartition(request, targetUrl) {
-  return await buildWorkerMetadataCacheIdentityPartition(
-    new Request(targetUrl instanceof URL ? targetUrl.toString() : String(targetUrl || ""), {
+// shortcut: 身份分区用同步 64 位 FNV-1a 而不是 SHA-256，换取热路径上每次请求约 20µs 的
+// crypto.subtle 往返；碰撞只会让两个身份共用同一份元数据缓存条目（内容仍是同源同路径的
+// 响应），不是鉴权判定本身。分区仍是"凭证不进缓存键"的唯一载体：入参经 normalizeWorkerCacheUrl
+// 剥离后，只有这里保留按身份的区分，所以要么保持 ≥64 位，要么换回 SHA-256。
+export function buildWorkerMetadataCacheIdentityPartition(request, options = {}) {
+  const identity = collectWorkerMetadataCacheIdentity(request);
+  if (identity.queryEntries.length === 0 && identity.headerEntries.length === 0)
+    return PUBLIC_METADATA_IDENTITY_PARTITION;
+  const payload =
+    options?.isImage === true ? normalizeImageMetadataIdentity(identity) || identity : identity;
+  return hashStableText64(serializeConfigValue(payload));
+}
+
+export function buildWorkerMetadataPrewarmIdentityPartition(request, targetUrl) {
+  const resolvedUrl = targetUrl instanceof URL ? targetUrl.toString() : String(targetUrl || "");
+  let isImage = false;
+  try {
+    const pathname = targetUrl instanceof URL ? targetUrl.pathname : new URL(resolvedUrl).pathname;
+    isImage = EMBY_IMAGE_PATH_REGEX.test(pathname) || IMAGE_FILE_EXTENSION_REGEX.test(pathname);
+  } catch {}
+  return buildWorkerMetadataCacheIdentityPartition(
+    new Request(resolvedUrl, {
       headers: request.headers,
     }),
+    { isImage },
   );
 }
 
@@ -244,8 +320,6 @@ export function buildNodeDerivedCacheRevision(nodeName = "", nodeData = {}) {
       nodeName: normalizedName,
       entryMode: normalizedEntryMode,
       secret: normalizedEntryMode === "host_prefix" ? "" : String(nodeData?.secret || "").trim(),
-      tags: normalizeNodeTags(nodeData?.tags, nodeData?.tag),
-      remark: String(nodeData?.remark || "").trim(),
       activeLineId: String(nodeData?.activeLineId || "").trim(),
       orderedTargets: buildOrderedNodeTargetList(nodeData),
       headers: headerEntries,

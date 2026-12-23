@@ -28,6 +28,7 @@
       "note": "runtime-only global prod build，已是最小可用的全局 API，再摇会打掉模板 render 函数依赖的 helper",
       "upstreamBytes": 105401,
       "bytes": 105401,
+      "sha256": "039d03af6b2ed9e2e9bc41803bc5dd2743b7c39f7533692e72bf353b107daa93",
       "gzipBytes": 39835,
       "upstreamGzipBytes": 39835
     },
@@ -42,6 +43,7 @@
       "note": "只注册仪表盘折线图用到的 controller/element/scale/plugin",
       "upstreamBytes": 205615,
       "bytes": 168666,
+      "sha256": "c52fa10989a9c9352e9993a52faa4dec87b2ec6a369fdb2abfb90c105a7ac109",
       "gzipBytes": 59112,
       "upstreamGzipBytes": 69637
     },
@@ -56,6 +58,7 @@
       "note": "只保留壳里出现过的图标名（含 lucide 的废弃别名）",
       "upstreamBytes": 397450,
       "bytes": 13215,
+      "sha256": "e8cb90e44613c4bb15ebff172b80930d10381569dc36c257a15d796f7eb08b8e",
       "gzipBytes": 4630,
       "upstreamGzipBytes": 91952,
       "iconNames": [

@@ -1,13 +1,10 @@
-export function makeKvMutationQueueRunner(bindingStates) {
+export function makeKvMutationQueueRunner(_bindingStates) {
   function runDataMutation(mutation, kv = null) {
     if (typeof mutation !== "function") {
       const binding = mutation;
       return (nextMutation) => runDataMutation(nextMutation, binding);
     }
-    const state = bindingStates.get(kv);
-    const task = state.KvDataMutationChain.catch(() => null).then(() => mutation());
-    state.KvDataMutationChain = task.catch(() => null);
-    return task;
+    return Promise.resolve().then(() => mutation());
   }
 
   function runTidyMutation(mutation, kv = null) {
@@ -15,12 +12,7 @@ export function makeKvMutationQueueRunner(bindingStates) {
       const binding = mutation;
       return (nextMutation) => runTidyMutation(nextMutation, binding);
     }
-    const state = bindingStates.get(kv);
-    const task = state.KvTidyMutationChain.catch(() => null).then(() =>
-      runDataMutation(mutation, kv),
-    );
-    state.KvTidyMutationChain = task.catch(() => null);
-    return task;
+    return runDataMutation(mutation, kv);
   }
 
   return Object.freeze({ runDataMutation, runTidyMutation });

@@ -17,8 +17,8 @@ import {
 } from "../core/errors.js";
 import {
   hashPlaybackSessionFingerprint,
-  hashStableStringParts,
   hashStableText,
+  hashStableText64,
   sha256HexText,
 } from "../core/hashing.js";
 import {
@@ -43,7 +43,6 @@ import {
 } from "../core/http.js";
 import {
   clampIntegerConfig,
-  createCancelableDelay,
   formatBytes,
   formatCount,
   getUtf8ByteLength,
@@ -381,7 +380,6 @@ import {
   DEFAULT_UPSTREAM_RETRY_ATTEMPTS,
   DEFAULT_UPSTREAM_TIMEOUT_MS,
   DEFAULT_VIDEO_PROGRESS_FORWARD_INTERVAL_SEC,
-  DEFAULT_VIDEO_PROGRESS_SNAPSHOT_MAX_BYTES,
   DROP_REAL_CLIENT_IP_DISABLE_HEADER_SET,
   DROP_REQUEST_HEADER_SET,
   DROP_RESPONSE_HEADER_SET,
@@ -416,9 +414,11 @@ import {
   buildWorkerMetadataCachePolicyRevision,
   buildWorkerMetadataPrewarmIdentityPartition,
   collectMetadataUrlStrings,
+  collectWorkerMetadataCacheIdentity,
   extractProxyItemId,
   hasWorkerMetadataPrivateIdentity,
   isHeavyVideoBytePath,
+  normalizeWorkerCacheUrl,
   rankMetadataWarmPath,
   shouldWorkerCacheMetadataUrl,
 } from "./proxy/metadata-cache/model.js";
@@ -490,19 +490,17 @@ import {
   isLegacyProxyContextFallbackPath,
   mergeAndSanitizeCookieHeaders,
   parseCookieHeader,
-  stripCookieHeaderNames,
 } from "./proxy/transport/cookies.js";
 import {
   matchPrivateMediaAuthHeaderName,
   normalizeWorkerCacheParamName,
+  stripConnectionHopByHopHeaders,
 } from "./proxy/transport/header-model.js";
 import {
   appendMediaRedirectAuthToUrl,
   buildMutableHeadersFromLoose,
   evaluateMediaClientRedirectAuthPolicy,
-  extractMediaRedirectAuth,
   extractQueryMediaAuthToken,
-  getLooseHeaderValue,
   MEDIA_REDIRECT_AUTH_QUERY_KEYS,
   MEDIA_REDIRECT_DEVICE_QUERY_KEYS,
   MEDIA_ROUTING_CAPABILITY_MATRIX,
@@ -525,8 +523,6 @@ function createNodeBindingCacheState() {
     NodeCacheGenerationNonce: 0,
     NodeCacheGenerationEvictionEpoch: 0,
     NodeCacheGenerations: /* @__PURE__ */ new Map(),
-    SingleFlightTasks: /* @__PURE__ */ new Map(),
-    NodeIndexMutationChain: Promise.resolve(),
     CleanupIterators: { node: null, playbackRoute: null },
     CleanupState: createCleanupState(),
   };
@@ -576,14 +572,11 @@ function createExecutionBindingCacheState() {
     CryptoKeyCache: /* @__PURE__ */ new Map(),
     PlaybackInfoResponseCache: /* @__PURE__ */ new Map(),
     PlaybackProgressRelay: /* @__PURE__ */ new Map(),
-    MetadataPrewarmTasks: /* @__PURE__ */ new Map(),
     // 键自带会话鉴权，故按插入顺序淘汰 + 读时校验 TTL，不并入清理周期（同 MedbItemsCountsCache）。
     EntryDirectRangeProbeCache: /* @__PURE__ */ new Map(),
     TmdbLookupCache: /* @__PURE__ */ new Map(),
     MedbItemsCountsCache: /* @__PURE__ */ new Map(),
     DashboardMonthlyTrafficCache: /* @__PURE__ */ new Map(),
-    SingleFlightTasks: /* @__PURE__ */ new Map(),
-    AdminRemoteShellCacheMutationChains: /* @__PURE__ */ new Map(),
     RateLimitCache: /* @__PURE__ */ new Map(),
     TmdbCredentialOverrideWarned: false,
   };
@@ -625,19 +618,15 @@ function resetRuntimeBindingStates() {
 const defaultExecutionState = getExecutionBindingCacheState(null);
 const defaultNodeCacheState = getNodeBindingCacheState(null);
 const defaultRuntimeConfigState = getRuntimeConfigCacheState(null);
-const defaultKvMutationState = kvMutationBindingStates.get(null);
 var cacheState = {
   ProxyFailoverStateCache: defaultExecutionState.ProxyFailoverStateCache,
   CryptoKeyCache: defaultExecutionState.CryptoKeyCache,
   PlaybackInfoResponseCache: defaultExecutionState.PlaybackInfoResponseCache,
   PlaybackProgressRelay: defaultExecutionState.PlaybackProgressRelay,
-  MetadataPrewarmTasks: defaultExecutionState.MetadataPrewarmTasks,
   EntryDirectRangeProbeCache: defaultExecutionState.EntryDirectRangeProbeCache,
   TmdbLookupCache: defaultExecutionState.TmdbLookupCache,
   MedbItemsCountsCache: defaultExecutionState.MedbItemsCountsCache,
   DashboardMonthlyTrafficCache: defaultExecutionState.DashboardMonthlyTrafficCache,
-  SingleFlightTasks: defaultExecutionState.SingleFlightTasks,
-  AdminRemoteShellCacheMutationChains: defaultExecutionState.AdminRemoteShellCacheMutationChains,
   LogsReadinessProbeCache: /* @__PURE__ */ new WeakMap(),
   ProxyAccessRuleProfileCache: /* @__PURE__ */ new WeakMap(),
   NodeCache: defaultNodeCacheState.NodeCache,
@@ -657,31 +646,17 @@ var runtimeState = {
   LogQueue: [],
   LogDedupe: /* @__PURE__ */ new Map(),
   RateLimitCache: defaultExecutionState.RateLimitCache,
-  LogFlushPending: false,
-  LogFlushTask: null,
+  LogFlushInFlightUntil: 0,
   LogClearEpochMs: 0,
   LogLastFlushAt: 0,
-  OpsStatusWriteChain: Promise.resolve(),
-  NodeIndexMutationChain: defaultNodeCacheState.NodeIndexMutationChain,
   InitCheckWarnedFingerprints: /* @__PURE__ */ new Set(),
   TmdbCredentialOverrideWarned: false,
   CleanupState: defaultNodeCacheState.CleanupState,
-  KvDataMutationChain: defaultKvMutationState.KvDataMutationChain,
-  KvTidyMutationChain: defaultKvMutationState.KvTidyMutationChain,
 };
 var databaseReadinessState = {
   D1SchemaReadyState: /* @__PURE__ */ new WeakMap(),
-  D1DatabaseInitReady: /* @__PURE__ */ new WeakMap(),
-  LogsBaseDbReady: /* @__PURE__ */ new WeakMap(),
-  StatsHourlyDbReady: /* @__PURE__ */ new WeakMap(),
-  DnsIpWorkspaceDbReady: /* @__PURE__ */ new WeakMap(),
-  OpsStatusDbReady: /* @__PURE__ */ new WeakMap(),
   OpsStatusShadowCache: /* @__PURE__ */ new WeakMap(),
   AdminShellStatusWriteState: /* @__PURE__ */ new WeakMap(),
-  ScheduledLeaseDbReady: /* @__PURE__ */ new WeakMap(),
-  AuthFailuresDbReady: /* @__PURE__ */ new WeakMap(),
-  CfDashboardCacheDbReady: /* @__PURE__ */ new WeakMap(),
-  CfRuntimeCacheDbReady: /* @__PURE__ */ new WeakMap(),
 };
 function createIsolateStateFacade(partitions) {
   const facade = {};
@@ -710,6 +685,18 @@ function warnInitHealthOnce(env, resolvedPaths = null) {
     console.warn(`[Init Check] ${health.message} 管理入口: ${health.adminPath}`);
   }
   return health;
+}
+function normalizeIpForLookup(rawIp = "") {
+  const trimmed = String(rawIp || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.includes(":")) {
+    try {
+      const normalized = new URL(`http://[${trimmed}]/`).hostname;
+      if (normalized.startsWith("[") && normalized.endsWith("]"))
+        return normalized.slice(1, -1).toLowerCase();
+    } catch {}
+  }
+  return trimmed.toLowerCase();
 }
 function buildProxyAccessRuleProfile(currentConfig = {}) {
   const configKey = currentConfig && typeof currentConfig === "object" ? currentConfig : null;
@@ -749,7 +736,9 @@ function buildProxyAccessRuleProfile(currentConfig = {}) {
     geoBlocklistRaw,
     corsOrigins: corsOrigins.values,
     corsOriginSet: corsOrigins.valueSet,
-    ipBlacklist: normalizeList(ipBlacklistRaw).valueSet,
+    ipBlacklist: new Set(
+      normalizeList(ipBlacklistRaw).values.map(normalizeIpForLookup).filter(Boolean),
+    ),
     geoAllowlist: normalizeList(geoAllowlistRaw, true).valueSet,
     geoBlocklist: normalizeList(geoBlocklistRaw, true).valueSet,
   };
@@ -826,15 +815,12 @@ function buildSingleFlightKey(parts = []) {
     .join(":");
 }
 async function runSingleFlight(key, loader, scopeOrTasks = null) {
-  const tasks =
-    scopeOrTasks instanceof Map
-      ? scopeOrTasks
-      : getExecutionBindingCacheState(scopeOrTasks).SingleFlightTasks;
+  const tasks = scopeOrTasks instanceof Map ? scopeOrTasks : null;
   return await runSingleFlightWithTasks(tasks, key, loader);
 }
 async function runSingleFlightWithTasks(tasks, key, loader) {
   const dedupeKey = String(key || "").trim();
-  if (!dedupeKey) return await loader();
+  if (!(tasks instanceof Map) || !dedupeKey) return await loader();
   const existingTask = tasks.get(dedupeKey);
   if (existingTask) return await existingTask;
   const nextTask = Promise.resolve()
@@ -879,17 +865,8 @@ function primeRuntimeConfigCache(env, config) {
 }
 //#endregion
 //#region worker/features/maintenance/mutation-queues.js
-async function runAdminRemoteShellCacheMutation(cacheKeyUrl, mutation, scope = null) {
-  const chains = getExecutionBindingCacheState(scope).AdminRemoteShellCacheMutationChains;
-  const mutationKey = String(cacheKeyUrl);
-  const nextMutation = (chains.get(mutationKey) || Promise.resolve())
-    .catch(() => null)
-    .then(() => mutation())
-    .finally(() => {
-      if (chains.get(mutationKey) === nextMutation) chains.delete(mutationKey);
-    });
-  chains.set(mutationKey, nextMutation);
-  return await nextMutation;
+async function runAdminRemoteShellCacheMutation(_cacheKeyUrl, mutation, _scope = null) {
+  return await mutation();
 }
 //#endregion
 //#region worker/features/admin/shell-cache.js
@@ -1569,6 +1546,7 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
   // 键必须带请求源：sourceUrl 同时进入 ETag 与 X-Admin-Shell-Source-Hash，HOST 与
   // LEGACY_HOST 交替访问时各自是一份结果，所以每个绑定下按 sourceUrl 分桶，不能只留一条。
   // shortcut: ASSETS 不给 ETag/Last-Modified 时不缓存（每请求重算），换取永不发旧壳。
+  // 触发升级：若无验证器导致冷/热路径重渲染耗时显著升高，改为启动时计算内容哈希或由构建脚本注入固定版本标识。
   const bundledShellPageCache = /* @__PURE__ */ new WeakMap();
   const BUNDLED_SHELL_PAGE_CACHE_LIMIT = 4;
   function readBundledShellPageCacheEntry(assets, sourceUrl) {
@@ -1631,6 +1609,9 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
     ) {
       storedResponse = buildBundledShellStoredResponse(cachedEntry);
       vendorManifest = cachedEntry.vendorManifest || null;
+      try {
+        Promise.resolve(assetResponse.body?.cancel?.()).catch(() => {});
+      } catch {}
     }
     if (!storedResponse) {
       const assetBody = await readResponseTextWithLimit(
@@ -2115,7 +2096,11 @@ function defineAdminShellDelivery(dependencies = {}, shell = {}) {
           ...localMeta,
           manifest,
         });
-      } else
+      } else if (
+        metaSourceUrl &&
+        !String(metaSourceUrl).includes(".invalid/") &&
+        !String(metaSourceUrl).endsWith(".invalid")
+      )
         manifest = await shell.getOrCreateAdminReleaseVendorManifest(
           edgeCache,
           releaseTag,
@@ -2552,6 +2537,10 @@ async function parseLegacyProxyContextCookieValue(cookieValue = "", env = null, 
     payload,
   };
 }
+const ADMIN_ACTION_ALIASES = Object.freeze({
+  import: "saveOrImport",
+  save: "saveOrImport",
+});
 var AdminConsoleFacade = class {
   constructor({
     actionHandlers,
@@ -2567,10 +2556,7 @@ var AdminConsoleFacade = class {
     this.repository = repository;
     this.requestModel = requestModel;
     this.shellService = shellService;
-    this.actionAliases = Object.freeze({
-      import: "saveOrImport",
-      save: "saveOrImport",
-    });
+    this.actionAliases = ADMIN_ACTION_ALIASES;
     this.#validateActionCatalog();
   }
 
@@ -2846,17 +2832,9 @@ var AdminConsoleFacade = class {
         },
         null,
       );
-      return jsonResponse(
-        {
-          ok: false,
-          error: {
-            code: "INVALID_PASSWORD",
-            message: "密码错误",
-          },
-          remain: Math.max(0, Config.Defaults.MaxLoginAttempts - nextFailCount),
-        },
-        401,
-      );
+      return jsonError("INVALID_PASSWORD", "密码错误", 401, {
+        remain: Math.max(0, Config.Defaults.MaxLoginAttempts - nextFailCount),
+      });
     } catch (e) {
       return jsonError("INVALID_REQUEST", "请求无效", 400, { reason: e.message });
     }
@@ -3069,11 +3047,14 @@ function classifyCloudflareAnalyticsError(message, options = {}) {
 async function readRuntimeConfigFromKv(kv, options = {}) {
   const rawConfig = (await kv.get("sys:theme", { type: "json" })) || {};
   // 只有管理端/定时这类非请求热路径才做 V19 别名迁移，代理请求路径保持 hot 语义。
-  return options.migrateLegacy === true
-    ? sanitizeRuntimeConfig(rawConfig)
-    : sanitizeRuntimeConfigHot(rawConfig);
+  const sanitized =
+    options.migrateLegacy === true
+      ? sanitizeRuntimeConfig(rawConfig)
+      : sanitizeRuntimeConfigHot(rawConfig);
+  if (typeof options.onRawConfig === "function") options.onRawConfig(rawConfig);
+  return sanitized;
 }
-async function getRuntimeConfig(env) {
+async function getRuntimeConfig(env, options = {}) {
   const kv = getKvBinding(env);
   if (!kv) return {};
   const cacheNamespace = getRuntimeConfigCacheNamespace(env);
@@ -3081,44 +3062,57 @@ async function getRuntimeConfig(env) {
   const cachedConfig = state.ConfigCache;
   if (cachedConfig?.exp > nowMs() && cachedConfig.data) return cachedConfig.data;
   const cacheGeneration = state.RuntimeConfigCacheGeneration;
-  return await runSingleFlightWithTasks(
-    state.SingleFlightTasks,
-    buildSingleFlightKey(["runtime_config", cacheNamespace, cacheGeneration]),
-    async () => {
-      const activeCache = state.ConfigCache;
-      if (activeCache?.exp > nowMs() && activeCache.data) return activeCache.data;
-      const staleConfig =
-        activeCache?.data && typeof activeCache.data === "object"
-          ? activeCache.data
-          : cachedConfig?.data && typeof cachedConfig.data === "object"
-            ? cachedConfig.data
-            : null;
-      let config = staleConfig || {};
-      try {
-        config = await readRuntimeConfigFromKv(kv);
-      } catch (error) {
-        const hasCachedConfig = staleConfig && typeof staleConfig === "object";
-        logRuntimeFailure("runtime_config.load_failed", error, {
-          cacheNamespace,
-          configKey: CONFIG_KEY,
-          usedCachedConfig: hasCachedConfig === true,
-        });
-        config = hasCachedConfig ? staleConfig : sanitizeRuntimeConfig({});
-      }
-      if (state.RuntimeConfigCacheGeneration === cacheGeneration)
-        state.ConfigCache = {
-          data: config,
-          exp: nowMs() + Config.Defaults.CacheTTL,
-          namespace: cacheNamespace,
-        };
-      return config;
-    },
-  );
+  return await (async () => {
+    const activeCache = state.ConfigCache;
+    if (activeCache?.exp > nowMs() && activeCache.data) return activeCache.data;
+    const staleConfig =
+      activeCache?.data && typeof activeCache.data === "object"
+        ? activeCache.data
+        : cachedConfig?.data && typeof cachedConfig.data === "object"
+          ? cachedConfig.data
+          : null;
+    let config = staleConfig || {};
+    try {
+      config = await readRuntimeConfigFromKv(
+        kv,
+        typeof options?.onRawConfig === "function"
+          ? { onRawConfig: options.onRawConfig }
+          : undefined,
+      );
+    } catch (error) {
+      const hasCachedConfig = staleConfig && typeof staleConfig === "object";
+      logRuntimeFailure("runtime_config.load_failed", error, {
+        cacheNamespace,
+        configKey: CONFIG_KEY,
+        usedCachedConfig: hasCachedConfig === true,
+      });
+      config = hasCachedConfig ? staleConfig : sanitizeRuntimeConfig({});
+    }
+    if (state.RuntimeConfigCacheGeneration === cacheGeneration)
+      state.ConfigCache = {
+        data: config,
+        exp: nowMs() + Config.Defaults.CacheTTL,
+        namespace: cacheNamespace,
+      };
+    return config;
+  })();
 }
 async function getRuntimeConfigStrict(env) {
   const kv = getKvBinding(env);
   if (!kv) return {};
   return await readRuntimeConfigFromKv(kv, { migrateLegacy: true });
+}
+async function getRuntimeConfigStrictForRequest(request, env) {
+  // 仅复用当前 fetch() 刚回源读到的 raw sys:theme，避免冷启动同请求双读 KV，同时保留 migrateLegacy 语义。
+  const cached = request ? resolvedFetchRoutingByRequest.get(request) : null;
+  if (cached?.env === env && isPlainObject(cached.rawRuntimeConfig))
+    return sanitizeRuntimeConfig(cached.rawRuntimeConfig);
+  return await getRuntimeConfigStrict(env);
+}
+function logSlowAdminLoad(action, startedAt, timings = {}) {
+  const durationMs = Date.now() - startedAt;
+  if (durationMs >= 3000)
+    logAdminEvent("config.bootstrap.slow", { durationMs, action, ...timings }, "warn");
 }
 //#endregion
 //#region worker/features/admin/shell.js
@@ -3141,10 +3135,9 @@ function defineAdminShell(dependencies = {}) {
       Number(Config.Defaults.AdminShellStatusStableWriteIntervalMs) || 1e3,
     );
     if (options.throttleStableWrites === true && previousState?.fingerprint === fingerprint) {
-      if (previousState.writePromise) return previousState.writePromise;
       if (nowMs() - (Number(previousState.writtenAt) || 0) < stableWriteIntervalMs) return null;
     }
-    const trackedWritePromise = withNonCriticalFallback(
+    const outcome = await withNonCriticalFallback(
       Promise.resolve(statusPort.patchOpsStatus(envOrStore, { adminShell: statusPatch }, ctx)).then(
         (result) => ({
           ok: true,
@@ -3161,31 +3154,17 @@ function defineAdminShell(dependencies = {}) {
         ok: false,
         result: null,
       },
-    ).then((outcome) => {
-      if (!db) return outcome?.result ?? null;
-      if (
-        databaseReadinessState.AdminShellStatusWriteState.get(db)?.writePromise !==
-        trackedWritePromise
-      )
-        return outcome?.result ?? null;
-      if (outcome?.ok === true)
-        databaseReadinessState.AdminShellStatusWriteState.set(db, {
-          fingerprint,
-          writtenAt: nowMs(),
-          writePromise: null,
-        });
-      else if (previousState)
-        databaseReadinessState.AdminShellStatusWriteState.set(db, previousState);
-      else databaseReadinessState.AdminShellStatusWriteState.delete(db);
-      return outcome?.result ?? null;
-    });
-    if (db)
+    );
+    if (!db) return outcome?.result ?? null;
+    if (outcome?.ok === true)
       databaseReadinessState.AdminShellStatusWriteState.set(db, {
         fingerprint,
-        writtenAt: 0,
-        writePromise: trackedWritePromise,
+        writtenAt: nowMs(),
       });
-    return trackedWritePromise;
+    else if (previousState)
+      databaseReadinessState.AdminShellStatusWriteState.set(db, previousState);
+    else databaseReadinessState.AdminShellStatusWriteState.delete(db);
+    return outcome?.result ?? null;
   }
   const shellCore = Object.freeze({
     ADMIN_REMOTE_SHELL_BROWSER_CACHE_CONTROL,
@@ -3256,12 +3235,11 @@ function defineAdminShell(dependencies = {}) {
     initHealth = buildInitHealth(env),
     config = null,
   ) {
-    const storedRuntimeConfig = isPlainObject(config)
-      ? sanitizeRuntimeConfig(config)
-      : sanitizeRuntimeConfig(await getRuntimeConfigStrict(env));
-    const activeIndexMeta = await indexRepository.getAdminActiveIndexMeta(
-      indexRepository.getKV(env),
-    );
+    const [rawOrSanitizedConfig, activeIndexMeta] = await Promise.all([
+      isPlainObject(config) ? config : getRuntimeConfigStrictForRequest(request, env),
+      indexRepository.getAdminActiveIndexMeta(indexRepository.getKV(env)),
+    ]);
+    const storedRuntimeConfig = sanitizeRuntimeConfig(rawOrSanitizedConfig);
     const runtimeConfig = activeIndexMeta?.sourceUrl
       ? sanitizeRuntimeConfig({
           ...storedRuntimeConfig,
@@ -3440,7 +3418,11 @@ function defineAdminShell(dependencies = {}) {
             localMeta.manifest,
             warmContext,
           );
-        else
+        else if (
+          indexState.indexUrl &&
+          !String(indexState.indexUrl).includes(".invalid/") &&
+          !String(indexState.indexUrl).endsWith(".invalid")
+        )
           manifest = await shellRuntime.getOrCreateAdminReleaseVendorManifest(
             edgeCache,
             assetRevision,
@@ -3937,6 +3919,7 @@ function extractCloudflareApiErrorMessage(payload = null, fallbackText = "") {
 }
 // 只给管理面的 Cloudflare 调用上超时；代理数据面（fetchRequest 的其它调用方）不能加，否则会切断视频流。
 var CLOUDFLARE_API_TIMEOUT_MS = 8000;
+var CLOUDFLARE_WORKER_UPLOAD_TIMEOUT_MS = 45000;
 async function fetchCloudflareApiJson(url, apiToken, init = {}) {
   /** @type {any} */
   const extraInit = init && typeof init === "object" ? init : {};
@@ -4359,16 +4342,27 @@ async function fetchCloudflareWorkerUsageMetrics({
   cfApiToken,
   startIso,
   endIso,
+  scriptName = "",
   utcOffsetMinutes = Config.Defaults.ScheduleUtcOffsetMinutes,
 }) {
   if (!cfAccountId || !cfApiToken) return null;
   const normalizedAccountId = String(cfAccountId || "").trim();
   const normalizedStartIso = String(startIso || "").trim();
   const normalizedEndIso = String(endIso || "").trim();
-  const accountData = await fetchCloudflareGraphQLAccount(
-    normalizedAccountId,
-    cfApiToken,
-    `
+  const normalizedScriptName = String(scriptName || "").trim();
+  const query = normalizedScriptName
+    ? `
+  query ($accountTag: string!, $startIso: Time!, $endIso: Time!, $scriptName: string!) {
+    viewer {
+      accounts(filter: { accountTag: $accountTag }) {
+        workersInvocationsAdaptive(limit: 10000, filter: { datetime_geq: $startIso, datetime_leq: $endIso, scriptName: $scriptName }) {
+          dimensions { datetime scriptName status }
+          sum { requests }
+        }
+      }
+    }
+  }`
+    : `
   query ($accountTag: string!, $startIso: Time!, $endIso: Time!) {
     viewer {
       accounts(filter: { accountTag: $accountTag }) {
@@ -4378,16 +4372,33 @@ async function fetchCloudflareWorkerUsageMetrics({
         }
       }
     }
-  }`,
-    {
-      accountTag: normalizedAccountId,
-      startIso: normalizedStartIso,
-      endIso: normalizedEndIso,
-    },
+  }`;
+  const variables = normalizedScriptName
+    ? {
+        accountTag: normalizedAccountId,
+        startIso: normalizedStartIso,
+        endIso: normalizedEndIso,
+        scriptName: normalizedScriptName,
+      }
+    : {
+        accountTag: normalizedAccountId,
+        startIso: normalizedStartIso,
+        endIso: normalizedEndIso,
+      };
+  const accountData = await fetchCloudflareGraphQLAccount(
+    normalizedAccountId,
+    cfApiToken,
+    query,
+    variables,
   );
   const records = Array.isArray(accountData?.workersInvocationsAdaptive)
     ? accountData.workersInvocationsAdaptive
     : [];
+  const truncated = records.length >= 10000;
+  if (truncated)
+    console.warn(
+      `[CF workers usage] reached 10000 row limit; metrics may be truncated (script=${normalizedScriptName || "*"})`,
+    );
   const hourlySeries = Array.from({ length: 24 }, (_, hour) => ({
     label: String(hour).padStart(2, "0") + ":00",
     total: 0,
@@ -4406,6 +4417,7 @@ async function fetchCloudflareWorkerUsageMetrics({
   return {
     totalRequests,
     hourlySeries,
+    truncated,
   };
 }
 async function resolveCloudflareBoundHostname({
@@ -4500,6 +4512,7 @@ async function updateCloudflareWorkerScriptContent(
     {
       method: "PUT",
       body: formData,
+      signal: AbortSignal.timeout(CLOUDFLARE_WORKER_UPLOAD_TIMEOUT_MS),
       onForbidden: () =>
         createCloudflareWorkerScriptUpdatePermissionError("WORKER_SCRIPT_UPDATE_FORBIDDEN", "更新"),
     },
@@ -4657,15 +4670,26 @@ async function listCloudflareWorkerDomains(accountId, apiToken, options = {}) {
   const normalizedAccountId = String(accountId || "").trim();
   const normalizedApiToken = String(apiToken || "").trim();
   if (!normalizedAccountId || !normalizedApiToken) return [];
-  const url = new URL(buildCloudflareAccountApiUrl(normalizedAccountId, "workers/domains"));
   const zoneId = String(options?.zoneId || "").trim();
   const hostname = normalizeHostnameText(options?.hostname || "");
   const service = normalizeCloudflareWorkerScriptName(options?.service || "");
-  if (zoneId) url.searchParams.set("zone_id", zoneId);
-  if (hostname) url.searchParams.set("hostname", hostname);
-  if (service) url.searchParams.set("service", service);
-  const payload = await fetchCloudflareApiJson(url.toString(), normalizedApiToken);
-  return Array.isArray(payload?.result) ? payload.result : [];
+  const maxPages = Math.max(1, Number(options?.maxPages) || 10);
+  const domains = [];
+  let page = 1;
+  let totalPages = 1;
+  do {
+    const url = new URL(buildCloudflareAccountApiUrl(normalizedAccountId, "workers/domains"));
+    url.searchParams.set("page", String(page));
+    url.searchParams.set("per_page", "100");
+    if (zoneId) url.searchParams.set("zone_id", zoneId);
+    if (hostname) url.searchParams.set("hostname", hostname);
+    if (service) url.searchParams.set("service", service);
+    const payload = await fetchCloudflareApiJson(url.toString(), normalizedApiToken);
+    if (Array.isArray(payload?.result)) domains.push(...payload.result);
+    totalPages = Number(payload?.result_info?.total_pages || payload?.result_info?.totalPages || 1);
+    page += 1;
+  } while (page <= totalPages && page <= maxPages);
+  return domains;
 }
 async function listCloudflareWorkerRoutes(zoneId, apiToken, options = {}) {
   const normalizedZoneId = String(zoneId || "").trim();
@@ -5150,11 +5174,6 @@ async function buildCloudflareWorkerPlacementStatusPayload(config = {}, request,
       regionOptions,
     );
     if (placementState.currentMode === "region" && placementState.currentValue) {
-      await writeWorkerPlacementRegionOverride(
-        options?.kv,
-        scriptContext.scriptName,
-        placementState.currentValue,
-      );
       return buildWorkerPlacementRegionStatusPayload(
         scriptContext.scriptName,
         scriptContext.requestHost,
@@ -5270,32 +5289,18 @@ function defineDashboardActions(dependencies = {}) {
     withAdminShellRuntimeStatus,
   } = dependencies;
   return {
-    async getDashboardSnapshot(data, { env, ctx, kv, db }) {
+    async getDashboardSnapshot(data, { env, ctx, kv, db, request }) {
       const config = await getRuntimeConfigStrict(env);
       return jsonResponse(
         await analyticsService.getDashboardSnapshotPayload(env, {
           ctx,
           kv,
           db,
+          request,
           config,
           forceRefresh: data?.forceRefresh === true,
         }),
       );
-    },
-    async getDashboardStats(data, { env, ctx, kv, db }) {
-      const config = await getRuntimeConfigStrict(env);
-      const snapshot = await analyticsService.getDashboardSnapshotPayload(env, {
-        ctx,
-        kv,
-        db,
-        config,
-        forceRefresh: data?.forceRefresh === true,
-      });
-      return jsonResponse({
-        ...(snapshot?.stats && typeof snapshot.stats === "object" ? snapshot.stats : {}),
-        cacheMeta:
-          snapshot?.cacheMeta && typeof snapshot.cacheMeta === "object" ? snapshot.cacheMeta : {},
-      });
     },
     async getMonthlyTrafficStats(data, { env, ctx }) {
       const config = await getRuntimeConfigStrict(env);
@@ -5307,50 +5312,81 @@ function defineDashboardActions(dependencies = {}) {
         }),
       );
     },
-    async getRuntimeStatus(data, { env, db }) {
-      const config = await getRuntimeConfigStrict(env);
-      const runtimeStatus = await analyticsService.getRuntimeStatusPayload(env, {
-        db,
-        config,
-        forceRefresh: data?.forceRefresh === true,
-      });
-      return jsonResponse({
-        status:
-          runtimeStatus?.status && typeof runtimeStatus.status === "object"
-            ? runtimeStatus.status
-            : {},
-        cacheMeta:
-          runtimeStatus?.cacheMeta && typeof runtimeStatus.cacheMeta === "object"
-            ? runtimeStatus.cacheMeta
-            : {},
-      });
-    },
-    async getAdminBootstrap(data, { env, ctx, kv, db }) {
+    async getRuntimeStatus(data, { env, db, request }) {
       const startedAt = Date.now();
+      const timings = {};
       try {
-        const config = await getRuntimeConfigStrict(env);
+        const configStartedAt = Date.now();
+        const config = await getRuntimeConfigStrictForRequest(request, env);
+        timings.configMs = Date.now() - configStartedAt;
+        const runtimeStatusStartedAt = Date.now();
+        const runtimeStatus = await analyticsService.getRuntimeStatusPayload(env, {
+          db,
+          config,
+          forceRefresh: data?.forceRefresh === true,
+        });
+        timings.runtimeStatusMs = Date.now() - runtimeStatusStartedAt;
+        return jsonResponse({
+          status:
+            runtimeStatus?.status && typeof runtimeStatus.status === "object"
+              ? runtimeStatus.status
+              : {},
+          cacheMeta:
+            runtimeStatus?.cacheMeta && typeof runtimeStatus.cacheMeta === "object"
+              ? runtimeStatus.cacheMeta
+              : {},
+        });
+      } finally {
+        logSlowAdminLoad("getRuntimeStatus", startedAt, timings);
+      }
+    },
+    async getAdminBootstrap(data, { env, ctx, kv, db, request }) {
+      const startedAt = Date.now();
+      const timings = {};
+      try {
+        const configStartedAt = Date.now();
+        const config = await getRuntimeConfigStrictForRequest(request, env);
+        timings.configMs = Date.now() - configStartedAt;
         const initHealth = buildInitHealth(env);
-        const [nodes, runtimeStatusPayload] = await Promise.all([
-          CacheManager.getNodesListStrict(env, ctx),
-          analyticsService.getRuntimeStatusPayload(env, {
+        const nodesStartedAt = Date.now();
+        const nodesTask = CacheManager.getNodesListStrict(env, ctx).finally(() => {
+          timings.nodesMs = Date.now() - nodesStartedAt;
+        });
+        const runtimeStatusStartedAt = Date.now();
+        const runtimeStatusTask = analyticsService
+          .getRuntimeStatusPayload(env, {
             ctx,
             kv,
             db,
             config,
-          }),
+            // 首屏启动不等待外部 Cloudflare 配额 API；看板随后由快照或 getRuntimeStatus 异步补齐。
+            includeCloudflareQuota: false,
+          })
+          .finally(() => {
+            timings.runtimeStatusMs = Date.now() - runtimeStatusStartedAt;
+          });
+        const revisionsStartedAt = Date.now();
+        const revisionsTask = configService
+          .getAdminRevisionsForRead(
+            {
+              env,
+              kv,
+              db,
+            },
+            {
+              ctx,
+              config,
+              nodes: nodesTask,
+            },
+          )
+          .finally(() => {
+            timings.revisionsMs = Date.now() - revisionsStartedAt;
+          });
+        const [nodes, runtimeStatusPayload, revisions] = await Promise.all([
+          nodesTask,
+          runtimeStatusTask,
+          revisionsTask,
         ]);
-        const revisions = await configService.getAdminRevisionsForRead(
-          {
-            env,
-            kv,
-            db,
-          },
-          {
-            ctx,
-            config,
-            nodes,
-          },
-        );
         return jsonResponse({
           adminPath: getAdminPath(env),
           loginPath: getAdminLoginPath(env),
@@ -5377,80 +5413,103 @@ function defineDashboardActions(dependencies = {}) {
         );
       } finally {
         // 事故里 bootstrap 卡 89 / 166 / 331 秒却没有任何一条日志，只能靠客户端时间线反推。
-        const durationMs = Date.now() - startedAt;
-        if (durationMs >= 3000)
-          logAdminEvent(
-            "config.bootstrap.slow",
-            { durationMs, action: "getAdminBootstrap" },
-            "warn",
-          );
+        logSlowAdminLoad("getAdminBootstrap", startedAt, timings);
       }
     },
-    async getSettingsBootstrap(data, { env, ctx, kv, db }) {
-      let config;
+    async getSettingsBootstrap(data, { env, ctx, kv, db, request }) {
+      const startedAt = Date.now();
+      const timings = {};
       try {
-        config = await getRuntimeConfigStrict(env);
-      } catch (error) {
-        throw remapAdminReadKvError(
-          error,
-          "SETTINGS_BOOTSTRAP_READ_FAILED",
-          "设置页加载失败：KV 读取异常",
-          "admin.read.settings_bootstrap",
-        );
-      }
-      let nodes = [];
-      let runtimeStatus = {};
-      let revisions = {};
-      try {
-        nodes = await CacheManager.getNodesListStrict(env, ctx);
-      } catch (error) {
-        console.warn("[settings_bootstrap.nodes_degraded]", getErrorMessage(error));
-      }
-      try {
-        const runtimeStatusPayload = await analyticsService.getRuntimeStatusPayload(env, {
-          ctx,
-          kv,
-          db,
-          config,
-        });
-        runtimeStatus =
-          runtimeStatusPayload?.status && typeof runtimeStatusPayload.status === "object"
-            ? runtimeStatusPayload.status
-            : {};
-      } catch (error) {
-        console.warn("[settings_bootstrap.runtime_status_degraded]", getErrorMessage(error));
-      }
-      try {
-        revisions = await configService.getAdminRevisionsForRead(
-          {
+        let config;
+        try {
+          const configStartedAt = Date.now();
+          config = await getRuntimeConfigStrictForRequest(request, env);
+          timings.configMs = Date.now() - configStartedAt;
+        } catch (error) {
+          throw remapAdminReadKvError(
+            error,
+            "SETTINGS_BOOTSTRAP_READ_FAILED",
+            "设置页加载失败：KV 读取异常",
+            "admin.read.settings_bootstrap",
+          );
+        }
+        const nodesStartedAt = Date.now();
+        const nodesTask = (async () => {
+          try {
+            return await CacheManager.getNodesListStrict(env, ctx);
+          } catch (error) {
+            console.warn("[settings_bootstrap.nodes_degraded]", getErrorMessage(error));
+            return [];
+          } finally {
+            timings.nodesMs = Date.now() - nodesStartedAt;
+          }
+        })();
+        const runtimeStatusStartedAt = Date.now();
+        const runtimeStatusTask = (async () => {
+          try {
+            const runtimeStatusPayload = await analyticsService.getRuntimeStatusPayload(env, {
+              ctx,
+              kv,
+              db,
+              config,
+              // 首屏启动不等待外部 Cloudflare 配额 API；看板随后由快照或 getRuntimeStatus 异步补齐。
+              includeCloudflareQuota: false,
+            });
+            return runtimeStatusPayload?.status && typeof runtimeStatusPayload.status === "object"
+              ? runtimeStatusPayload.status
+              : {};
+          } catch (error) {
+            console.warn("[settings_bootstrap.runtime_status_degraded]", getErrorMessage(error));
+            return {};
+          } finally {
+            timings.runtimeStatusMs = Date.now() - runtimeStatusStartedAt;
+          }
+        })();
+        const revisionsStartedAt = Date.now();
+        const revisionsTask = (async () => {
+          try {
+            return await configService.getAdminRevisionsForRead(
+              {
+                env,
+                kv,
+                db,
+              },
+              {
+                ctx,
+                config,
+                nodes: nodesTask,
+              },
+            );
+          } catch (error) {
+            console.warn("[settings_bootstrap.revisions_degraded]", getErrorMessage(error));
+            return {};
+          } finally {
+            timings.revisionsMs = Date.now() - revisionsStartedAt;
+          }
+        })();
+        const [nodes, runtimeStatus, revisions] = await Promise.all([
+          nodesTask,
+          runtimeStatusTask,
+          revisionsTask,
+        ]);
+        return jsonResponse({
+          config: sanitizeRuntimeConfig(config),
+          hostDomain: resolveConfiguredHost(env),
+          legacyHost: resolveConfiguredLegacyHost(env),
+          contract: buildAdminUiContract(),
+          nodes,
+          runtimeStatus: withAdminShellRuntimeStatus(
+            runtimeStatus,
             env,
-            kv,
-            db,
-          },
-          {
-            ctx,
             config,
-            nodes,
-          },
-        );
-      } catch (error) {
-        console.warn("[settings_bootstrap.revisions_degraded]", getErrorMessage(error));
+            buildInitHealth(env),
+          ),
+          revisions,
+          generatedAt: /* @__PURE__ */ new Date().toISOString(),
+        });
+      } finally {
+        logSlowAdminLoad("getSettingsBootstrap", startedAt, timings);
       }
-      return jsonResponse({
-        config: sanitizeRuntimeConfig(config),
-        hostDomain: resolveConfiguredHost(env),
-        legacyHost: resolveConfiguredLegacyHost(env),
-        contract: buildAdminUiContract(),
-        nodes,
-        runtimeStatus: withAdminShellRuntimeStatus(
-          runtimeStatus,
-          env,
-          config,
-          buildInitHealth(env),
-        ),
-        revisions,
-        generatedAt: /* @__PURE__ */ new Date().toISOString(),
-      });
     },
     async getWorkerPlacementStatus(data, { env, request, kv }) {
       try {
@@ -5673,9 +5732,14 @@ function defineConfigActions(dependencies = {}) {
           (await kvGetStrict(kv, bindingService.CONFIG_KEY, { type: "json" })) || {},
         );
   return {
-    async loadConfig(data, { env, kv, db, ctx }) {
+    async loadConfig(data, { env, kv, db, ctx, request }) {
+      const startedAt = Date.now();
+      const timings = {};
       try {
-        const config = await getRuntimeConfigStrict(env);
+        const configStartedAt = Date.now();
+        const config = await getRuntimeConfigStrictForRequest(request, env);
+        timings.configMs = Date.now() - configStartedAt;
+        const revisionsStartedAt = Date.now();
         const revisions = await configService.getAdminRevisionsForRead(
           {
             env,
@@ -5687,6 +5751,7 @@ function defineConfigActions(dependencies = {}) {
             config,
           },
         );
+        timings.revisionsMs = Date.now() - revisionsStartedAt;
         return jsonResponse({
           config: sanitizeRuntimeConfig(config),
           revisions,
@@ -5698,6 +5763,8 @@ function defineConfigActions(dependencies = {}) {
           "设置读取失败：KV 读取异常",
           "admin.read.config",
         );
+      } finally {
+        logSlowAdminLoad("loadConfig", startedAt, timings);
       }
     },
     async previewConfig(data, { env, kv, ctx }) {
@@ -5869,25 +5936,31 @@ function defineConfigActions(dependencies = {}) {
           { fileName: workerSource.fileName },
         );
       } catch (error) {
+        const isAmbiguousTimeout = error?.name === "TimeoutError" || error?.name === "AbortError";
         let rollbackSucceeded = false;
         let rollbackSkipped = false;
         let rollbackReason = "";
         let rollbackError = "";
-        try {
-          const rollbackResult = await configService.rollbackAdminIndexUploadActivation(
-            persistedIndex.previousConfig,
-            persistedIndex.config,
-            {
-              env,
-              kv,
-              ctx,
-            },
-          );
-          rollbackSucceeded = true;
-          rollbackSkipped = rollbackResult.skipped === true;
-          rollbackReason = String(rollbackResult.reason || "").trim();
-        } catch (restoreError) {
-          rollbackError = getErrorMessage(restoreError, "rollback_failed");
+        if (isAmbiguousTimeout) {
+          rollbackSkipped = true;
+          rollbackReason = "ambiguous_upload_timeout";
+        } else {
+          try {
+            const rollbackResult = await configService.rollbackAdminIndexUploadActivation(
+              persistedIndex.previousConfig,
+              persistedIndex.config,
+              {
+                env,
+                kv,
+                ctx,
+              },
+            );
+            rollbackSucceeded = true;
+            rollbackSkipped = rollbackResult.skipped === true;
+            rollbackReason = String(rollbackResult.reason || "").trim();
+          } catch (restoreError) {
+            rollbackError = getErrorMessage(restoreError, "rollback_failed");
+          }
         }
         return jsonError(
           String(error?.code || "WORKER_HTML_UPDATE_FAILED"),
@@ -5895,7 +5968,8 @@ function defineConfigActions(dependencies = {}) {
           normalizeErrorStatus(error?.status, 400),
           {
             ...(isPlainObject(error?.details) ? error.details : {}),
-            htmlRollbackAttempted: true,
+            ambiguousTimeout: isAmbiguousTimeout,
+            htmlRollbackAttempted: !isAmbiguousTimeout,
             htmlRollbackSucceeded: rollbackSucceeded,
             htmlRollbackSkipped: rollbackSkipped,
             htmlRollbackReason: rollbackReason,
@@ -6046,7 +6120,7 @@ function defineConfigActions(dependencies = {}) {
       const backupPayloadText = JSON.stringify(backupPayload);
       const importRequestBytes =
         getUtf8ByteLength(backupPayloadText) + '{"action":"importFull",'.length - 1;
-      if (importRequestBytes > 12517376)
+      if (importRequestBytes > ADMIN_FULL_BACKUP_MAX_REQUEST_BYTES)
         return jsonError(
           "FULL_BACKUP_TOO_LARGE",
           "完整备份超过安全回导上限，请先分别导出节点与设置并精简超大节点字段",
@@ -6301,13 +6375,14 @@ function defineBackupActions(dependencies = {}) {
         }),
       );
     },
-    async getDashboardCoreStats(data, { env, ctx, kv, db }) {
+    async getDashboardCoreStats(data, { env, ctx, kv, db, request }) {
       const config = await getRuntimeConfigStrict(env);
       return jsonResponse(
         await analyticsService.buildDashboardStatsPayload(env, {
           ctx,
           kv,
           db,
+          request,
           config,
           skipD1WriteHotspot: true,
         }),
@@ -6412,7 +6487,7 @@ function defineNodeActions(dependencies = {}) {
         const dedupedNodesMap = /* @__PURE__ */ new Map();
         for (const n of nodesToSave) {
           if (!n?.name || (!n.target && !(Array.isArray(n.lines) && n.lines.length))) continue;
-          const name = String(n.name).toLowerCase();
+          const name = String(n.name).trim().toLowerCase();
           if (action === "import") {
             if (dedupedNodesMap.has(name)) dedupedNodesMap.delete(name);
             dedupedNodesMap.set(name, { raw: n, name });
@@ -6424,7 +6499,7 @@ function defineNodeActions(dependencies = {}) {
         const keysToRead = /* @__PURE__ */ new Set();
         for (const entry of entriesToProcess) {
           const originalName = entry.raw.originalName
-            ? String(entry.raw.originalName).toLowerCase()
+            ? String(entry.raw.originalName).trim().toLowerCase()
             : null;
           keysToRead.add(`${bindingService.PREFIX}${entry.name}`);
           if (originalName && originalName !== entry.name)
@@ -6875,7 +6950,7 @@ function defineNodeActions(dependencies = {}) {
               skippedNodes.push({ name: rawName, reason: "invalid_target" });
               continue;
             }
-            const name = String(n.name).toLowerCase();
+            const name = String(n.name).trim().toLowerCase();
             if (dedupedFullNodes.has(name)) dedupedFullNodes.delete(name);
             dedupedFullNodes.set(name, { raw: n, name, rawName });
           }
@@ -7074,7 +7149,7 @@ function defineNodeActions(dependencies = {}) {
     async delete(data, { ctx, kv, env }) {
       return await runKvDataMutation(kv)(async () => {
         if (data.name) {
-          const delName = String(data.name).toLowerCase();
+          const delName = String(data.name).trim().toLowerCase();
           const runtimeConfig = await getRuntimeConfigStrict(env);
           const existingNode =
             (await kv.get(`${bindingService.PREFIX}${delName}`, { type: "json" })) || null;
@@ -7349,6 +7424,7 @@ async function listCloudflareDnsRecords(zoneId, apiToken, options = {}) {
     totalPages = Number(payload?.result_info?.total_pages || payload?.result_info?.totalPages || 1);
     page += 1;
   } while (page <= totalPages && page <= 20);
+  if (page <= totalPages) throw new Error(`cf_dns_records_page_limit_exceeded:${records.length}`);
   return records;
 }
 async function resolveAdminDnsContext(config = {}, request) {
@@ -7648,13 +7724,11 @@ async function persistCloudflareDnsRecordsForHost({
         const currentAddressRecords = hostRecords.filter(
           (record) => record.type === "A" || record.type === "AAAA",
         );
-        for (const record of currentAddressRecords) await mutatingActions.deleteRecord(record);
-        for (let index = 1; index < currentCnameRecords.length; index += 1)
-          await mutatingActions.deleteRecord(currentCnameRecords[index]);
         const primaryCname = currentCnameRecords[0] || null;
         const desiredCname = effectiveDesiredRecords[0];
         const desiredTtl = Number(desiredCname?.ttl) || 1;
         const desiredProxied = desiredCname?.proxied === true;
+        // 已有 CNAME 时先更新再删多余记录；仅从 A/AAAA 切换时因 CF 禁止同名共存必须先删地址记录。
         if (primaryCname) {
           const hasContentChanged =
             String(primaryCname.content || "").trim() !== desiredCname.content;
@@ -7670,12 +7744,17 @@ async function persistCloudflareDnsRecordsForHost({
               "CNAME",
               desiredCname.content,
             );
-        } else
+          for (let index = 1; index < currentCnameRecords.length; index += 1)
+            await mutatingActions.deleteRecord(currentCnameRecords[index]);
+          for (const record of currentAddressRecords) await mutatingActions.deleteRecord(record);
+        } else {
+          for (const record of currentAddressRecords) await mutatingActions.deleteRecord(record);
           await mutatingActions.createRecord("CNAME", desiredCname.content, {
             ...hostState.baseRecord,
             ttl: desiredTtl,
             proxied: desiredProxied,
           });
+        }
         refreshedRecords = await listCloudflareDnsRecords(
           cfZoneId,
           cfApiToken,
@@ -7719,9 +7798,47 @@ async function persistCloudflareDnsRecordsForHost({
         rollbackAttempted = true;
         try {
           const latestHostRecords = await actions.listCurrentHostRecords();
-          for (const record of latestHostRecords) await actions.deleteRecord(record);
-          for (const record of hostSnapshot)
-            await actions.createRecord(record.type, record.content, record);
+          const recordSignature = (record) =>
+            `${String(record?.type || "").toUpperCase()}|${String(record?.content || "").trim()}|${Number(record?.ttl) || 1}|${record?.proxied === true ? 1 : 0}`;
+          const snapshotCnames = hostSnapshot.filter((record) => record.type === "CNAME");
+          const currentCnames = latestHostRecords.filter((record) => record.type === "CNAME");
+          const snapshotHasCname = snapshotCnames.length > 0;
+          const snapshotSigs = /* @__PURE__ */ new Set(hostSnapshot.map(recordSignature));
+          // 单 CNAME 改目标失败时优先原地 updateRecord 改回原目标，避免先删后建留空窗口。
+          if (snapshotHasCname && snapshotCnames.length === 1 && currentCnames.length >= 1) {
+            const targetCname = snapshotCnames[0];
+            const primaryCurrent = currentCnames[0];
+            if (recordSignature(primaryCurrent) !== recordSignature(targetCname))
+              await actions.updateRecord(
+                {
+                  ...primaryCurrent,
+                  ttl: Number(targetCname.ttl) || 1,
+                  proxied: targetCname.proxied === true,
+                },
+                "CNAME",
+                targetCname.content,
+              );
+            for (let index = 1; index < currentCnames.length; index += 1)
+              await actions.deleteRecord(currentCnames[index]);
+            for (const record of latestHostRecords)
+              if (record.type !== "CNAME") await actions.deleteRecord(record);
+          } else {
+            // 先删会冲突的类型或不在快照中的多余记录，保留仍在快照里的记录，避免回滚中途清空域名。
+            const toDelete = latestHostRecords.filter((record) => {
+              if (snapshotHasCname && record.type !== "CNAME") return true;
+              if (!snapshotHasCname && record.type === "CNAME") return true;
+              return !snapshotSigs.has(recordSignature(record));
+            });
+            const toDeleteSet = /* @__PURE__ */ new Set(toDelete);
+            const keptSigs = /* @__PURE__ */ new Set(
+              latestHostRecords.filter((record) => !toDeleteSet.has(record)).map(recordSignature),
+            );
+            for (const record of toDelete) await actions.deleteRecord(record);
+            for (const record of hostSnapshot) {
+              if (keptSigs.has(recordSignature(record))) continue;
+              await actions.createRecord(record.type, record.content, record);
+            }
+          }
           rollbackSucceeded = true;
         } catch (restoreError) {
           rollbackSucceeded = false;
@@ -7819,43 +7936,20 @@ function defineDnsRecordActions(dependencies = {}) {
         );
       }
     },
-    async setDnsHistoryFallback(data, { env, kv }) {
-      const host = normalizeHostnameText(data?.host || "");
-      const entryId = String(data?.entryId || "").trim();
-      const enabled = data?.enabled !== false;
-      if (!host) return jsonError("MISSING_PARAMS", "host 不能为空");
-      if (enabled && !entryId) return jsonError("MISSING_PARAMS", "entryId 不能为空");
-      const config = sanitizeRuntimeConfig(await getRuntimeConfig(env));
-      const cfZoneId = String(config.cfZoneId || "").trim();
-      if (!cfZoneId) return jsonError("CF_API_ERROR", "请先在账号设置中保存 Zone ID");
-      try {
-        return jsonResponse({
-          ok: true,
-          history: await dnsService.setDnsHostHistoryPreferredFallback(
-            kv,
-            cfZoneId,
-            host,
-            entryId,
-            enabled,
-          ),
-        });
-      } catch (e) {
-        const msg = String(e?.message || e || "unknown_error");
-        if (msg.includes("dns_history_entry_not_found"))
-          return jsonError("DNS_HISTORY_ENTRY_NOT_FOUND", "指定的 DNS 历史记录不存在", 404);
-        return jsonError("DNS_HISTORY_FALLBACK_UPDATE_FAILED", "设置 DNS 默认回退值失败", 400, {
-          reason: msg,
-        });
-      }
-    },
     async createDnsRecord(data, context) {
+      if (String(data?.recordId || data?.id || "").trim())
+        return jsonError("INVALID_PARAMS", "创建 DNS 记录时不允许指定 recordId", 400);
       return dnsRecordActions.updateDnsRecord(data, context);
     },
     async updateDnsRecord(data, { env, kv, request }) {
       const confirmAction = String(request.headers.get("X-Admin-Confirm") || "").trim();
-      if (confirmAction !== "updateDnsRecord" && confirmAction !== "createDnsRecord")
-        return jsonError("CONFIRMATION_REQUIRED", "敏感 DNS 操作需要显式确认头", 428);
       const recordId = String(data?.recordId || data?.id || "").trim();
+      if (
+        recordId
+          ? confirmAction !== "updateDnsRecord"
+          : confirmAction !== "updateDnsRecord" && confirmAction !== "createDnsRecord"
+      )
+        return jsonError("CONFIRMATION_REQUIRED", "敏感 DNS 操作需要显式确认头", 428);
       const nextHost = normalizeHostnameText(data?.host || data?.name || "");
       const nextType = String(data?.type || "")
         .trim()
@@ -8682,7 +8776,10 @@ async function tryAcquireDnsIpPoolFetchRefreshLock(
       acquired: false,
       reason: "empty_signature",
     };
-  const token = `${nowMs()}-${Math.random().toString(36).slice(2, 10)}`;
+  const token =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? `${nowMs()}-${globalThis.crypto.randomUUID()}`
+      : `${nowMs()}-${Date.now().toString(36)}`;
   if (!db)
     return {
       acquired: false,
@@ -8758,22 +8855,24 @@ async function runDnsIpPoolSourcesLiveRefresh({
       index,
     );
   });
-  const savedSources = await withNonCriticalFallback(
-    poolRepository.persistDnsIpPoolSources(
-      {
-        kv,
-        db,
-      },
-      nextSourceList,
-      null,
-    ),
+  const fetchPatches = sourceResults
+    .map((result) => ({
+      id: String(result?.id || "").trim(),
+      lastFetchAt: result?.lastFetchAt || "",
+      lastFetchStatus: result?.status || "",
+      lastFetchCount: Number(result?.count) || 0,
+    }))
+    .filter((patch) => patch.id);
+  await withNonCriticalFallback(
+    poolRepository.updateDnsIpPoolSourceFetchStates({ kv, db }, fetchPatches),
     "dns_ip_pool.refresh.persist_source_state",
     {
       sourceCount: nextSourceList.length,
       enabledSourceCount: enabledSources.length,
     },
-    nextSourceList,
+    0,
   );
+  const savedSources = nextSourceList;
   const dedupedFetchedItems = dedupeNormalizedDnsIpPoolItems(fetchedItems);
   const displayItems = buildDnsIpRefreshDisplayItems(dedupedFetchedItems);
   const refreshSourceResults = buildDnsIpRefreshSourceResults(sourceResults);
@@ -9354,13 +9453,12 @@ function defineDnsPoolActions(dependencies = {}) {
           }),
         });
       }
+      if (!db) return jsonError("DB_NOT_CONFIGURED", "请先绑定 D1 数据库", 503);
       const normalizedDeleteIps = normalizeDnsIpPoolDeleteIpEntries(data?.ips || []).normalizedIps;
       return jsonResponse({
         success: true,
         target,
-        deletedCount: db
-          ? await ipPoolService.deleteDnsIpPoolItems(db, normalizedDeleteIps)
-          : normalizedDeleteIps.length,
+        deletedCount: await ipPoolService.deleteDnsIpPoolItems(db, normalizedDeleteIps),
         revisions: await configService.getAdminRevisions({
           env,
           kv,
@@ -9418,7 +9516,10 @@ function defineNotificationActions(dependencies = {}) {
         });
         return jsonResponse({ success: true });
       } catch (e) {
-        return jsonError("NETWORK_ERROR", e.message);
+        return jsonError(
+          "NETWORK_ERROR",
+          scrubTelegramTokenFromText(e?.message || e || "Telegram 请求失败"),
+        );
       }
     },
     async sendDailyReport(data, { env }) {
@@ -9621,16 +9722,17 @@ function defineDatabaseActions(dependencies = {}) {
         },
         ctx,
       );
-      const activeFlushTask = logState.LogFlushTask;
-      if (activeFlushTask)
-        try {
-          await activeFlushTask;
-        } catch {}
       logState.LogQueue.length = 0;
       logState.LogDedupe.clear();
       logState.LogLastFlushAt = 0;
       await db.prepare(`DELETE FROM ${bindingService.LOGS_TABLE}`).run();
-      await analyticsService.clearStatsHourly(db).catch(() => false);
+      let statsCleared = true;
+      try {
+        await analyticsService.clearStatsHourly(db);
+      } catch (error) {
+        statsCleared = false;
+        console.warn("clearLogs stats_hourly clear failed", error);
+      }
       let ftsRebuilt = false;
       try {
         ftsRebuilt = await analyticsService.rebuildLogsFts(db);
@@ -9654,6 +9756,7 @@ function defineDatabaseActions(dependencies = {}) {
       return jsonResponse({
         success: true,
         ftsRebuilt,
+        statsCleared,
         revisions: {
           logsRevision: schemaService.getLogsRevisionFromStatus(logStatus?.log || logStatus),
         },
@@ -9833,10 +9936,7 @@ function defineAdminActionRegistry(dependencies = {}) {
       },
     ],
     {
-      aliases: {
-        import: "saveOrImport",
-        save: "saveOrImport",
-      },
+      aliases: ADMIN_ACTION_ALIASES,
     },
   );
 }
@@ -9903,56 +10003,34 @@ function resetNodeCacheTokens(state = getNodeBindingCacheState(null)) {
 }
 async function runNodeIndexMutation(mutation, kv = null) {
   const state = getNodeBindingCacheState(kv);
-  const mutationTask = state.NodeIndexMutationChain.catch(() => null).then(async () => {
+  state.NodesListCache = null;
+  state.NodesIndexCache = null;
+  invalidateNodesRevisionCache(kv);
+  try {
+    return await mutation();
+  } catch (error) {
     state.NodesListCache = null;
     state.NodesIndexCache = null;
     invalidateNodesRevisionCache(kv);
-    try {
-      return await mutation();
-    } catch (error) {
-      state.NodesListCache = null;
-      state.NodesIndexCache = null;
-      invalidateNodesRevisionCache(kv);
-      throw error;
-    }
-  });
-  state.NodeIndexMutationChain = mutationTask.catch(() => null);
-  return await mutationTask;
+    throw error;
+  }
 }
 //#endregion
 //#region worker/features/proxy/playback/state.js
-function releasePlaybackProgressRelayEntry(entry) {
-  if (!entry || typeof entry !== "object") return;
-  try {
-    entry.cancelScheduledDelay?.();
-  } catch {}
-  entry.cancelScheduledDelay = null;
-  entry.pendingSnapshot = null;
-  entry.scheduledFlushAt = 0;
-  entry.scheduledPromise = null;
-  entry.waitUntilCtx = null;
-}
 function deletePlaybackProgressRelayEntry(sessionKey, scope = null) {
   const relayMap = getExecutionBindingCacheState(scope).PlaybackProgressRelay;
   if (!(relayMap instanceof Map)) return false;
-  const entry = relayMap.get(sessionKey);
-  if (entry) releasePlaybackProgressRelayEntry(entry);
   return relayMap.delete(sessionKey);
 }
 function setBoundedPlaybackProgressRelayEntry(sessionKey, entry, scope = null) {
-  const envState = getExecutionBindingCacheState(scope || entry?.envState || null);
+  const envState = getExecutionBindingCacheState(scope || null);
   const relayMap = envState.PlaybackProgressRelay;
   if (!(relayMap instanceof Map)) return false;
   const maxSize = Math.max(1, Number(Config.Defaults.VideoProgressForwardSessionMax) || 1);
   if (!relayMap.has(sessionKey) && relayMap.size >= maxSize) {
-    let evictKey = "";
-    for (const [candidateKey, candidate] of relayMap)
-      if (!candidate?.activeFlushPromise) {
-        evictKey = candidateKey;
-        break;
-      }
-    if (!evictKey) return false;
-    deletePlaybackProgressRelayEntry(evictKey, envState);
+    const oldestKey = relayMap.keys().next().value;
+    if (oldestKey === void 0) return false;
+    relayMap.delete(oldestKey);
   }
   if (relayMap.has(sessionKey)) relayMap.delete(sessionKey);
   relayMap.set(sessionKey, entry);
@@ -9968,17 +10046,34 @@ function normalizeNodeNameSet(nodeNames = []) {
   }
   return names;
 }
+const playbackInfoStoresByEnvState = /* @__PURE__ */ new WeakMap();
+function getPlaybackInfoCacheStore(scope = null) {
+  const envState = getExecutionBindingCacheState(scope);
+  let store = playbackInfoStoresByEnvState.get(envState);
+  if (!store) {
+    store = new PlaybackInfoCacheStore({
+      entries: envState.PlaybackInfoResponseCache,
+      now: nowMs,
+      maxEntries: Config.Defaults.PlaybackInfoCacheMax,
+      maxEntryBytes: DEFAULT_PLAYBACK_INFO_CACHE_ENTRY_MAX_BYTES,
+      maxTotalBytes: DEFAULT_PLAYBACK_INFO_CACHE_TOTAL_MAX_BYTES,
+    });
+    playbackInfoStoresByEnvState.set(envState, store);
+  }
+  return store;
+}
 function invalidatePlaybackInfoResponseCacheForNodes(nodeNames = [], scope = null) {
   const normalizedNames = normalizeNodeNameSet(nodeNames);
   if (!normalizedNames.size) return;
-  const cache = getExecutionBindingCacheState(scope).PlaybackInfoResponseCache;
+  const store = getPlaybackInfoCacheStore(scope);
+  const cache = store.entries;
   if (cache instanceof Map)
     for (const [cacheKey, entry] of cache.entries()) {
       const entryNodeName = String(entry?.nodeName || "")
         .trim()
         .toLowerCase();
       if (!normalizedNames.has(entryNodeName)) continue;
-      cache.delete(cacheKey);
+      store.dropEntry(cacheKey);
     }
 }
 function invalidatePlaybackProgressRelayForNodes(nodeNames = [], scope = null) {
@@ -9988,7 +10083,7 @@ function invalidatePlaybackProgressRelayForNodes(nodeNames = [], scope = null) {
   const relayMap = envState.PlaybackProgressRelay;
   if (!(relayMap instanceof Map) || relayMap.size <= 0) return;
   for (const [sessionKey, entry] of relayMap.entries()) {
-    const entryNodeName = String(entry?.nodeName || entry?.pendingSnapshot?.nodeName || "")
+    const entryNodeName = String(entry?.nodeName || "")
       .trim()
       .toLowerCase();
     if (!entryNodeName || !normalizedNames.has(entryNodeName)) continue;
@@ -10925,8 +11020,6 @@ function defineD1TidyMethods(dependencies = {}, kernel = {}) {
         if (!continueOnStepFailure) throw error;
         return false;
       };
-      const logState = logBindingStates.get(db);
-      if (logState.LogFlushTask) await Promise.resolve(logState.LogFlushTask).catch(() => {});
       const maintenanceStartedAt = nowMs();
       const deleteScopes = D1TidyExecutor.buildDeleteScopes(kernel, executionPlan, flags, db);
       const deleteResult = await D1TidyExecutor.runBudgetedDeleteScopes(
@@ -12026,21 +12119,33 @@ function defineConfigPersistenceMethods(dependencies = {}, kernel = {}) {
 }
 //#endregion
 //#region worker/features/maintenance/telegram-methods.js
+function scrubTelegramTokenFromText(text = "") {
+  return String(text || "").replace(/\/bot[^/\s?]+/gi, "/bot[REDACTED]");
+}
 function defineTelegramMethods(dependencies = {}, kernel = {}) {
   return {
     async sendTelegramMessage({ tgBotToken, tgChatId, text }) {
       const botToken = String(tgBotToken || "").trim();
       const chatId = String(tgChatId || "").trim();
       if (!botToken || !chatId) throw new Error("请先完善 Telegram Bot Token 和 Chat ID 配置");
-      const responseBody = await readResponseTextWithLimit(
-        await fetchRequest(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(botToken))
+        throw new Error("Telegram Bot Token 格式无效");
+      let response;
+      try {
+        response = await fetchRequest(`https://api.telegram.org/bot${botToken}/sendMessage`, {
           method: "POST",
+          signal: AbortSignal.timeout(8000),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             chat_id: chatId,
             text: String(text || ""),
           }),
-        }),
+        });
+      } catch (error) {
+        throw new Error(scrubTelegramTokenFromText(error?.message || error || "Telegram 请求失败"));
+      }
+      const responseBody = await readResponseTextWithLimit(
+        response,
         REMOTE_ERROR_RESPONSE_MAX_BYTES,
       );
       if (responseBody.exceeded) throw new Error("Telegram API response too large");
@@ -12248,6 +12353,8 @@ function defineTelegramMethods(dependencies = {}, kernel = {}) {
         const scheduledSectionIssues = [];
         for (const [sectionKey, sectionLabel] of Object.entries({
           cleanup: "日志清理",
+          d1Tidy: "D1 整理",
+          cfTrafficArchive: "CF 流量归档",
           tgDailyReport: "每日报表",
           alerts: "异常告警",
         })) {
@@ -12307,10 +12414,7 @@ function defineTelegramMethods(dependencies = {}, kernel = {}) {
           );
           if (!matchedMetrics.length) continue;
           const metricSignature = matchedMetrics
-            .map(
-              (metric) =>
-                `${String(metric?.key || "").trim()}:${String(metric?.percentText || "").trim()}`,
-            )
+            .map((metric) => `${String(metric?.key || "").trim()}:>=${target.threshold}`)
             .filter(Boolean)
             .join(",");
           issues.push({
@@ -12334,7 +12438,6 @@ function defineTelegramMethods(dependencies = {}, kernel = {}) {
         issues.map((item) => ({
           code: item.code,
           eventAt: item.eventAt,
-          message: item.message,
         })),
       );
       const lastAlertState = await kernel.getOpsStatusPayloadFromDb(
@@ -12631,7 +12734,7 @@ var ScheduledMaintenanceFacade = class {
     const kv = this.service.getKV(env);
     if (!kv && !db) return;
     const scheduledLeaseStore = { db };
-    const runtimeConfig = await getRuntimeConfig(env);
+    const runtimeConfig = await getRuntimeConfigStrict(env);
     const scheduleUtcOffsetMinutes = normalizeScheduleUtcOffsetMinutes(
       runtimeConfig?.scheduleUtcOffsetMinutes,
     );
@@ -12646,7 +12749,10 @@ var ScheduledMaintenanceFacade = class {
       Config.Defaults.ScheduledLeaseMinMs,
       900 * 1e3,
     );
-    const leaseToken = `${nowMs()}-${Math.random().toString(36).slice(2, 10)}`;
+    const leaseToken =
+      typeof globalThis.crypto?.randomUUID === "function"
+        ? `${nowMs()}-${globalThis.crypto.randomUUID()}`
+        : `${nowMs()}-${Date.now().toString(36)}`;
     const scheduledNonCritical = this.#createNonCriticalRunner(leaseToken);
     const patchScheduledSkip = async (reason) => {
       const safeReason = String(reason || "db_unavailable").trim() || "db_unavailable";
@@ -12824,9 +12930,18 @@ var ScheduledMaintenanceFacade = class {
           config,
           nowMs: scheduledNow.getTime(),
         });
+        const archiveErrors = Array.isArray(archiveResult?.errors)
+          ? archiveResult.errors
+              .map((entry) => String(entry || ""))
+              .filter(Boolean)
+              .slice(0, 5)
+          : [];
         scheduledState.cfTrafficArchive = {
           status: String(archiveResult?.status || "success"),
           storedCount: Math.max(0, Number(archiveResult?.storedCount) || 0),
+          ...(archiveErrors.length
+            ? { errors: archiveErrors, lastError: archiveErrors.join("；") }
+            : {}),
           lastFinishedAt: nowIso(),
         };
         if (archiveResult?.status === "partial_failure")
@@ -12897,24 +13012,26 @@ var ScheduledMaintenanceFacade = class {
           let processedSlots = [];
           let reportFailed = null;
           let totalSentCount = 0;
-          for (const clockTime of dailyReportDueState.dueSlots)
+          // 多个到期时间槽合并发送一次报表，再统一登记所有已处理槽位，避免重复推送相同内容。
+          if (dailyReportDueState.dueSlots.length > 0)
             try {
               await ensureLeaseActive();
               const reportResult = await this.service.sendDailyTelegramReport(env, {
                 now: scheduledNow,
                 reportKinds: selectedDailyReportKinds,
               });
-              totalSentCount += Number(reportResult?.sentCount) || 0;
-              processedSlots.push(clockTime);
-              nextReportFixedQueue = this.#appendFixedQueueSlot(
-                nextReportFixedQueue,
-                dailyReportDueState.context.dateKey,
-                clockTime,
-              );
+              totalSentCount = Number(reportResult?.sentCount) || 0;
+              for (const clockTime of dailyReportDueState.dueSlots) {
+                processedSlots.push(clockTime);
+                nextReportFixedQueue = this.#appendFixedQueueSlot(
+                  nextReportFixedQueue,
+                  dailyReportDueState.context.dateKey,
+                  clockTime,
+                );
+              }
             } catch (reportErr) {
               reportFailed = reportErr;
               this.logger.error("Scheduled Daily Report Error: ", reportErr);
-              break;
             }
           if (!reportFailed)
             scheduledState.tgDailyReport = this.#buildSuccessState(baseDailyReportState, nowIso(), {
@@ -12997,16 +13114,23 @@ var ScheduledMaintenanceFacade = class {
             false,
           );
       scheduledState.lock = this.#buildFinalLockState(leaseState, finishedAt, released);
-      await scheduledNonCritical(
-        this.service.patchOpsStatus(env, { scheduled: scheduledState }),
-        "patch_final_status",
-        {
-          finishedAt,
-          finalStatus: scheduledState.status,
-          leaseLostReason: leaseState.lostReason || "",
-        },
-        null,
-      );
+      if (leaseState.lostReason) {
+        this.logger.warn(
+          "Scheduled Task skipped final opsStatus overwrite after lease loss:",
+          leaseState.lostReason,
+        );
+      } else {
+        await scheduledNonCritical(
+          this.service.patchOpsStatus(env, { scheduled: scheduledState }),
+          "patch_final_status",
+          {
+            finishedAt,
+            finalStatus: scheduledState.status,
+            leaseLostReason: "",
+          },
+          null,
+        );
+      }
     }
   }
 };
@@ -13019,9 +13143,11 @@ function defineNodeModelMethods(dependencies = {}, kernel = {}) {
       const out = {};
       for (const [rawKey, rawValue] of Object.entries(input)) {
         const key = String(rawKey || "").trim();
-        if (!key) continue;
+        if (!key || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(key)) continue;
         if (DROP_REQUEST_HEADER_SET.has(key.toLowerCase())) continue;
-        out[key] = String(rawValue ?? "");
+        const val = String(rawValue ?? "");
+        if (/[^\t\x20-\x7e\x80-\xff]/.test(val)) continue;
+        out[key] = val;
       }
       return out;
     },
@@ -13932,79 +14058,79 @@ function defineNodeRepositoryMethods(dependencies = {}, kernel = {}) {
           state.NodeCache.delete(nodeName);
       }
       const nodeLoadToken = getNodeCacheToken(nodeName, state);
-      return await runSingleFlightWithTasks(
-        state.SingleFlightTasks,
-        buildSingleFlightKey(["proxy_node", nodeName, nodeLoadToken]),
-        async () => {
-          try {
-            const nodeData = await kv.get(`${kernel.PREFIX}${nodeName}`, { type: "json" });
-            if (getNodeCacheToken(nodeName, state) !== nodeLoadToken) return null;
-            if (!nodeData) {
-              const summaryNodes = await kernel.getNodesSummaryIndex(kv, { ctx });
-              if (Array.isArray(summaryNodes))
-                if (
-                  summaryNodes.some(
-                    (node) =>
-                      String(node?.name || "")
-                        .toLowerCase()
-                        .trim() === nodeName,
-                  )
-                ) {
-                  const syncTask = kernel.rebuildNodeIndexesFromKv(kv, { ctx });
-                  if (ctx) ctx.waitUntil(syncTask);
-                  else await syncTask;
-                } else {
-                  const currentNodesRevision = await kernel.getNodesRevision(kv);
-                  if (getNodeCacheToken(nodeName, state) === nodeLoadToken)
-                    setBoundedMapEntry(
-                      state.NodeCache,
-                      nodeName,
-                      {
-                        data: null,
-                        exp: Date.now() + Config.Defaults.NodeMissCacheTtlMs,
-                        nodesRevision: currentNodesRevision,
-                      },
-                      Config.Defaults.NodeCacheMax,
-                    );
-                }
-              return null;
-            }
-            const { data: normalized } = kernel.normalizeNode(nodeName, nodeData, {
-              migrateLegacyFields: false,
-            });
-            const resourceViolation = getNodeResourceLimitViolation(nodeName, normalized);
-            if (resourceViolation) {
-              state.NodeCache.delete(nodeName);
-              state.PlaybackRouteHotCache.delete(nodeName);
-              return normalized;
-            }
-            const syncTask = kernel.upsertNodeSummaryEntry(nodeName, normalized, {
-              kv,
-              ctx,
-            });
-            let currentNodesRevision = await kernel.getNodesRevision(kv);
-            if (!currentNodesRevision) {
-              await syncTask;
-              currentNodesRevision = await kernel.getNodesRevision(kv);
-            } else if (ctx) ctx.waitUntil(syncTask);
-            else await syncTask;
-            if (getNodeCacheToken(nodeName, state) !== nodeLoadToken) return null;
-            setBoundedMapEntry(
-              state.NodeCache,
-              nodeName,
-              {
-                data: normalized,
-                exp: Date.now() + Config.Defaults.CacheTTL,
-                nodesRevision: currentNodesRevision,
-              },
-              Config.Defaults.NodeCacheMax,
-            );
-            return normalized;
-          } catch {
+      return await (async () => {
+        try {
+          const [nodeData, initialNodesRevision] = await Promise.all([
+            kv.get(`${kernel.PREFIX}${nodeName}`, { type: "json" }),
+            kernel.getNodesRevision(kv),
+          ]);
+          if (getNodeCacheToken(nodeName, state) !== nodeLoadToken) return null;
+          if (!nodeData) {
+            const summaryNodes = await kernel.getNodesSummaryIndex(kv, { ctx });
+            if (Array.isArray(summaryNodes))
+              if (
+                summaryNodes.some(
+                  (node) =>
+                    String(node?.name || "")
+                      .toLowerCase()
+                      .trim() === nodeName,
+                )
+              ) {
+                const syncTask = kernel.rebuildNodeIndexesFromKv(kv, { ctx });
+                if (ctx) ctx.waitUntil(syncTask);
+                else await syncTask;
+              } else {
+                const currentNodesRevision =
+                  initialNodesRevision || (await kernel.getNodesRevision(kv));
+                if (getNodeCacheToken(nodeName, state) === nodeLoadToken)
+                  setBoundedMapEntry(
+                    state.NodeCache,
+                    nodeName,
+                    {
+                      data: null,
+                      exp: Date.now() + Config.Defaults.NodeMissCacheTtlMs,
+                      nodesRevision: currentNodesRevision,
+                    },
+                    Config.Defaults.NodeCacheMax,
+                  );
+              }
             return null;
           }
-        },
-      );
+          const { data: normalized } = kernel.normalizeNode(nodeName, nodeData, {
+            migrateLegacyFields: false,
+          });
+          const resourceViolation = getNodeResourceLimitViolation(nodeName, normalized);
+          if (resourceViolation) {
+            state.NodeCache.delete(nodeName);
+            state.PlaybackRouteHotCache.delete(nodeName);
+            return normalized;
+          }
+          const syncTask = kernel.upsertNodeSummaryEntry(nodeName, normalized, {
+            kv,
+            ctx,
+          });
+          let currentNodesRevision = initialNodesRevision;
+          if (!currentNodesRevision) {
+            await syncTask;
+            currentNodesRevision = await kernel.getNodesRevision(kv);
+          } else if (ctx) ctx.waitUntil(syncTask);
+          else await syncTask;
+          if (getNodeCacheToken(nodeName, state) !== nodeLoadToken) return null;
+          setBoundedMapEntry(
+            state.NodeCache,
+            nodeName,
+            {
+              data: normalized,
+              exp: Date.now() + Config.Defaults.CacheTTL,
+              nodesRevision: currentNodesRevision,
+            },
+            Config.Defaults.NodeCacheMax,
+          );
+          return normalized;
+        } catch {
+          return null;
+        }
+      })();
     },
     async getNodeForRead(nodeName, env) {
       nodeName = String(nodeName).toLowerCase();
@@ -14100,6 +14226,7 @@ function defineDatabaseNodeServiceMethods(dependencies = {}, kernel = {}) {
 //#endregion
 //#region worker/features/observability/logger.js
 var SYS_STATUS_TABLE$1 = "sys_status";
+var LOG_FLUSH_IN_FLIGHT_LEASE_MS = 15e3;
 function buildLogger(dependencies = {}) {
   const { logRepository } = dependencies;
   const logger = {
@@ -14109,14 +14236,14 @@ function buildLogger(dependencies = {}) {
     scheduleFlush(env, ctx) {
       const db = logRepository.getDB(env);
       const logState = logBindingStates.get(db);
-      if (!db || !ctx || logState.LogFlushPending) return null;
-      logState.LogFlushPending = true;
+      const now = nowMs();
+      if (!db || !ctx || Number(logState.LogFlushInFlightUntil || 0) > now) return null;
+      const leaseUntil = now + LOG_FLUSH_IN_FLIGHT_LEASE_MS;
+      logState.LogFlushInFlightUntil = leaseUntil;
       const flushTask = logger.flush(env).finally(() => {
-        if (logState.LogFlushTask === flushTask) logState.LogFlushTask = null;
-        logState.LogFlushPending = false;
+        if (logState.LogFlushInFlightUntil === leaseUntil) logState.LogFlushInFlightUntil = 0;
         logState.LogLastFlushAt = nowMs();
       });
-      logState.LogFlushTask = flushTask;
       ctx.waitUntil(flushTask);
       return flushTask;
     },
@@ -14584,17 +14711,16 @@ function defineDatabaseStatusMethods(dependencies = {}) {
         );
       const runPatch = async () =>
         await statusPersistence.flushOpsStatusShadow(stores, { patchKeys });
-      const task = Promise.resolve(runtimeState.OpsStatusWriteChain)
-        .catch((error) => {
-          logRuntimeFailure("ops_status.write_chain.previous_failure", error, { patchKeys });
-        })
-        .then(runPatch);
-      runtimeState.OpsStatusWriteChain = task.catch((error) => {
-        logRuntimeFailure("ops_status.write_chain.current_failure", error, { patchKeys });
-      });
-      if (ctx) ctx.waitUntil(task);
-      else await task;
-      return task;
+      const task = runPatch();
+      if (ctx) {
+        const backgroundTask = task.catch((error) => {
+          logRuntimeFailure("ops_status.write_failed", error, { patchKeys });
+          return {};
+        });
+        ctx.waitUntil(backgroundTask);
+        return backgroundTask;
+      }
+      return await task;
     },
     resolveScheduledLeaseStores(envOrStore) {
       if (
@@ -14625,32 +14751,20 @@ function defineDatabaseStatusMethods(dependencies = {}) {
     async ensureScheduledLeaseTable(db) {
       if (!db || typeof db.prepare !== "function") return false;
       if (schemaReadinessPort.isD1SchemaReadyCached(db, "scheduledLeaseTable")) return true;
-      let initTask = databaseReadinessState.ScheduledLeaseDbReady.get(db);
-      if (!initTask) {
-        initTask = (async () => {
-          try {
-            await db.batch([
-              db.prepare(
-                `CREATE TABLE IF NOT EXISTS ${SCHEDULED_LOCKS_TABLE} (scope TEXT PRIMARY KEY, token TEXT NOT NULL, owner TEXT NOT NULL, acquired_at INTEGER NOT NULL, renewed_at INTEGER, expires_at INTEGER NOT NULL)`,
-              ),
-              db.prepare(
-                `CREATE INDEX IF NOT EXISTS idx_sys_locks_expires_at ON ${SCHEDULED_LOCKS_TABLE} (expires_at DESC)`,
-              ),
-            ]);
-            schemaReadinessPort.markD1SchemaReady(db, "scheduledLeaseTable");
-            return true;
-          } catch (error) {
-            console.warn("scheduled lease table init failed", error);
-            return false;
-          }
-        })();
-        databaseReadinessState.ScheduledLeaseDbReady.set(db, initTask);
-      }
       try {
-        return await initTask;
-      } finally {
-        if (databaseReadinessState.ScheduledLeaseDbReady.get(db) === initTask)
-          databaseReadinessState.ScheduledLeaseDbReady.delete(db);
+        await db.batch([
+          db.prepare(
+            `CREATE TABLE IF NOT EXISTS ${SCHEDULED_LOCKS_TABLE} (scope TEXT PRIMARY KEY, token TEXT NOT NULL, owner TEXT NOT NULL, acquired_at INTEGER NOT NULL, renewed_at INTEGER, expires_at INTEGER NOT NULL)`,
+          ),
+          db.prepare(
+            `CREATE INDEX IF NOT EXISTS idx_sys_locks_expires_at ON ${SCHEDULED_LOCKS_TABLE} (expires_at DESC)`,
+          ),
+        ]);
+        schemaReadinessPort.markD1SchemaReady(db, "scheduledLeaseTable");
+        return true;
+      } catch (error) {
+        console.warn("scheduled lease table init failed", error);
+        return false;
       }
     },
     normalizeScheduledLeaseLock(lock, backend = "") {
@@ -15027,8 +15141,34 @@ function readEntryDirectRangeProbeCache(cacheKey, scope = null) {
   cache.delete(cacheKey);
   return null;
 }
-function rememberEntryDirectRangeProbe(cacheKey, entry, scope = null) {
-  const expiresAt = nowMs() + ENTRY_DIRECT_RANGE_PROBE_CACHE_TTL_MS;
+function resolveEntryDirectRangeProbeTtlMs(headers) {
+  const cacheControl = String(headers?.get?.("Cache-Control") || "").toLowerCase();
+  if (/(?:^|,)\s*(?:no-store|no-cache|private)\b/.test(cacheControl)) return 0;
+  // RFC 9111 §5.2.2.10: 共享缓存优先遵循 s-maxage，未提供时再回退到 max-age。
+  for (const directive of ["s-maxage", "max-age"]) {
+    const match = new RegExp(`(?:^|,)\\s*${directive}\\s*=\\s*"?(\\d+)"?`).exec(cacheControl);
+    if (!match) continue;
+    const candidateMs = Number(match[1]) * 1000;
+    if (!Number.isFinite(candidateMs) || candidateMs <= 0) return 0;
+    return Math.min(ENTRY_DIRECT_RANGE_PROBE_CACHE_TTL_MS, candidateMs);
+  }
+  const expiresHeader = String(headers?.get?.("Expires") || "").trim();
+  if (expiresHeader) {
+    const expiresAtMs = Date.parse(expiresHeader);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs()) return 0;
+    return Math.min(ENTRY_DIRECT_RANGE_PROBE_CACHE_TTL_MS, expiresAtMs - nowMs());
+  }
+  return ENTRY_DIRECT_RANGE_PROBE_CACHE_TTL_MS;
+}
+function rememberEntryDirectRangeProbe(
+  cacheKey,
+  entry,
+  scope = null,
+  ttlMs = ENTRY_DIRECT_RANGE_PROBE_CACHE_TTL_MS,
+) {
+  const resolvedTtlMs = Number(ttlMs);
+  if (!Number.isFinite(resolvedTtlMs) || resolvedTtlMs <= 0) return;
+  const expiresAt = nowMs() + resolvedTtlMs;
   setBoundedMapEntry(
     getExecutionBindingCacheState(scope).EntryDirectRangeProbeCache,
     cacheKey,
@@ -15118,6 +15258,7 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         execution.clientIp,
         execution.country,
         execution.finalOrigin,
+        execution.requestMethod,
       );
       if (blockedResponse) return blockedResponse;
       const rateLimitResponse = kernel.applyRateLimit(
@@ -15128,6 +15269,7 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         execution.finalOrigin,
         execution.envState || execution.env,
         execution.playbackRelayTargetUrl instanceof URL,
+        execution.requestMethod,
       );
       if (rateLimitResponse) return rateLimitResponse;
       return await kernel.tryServeMetadataCache(execution);
@@ -15231,16 +15373,27 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
           headers: cachedHeaders,
         });
       }
-      // 冷缓存时同一播放器会并发几十个 Range 分段请求，每个都各打一次 HEAD；single-flight 让
-      // 它们共享同一次探测。探测不挂在单个请求的 signal 上（结果对所有并发分段都有效），
-      // 只用 upstreamTimeoutMs 兜底。
-      const probeSnapshot = await runSingleFlight(
-        buildSingleFlightKey(["entry_direct_range_probe", probeCacheKey]),
-        async () => {
-          const probeResult = await kernel.performFetchWithTimeout(probeUrl, buildFetchOptions, {
-            method: "HEAD",
-            timeoutMs: execution.upstreamTimeoutMs,
-          });
+      // 探测仅用于确认上游是否 3xx 跳转：不跨请求共享 Promise，避免 Cloudflare Workers
+      // 跨请求 I/O 报错；同时剥离 Range / If-Range，避免部分上游对 HEAD + Range 回 206/416/405。
+      const probeBuildFetchOptions = async (targetUrl, options = {}) => {
+        const fetchOptions = await buildFetchOptions(targetUrl, options);
+        if (fetchOptions?.headers instanceof Headers) {
+          fetchOptions.headers.delete("Range");
+          fetchOptions.headers.delete("If-Range");
+        } else if (fetchOptions?.headers && typeof fetchOptions.headers === "object") {
+          const sanitizedHeaders = new Headers(fetchOptions.headers);
+          sanitizedHeaders.delete("Range");
+          sanitizedHeaders.delete("If-Range");
+          fetchOptions.headers = sanitizedHeaders;
+        }
+        return fetchOptions;
+      };
+      const probeSnapshot = await kernel
+        .performFetchWithTimeout(probeUrl, probeBuildFetchOptions, {
+          method: "HEAD",
+          timeoutMs: execution.upstreamTimeoutMs,
+        })
+        .then((probeResult) => {
           const upstreamResponse = probeResult.response;
           const snapshot = {
             status: upstreamResponse.status,
@@ -15252,9 +15405,8 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
           } catch {}
           probeResult.releaseFetchController?.();
           return snapshot;
-        },
-        execution.envState || execution.env,
-      ).catch(() => null);
+        })
+        .catch(() => null);
       if (!probeSnapshot) return null;
       // 用快照重建本请求自己的响应：上游 HEAD 响应体不共享给并发请求。
       const probeResponse = new Response(null, {
@@ -15262,13 +15414,19 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         statusText: probeSnapshot.statusText,
         headers: new Headers(probeSnapshot.headerEntries),
       });
-      if (!(probeResponse.status >= 300 && probeResponse.status < 400)) {
-        // 上游不跳转：缓存这个结论，后续分段请求可以直接走 307，不必再 HEAD 一次。
-        rememberEntryDirectRangeProbe(
-          probeCacheKey,
-          { redirect: false },
-          execution.envState || execution.env,
-        );
+      if (!isClientFollowableRedirectStatus(probeResponse.status)) {
+        // 仅在明确 200/204/206 时负缓存非跳转结论，避免 405/416/5xx 等临时或方法错误被放大 30 秒。
+        if (
+          probeResponse.status === 200 ||
+          probeResponse.status === 204 ||
+          probeResponse.status === 206
+        )
+          rememberEntryDirectRangeProbe(
+            probeCacheKey,
+            { redirect: false },
+            execution.envState || execution.env,
+            resolveEntryDirectRangeProbeTtlMs(probeResponse.headers),
+          );
         return null;
       }
       const nextUrl = remapWorkerSelfLoopRedirectUrl(
@@ -15368,7 +15526,7 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         redirectTrace,
         decisionReason: String(entryDecision?.reason || entryDecision?.traceLabel || "").trim(),
       });
-      // 只在已经确认“上游会跳转且 Location 可解析”时缓存，避免回放一个不可用的跳转。
+      // 只在已经确认“上游会跳转且 Location 可解析”时缓存，并遵守源站 Cache-Control（no-store / max-age）。
       rememberEntryDirectRangeProbe(
         probeCacheKey,
         {
@@ -15379,6 +15537,7 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
           nextUrl: nextUrl.toString(),
         },
         execution.envState || execution.env,
+        resolveEntryDirectRangeProbeTtlMs(probeResponse.headers),
       );
       return new Response(null, {
         status: probeResponse.status,
@@ -15563,10 +15722,8 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
           if (!adminCustomHasOrigin) headers.delete("Origin");
           if (!adminCustomHasReferer) headers.delete("Referer");
         }
-        if (isProtocolFallbackRetry && protocolFallback) {
-          if (shouldStripAuthOnProtocolFallback) stripSensitiveProxyAuthHeaders(headers);
-          headers.set("Connection", "keep-alive");
-        }
+        if (isProtocolFallbackRetry && protocolFallback && shouldStripAuthOnProtocolFallback)
+          stripSensitiveProxyAuthHeaders(headers);
         if (
           (requestTraits.isBigStream ||
             requestTraits.isSmartStrmMedia ||
@@ -15589,8 +15746,35 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         // 校验器（ETag / Last-Modified）来自另一台主机，上游判定失配会回 200 全量，
         // 而客户端在等第 N 个字节的 206；丢掉校验器至少能拿到同偏移的 206。
         if (options.stripRangeValidator === true) headers.delete("If-Range");
-        if (effectiveMethod === "GET" || effectiveMethod === "HEAD")
+        if (effectiveMethod === "GET" || effectiveMethod === "HEAD") {
           headers.delete("Content-Length");
+          // RFC 9110 §15.4: POST 等方法经 301/302/303 降级为 GET/HEAD 后不得残留原请求体描述头。
+          if (effectiveMethod !== requestMethod) {
+            for (const contentHeader of [
+              "Content-Type",
+              "Content-Encoding",
+              "Content-Language",
+              "Content-Location",
+              "Content-Digest",
+              "Content-MD5",
+              "Digest",
+              "Repr-Digest",
+            ])
+              headers.delete(contentHeader);
+          }
+        }
+        // 图片本体已压缩，固定 identity 避免上游二次压缩导致 caches.default 跳过写入；
+        // 二进制媒体 Range 请求同样固定 identity，避免错误代理压缩响应破坏字节偏移。
+        const isBinaryRangeRequest =
+          !!requestTraits.rangeHeader &&
+          (requestTraits.isBigStream === true ||
+            requestTraits.isSmartStrmMedia === true ||
+            requestTraits.isSegment === true);
+        if (
+          (requestTraits.isImage === true || isBinaryRangeRequest) &&
+          (effectiveMethod === "GET" || effectiveMethod === "HEAD")
+        )
+          headers.set("Accept-Encoding", "identity");
         /** @type {WorkerRequestInit} */
         const fetchOptions = {
           method: effectiveMethod,
@@ -15693,6 +15877,7 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
       let protocolFallbackRetryFailed = upstream.protocolFallbackRetryFailed === true;
       let proxiedExternalRedirect = false;
       let directRedirectUrl = null;
+      let skipExternalRedirectAuth = false;
       // 跟随预算：跳数用尽后把最后的 3xx 交给客户端，避免在 Worker 内无限跟随。
       const maxRedirectHops = 8;
       let redirectHop = 0;
@@ -15700,7 +15885,14 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
       let redirectBodyMode = transport.preparedBodyMode;
       let redirectBody = transport.preparedBody;
       execution.defaultOutboundColo = resolveResponseColoCode(response) || "";
-      while (response.status >= 300 && response.status < 400 && redirectHop < maxRedirectHops) {
+      const redirectReasonText = {
+        301: "Moved Permanently",
+        302: "Found",
+        303: "See Other",
+        307: "Temporary Redirect",
+        308: "Permanent Redirect",
+      };
+      while (isClientFollowableRedirectStatus(response.status) && redirectHop < maxRedirectHops) {
         const currentRedirectStatus = Number(response.status) || 0;
         const nextUrl = remapWorkerSelfLoopRedirectUrl(
           resolveRedirectTarget(response.headers.get("Location"), finalUrl || activeTargetBase),
@@ -15853,6 +16045,8 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
               bodyMode: nextBodyMode,
               body: nextBody,
               isExternalRedirect: !redirectDecision.isSameOriginRedirect,
+              // 跨源跟跳换了主机，客户端原源站的 If-Range 校验器不再成立，丢弃以避免上游回 200 全量。
+              stripRangeValidator: !redirectDecision.isSameOriginRedirect,
             },
             retryableStatuses,
             protocolFallback: execution.protocolFallback,
@@ -15869,6 +16063,9 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
           });
         } catch (error) {
           if (execution.requestTraits?.isImage && !redirectDecision.isSameOriginRedirect) {
+            // 永久跳转（301/308）指向外域静态地址时不再附带用户 token；302/307 仍沿用既有直连补全契约。
+            const fallbackStatus = currentRedirectStatus || 301;
+            if (fallbackStatus === 301 || fallbackStatus === 308) skipExternalRedirectAuth = true;
             directRedirectUrl =
               kernel.buildClientVisibleRedirectUrl(
                 nextUrl,
@@ -15888,8 +16085,8 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
               finalHost: directRedirectUrl.hostname || nextUrl.hostname || "",
             });
             response = new Response(null, {
-              status: currentRedirectStatus || 301,
-              statusText: "Moved Permanently",
+              status: fallbackStatus,
+              statusText: redirectReasonText[fallbackStatus] || "Found",
             });
             finalUrl = nextUrl;
             releaseFetchController = null;
@@ -15927,6 +16124,8 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
           try {
             redirectUpstream.releaseFetchController?.();
           } catch {}
+          const fallbackStatus = currentRedirectStatus || 301;
+          if (fallbackStatus === 301 || fallbackStatus === 308) skipExternalRedirectAuth = true;
           directRedirectUrl =
             kernel.buildClientVisibleRedirectUrl(
               nextUrl,
@@ -15946,8 +16145,8 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
             finalHost: directRedirectUrl.hostname || nextUrl.hostname || "",
           });
           response = new Response(null, {
-            status: currentRedirectStatus || 301,
-            statusText: "Moved Permanently",
+            status: fallbackStatus,
+            statusText: redirectReasonText[fallbackStatus] || "Found",
           });
           finalUrl = nextUrl;
           releaseFetchController = null;
@@ -15959,7 +16158,7 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
         (redirectTrace.hops.length > 0 || redirectTrace.finalStatus > 0)
       ) {
         const finalStatus = Number(response?.status) || 0;
-        if (finalStatus >= 300 && finalStatus < 400) {
+        if (isClientFollowableRedirectStatus(finalStatus)) {
           const finalTarget = resolveRedirectTarget(
             response.headers.get("Location"),
             finalUrl || activeTargetBase,
@@ -15986,6 +16185,7 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
         releaseFetchController,
         proxiedExternalRedirect,
         directRedirectUrl,
+        skipExternalRedirectAuth,
         protocolFallbackRetry,
         protocolFallbackRetryFailed,
         redirectTrace,
@@ -16025,38 +16225,57 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
       const retryUrl = new URL(upstreamState.finalUrl.toString());
       retryUrl.searchParams.set("SearchTerm", fallbackTitle);
       let retry = null;
-      // 独立 lifecycle：客户端断开时中止这次重试，但不占用主回源 fetch 在请求 lifecycle 里的登记。
-      const retryLifecycle = createProxyRequestLifecycle(execution?.request?.signal);
+      const sharedLifecycle = execution?.requestLifecycle || null;
+      const retryLifecycle = sharedLifecycle
+        ? null
+        : createProxyRequestLifecycle(execution?.request?.signal);
+      const releaseRetryController = () => {
+        try {
+          retry?.releaseFetchController?.();
+        } catch {}
+        retryLifecycle?.dispose();
+      };
       try {
         retry = await kernel.performFetchWithTimeout(retryUrl, buildFetchOptions, {
           method: execution.requestMethod,
           timeoutMs: execution.upstreamTimeoutMs,
-          requestLifecycle: retryLifecycle,
+          requestLifecycle: sharedLifecycle || retryLifecycle,
         });
       } catch (error) {
+        releaseRetryController();
         console.warn("TMDB fallback search failed:", error?.message || error);
         return upstreamState;
-      } finally {
-        retryLifecycle.dispose();
       }
       const retryResponse = retry?.response;
       if (!retryResponse?.ok) {
         try {
           retryResponse?.body?.cancel?.();
         } catch {}
+        releaseRetryController();
         return upstreamState;
       }
       if (!(Number(await readBoundedTotal(retryResponse.clone())) > 0)) {
         try {
           retryResponse.body?.cancel?.();
         } catch {}
+        releaseRetryController();
         return upstreamState;
       }
       conversion.fallbackUsed = true;
       try {
         response.body?.cancel?.();
       } catch {}
-      return { ...upstreamState, response: retryResponse, finalUrl: retryUrl };
+      try {
+        upstreamState.releaseFetchController?.();
+      } catch {}
+      return {
+        ...upstreamState,
+        response: retryResponse,
+        finalUrl: retryUrl,
+        releaseFetchController: retryLifecycle
+          ? releaseRetryController
+          : retry.releaseFetchController,
+      };
     },
     async buildSuccessResponse(execution, buildFetchOptions, upstreamState, transport = null) {
       let finalUpstreamState = await kernel.guardApiResponseMime(execution, upstreamState);
@@ -16118,7 +16337,8 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
         {
           linkVariant: execution.linkVariant,
           entryMode: execution.entryMode,
-          externalRedirectAuth,
+          externalRedirectAuth:
+            finalUpstreamState.skipExternalRedirectAuth === true ? null : externalRedirectAuth,
           workerOrigin: execution.requestUrl instanceof URL ? execution.requestUrl.origin : "",
         },
       );
@@ -16244,26 +16464,36 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
         (finalUpstreamState.response.status === 200 ||
           kernel.isCacheableImageMiss(execution.requestTraits, finalUpstreamState.response.status))
       ) {
-        const cacheClone = finalUpstreamState.response.clone();
-        execution.ctx.waitUntil(
-          kernel.storeMetadataCache(
+        const metadataCacheOptions = {
+          sourceUrl: execution.requestUrl,
+          prewarmCacheTtl: execution.requestTraits.prewarmCacheTtl,
+          imageCacheMaxAge: execution.imageCacheMaxAge,
+          proxiedExternalRedirect: finalUpstreamState.proxiedExternalRedirect === true,
+        };
+        if (
+          resolveMetadataCacheIfStorable(
             execution.metadataCacheKey,
-            cacheClone,
+            finalUpstreamState.response,
             execution.requestTraits,
-            {
-              sourceUrl: execution.requestUrl,
-              prewarmCacheTtl: execution.requestTraits.prewarmCacheTtl,
-              imageCacheMaxAge: execution.imageCacheMaxAge,
-              proxiedExternalRedirect: finalUpstreamState.proxiedExternalRedirect === true,
-            },
-          ),
-        );
+            metadataCacheOptions,
+          )
+        ) {
+          const cacheClone = finalUpstreamState.response.clone();
+          execution.ctx.waitUntil(
+            kernel.storeMetadataCache(
+              execution.metadataCacheKey,
+              cacheClone,
+              execution.requestTraits,
+              metadataCacheOptions,
+            ),
+          );
+        }
       }
       if (execution.requestTraits.isPlaybackInfoRequest === true) {
         await kernel.storePlaybackInfoResponseCache(
           execution,
           finalUpstreamState.response,
-          null,
+          transport,
           finalUpstreamState.playbackInfoRepresentation,
         );
       }
@@ -16441,11 +16671,14 @@ function defineProxyHandlerDeliveryMethods(dependencies = {}, kernel = {}) {
       });
       if (execution.finalOrigin !== "*") mergeVaryHeader(errHeaders, "Origin");
       applySecurityHeaders(errHeaders);
-      return new Response(JSON.stringify(responsePayload), {
-        status: statusCode,
-        statusText,
-        headers: errHeaders,
-      });
+      return new Response(
+        execution.requestMethod === "HEAD" ? null : JSON.stringify(responsePayload),
+        {
+          status: statusCode,
+          statusText,
+          headers: errHeaders,
+        },
+      );
     },
     async handle(request, node, path, name, key, env, ctx, options = {}) {
       if (isEmbyWebProxyPath(path)) {
@@ -16475,7 +16708,10 @@ function defineProxyHandlerDeliveryMethods(dependencies = {}, kernel = {}) {
       let { targetRecords, invalidResponse } = kernel.parseTargetRecords(
         execution.node,
         execution.finalOrigin,
-        { cachedTargetRecords: execution.playbackRouteHotTargetRecords },
+        {
+          cachedTargetRecords: execution.playbackRouteHotTargetRecords,
+          requestMethod: execution.requestMethod,
+        },
       );
       if (invalidResponse) return invalidResponse;
       let failoverTargetRecords = kernel.prepareFailoverOverlay(execution, targetRecords);
@@ -17139,6 +17375,30 @@ function defineProxyDiagnosticMethods(dependencies = {}, kernel = {}) {
 }
 //#endregion
 //#region worker/features/proxy/metadata-cache/metadata-response-methods.js
+// 同一份 node 对象只在从 KV 载入时被整对象替换，所以按对象引用 memo 一次即可；
+// 对象换了 WeakMap 自然失联，节点改动走 NodeCache 失效路径，不需要额外失效信号。
+const nodeDerivedCacheRevisionMemo = new WeakMap();
+function resolveNodeDerivedCacheRevision(nodeName, node) {
+  if (!node || typeof node !== "object") return buildNodeDerivedCacheRevision(nodeName, node);
+  const cached = nodeDerivedCacheRevisionMemo.get(node);
+  if (cached && cached.nodeName === nodeName) return cached.revision;
+  const revision = buildNodeDerivedCacheRevision(nodeName, node);
+  nodeDerivedCacheRevisionMemo.set(node, { nodeName, revision });
+  return revision;
+}
+function resolveMetadataCacheIfStorable(cacheKey, response, requestTraits, options = {}) {
+  const cache = getDefaultCacheHandle();
+  if (!cache || !cacheKey || !response) return null;
+  if (options.proxiedExternalRedirect === true) return null;
+  if (requestTraits?.isManifest && !shouldWorkerCacheMetadataUrl(options.sourceUrl)) return null;
+  // 带 Content-Encoding 的响应只能按编码字节原样落盘，而命中路径不会跟客户端重新
+  // 协商 Accept-Encoding，宁可少缓存一次也不下发解不开的 body。
+  const contentEncoding = String(response.headers.get("Content-Encoding") || "")
+    .trim()
+    .toLowerCase();
+  if (contentEncoding && contentEncoding !== "identity") return null;
+  return cache;
+}
 function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
   return {
     buildProxyErrorState,
@@ -17183,19 +17443,11 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
         } catch {}
         return false;
       };
-      const cache = getDefaultCacheHandle();
       const cacheableStatus =
         response?.status === 200 || kernel.isCacheableImageMiss(requestTraits, response?.status);
-      if (!cache || !cacheKey || !response || !cacheableStatus) return drop();
-      if (options.proxiedExternalRedirect === true) return drop();
-      if (requestTraits.isManifest && !shouldWorkerCacheMetadataUrl(options.sourceUrl))
-        return drop();
-      // 带 Content-Encoding 的响应只能按编码字节原样落盘，而命中路径不会跟客户端重新
-      // 协商 Accept-Encoding，宁可少缓存一次也不下发解不开的 body。
-      const contentEncoding = String(response.headers.get("Content-Encoding") || "")
-        .trim()
-        .toLowerCase();
-      if (contentEncoding && contentEncoding !== "identity") return drop();
+      if (!cacheableStatus) return drop();
+      const cache = resolveMetadataCacheIfStorable(cacheKey, response, requestTraits, options);
+      if (!cache) return drop();
       try {
         await cache.put(
           cacheKey,
@@ -17324,10 +17576,11 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
         getBytes: () => bytes,
       };
     },
-    async runMetadataPrewarmSingleFlight(cacheKey, task, scope = null) {
-      const tasks = getExecutionBindingCacheState(scope).MetadataPrewarmTasks;
+    async runMetadataPrewarmSingleFlight(cacheKey, task, scopeOrTasks = null) {
+      const tasks = scopeOrTasks instanceof Map ? scopeOrTasks : null;
       const taskKey = cacheKey instanceof Request ? cacheKey.url : String(cacheKey || "");
       if (!taskKey) return { skipped: true, result: null };
+      if (!tasks) return { joined: false, result: await task() };
       const existing = tasks.get(taskKey);
       if (existing) return { joined: true, result: await existing };
       if (tasks.size >= METADATA_PREWARM_MAX_IN_FLIGHT) return { skipped: true, result: null };
@@ -17404,41 +17657,61 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
           0,
           METADATA_PREWARM_MAX_PREFETCH_BYTES,
         );
-        for (const target of targets) {
-          if (remainingBytes <= 0) break;
-          if (!shouldWorkerCacheMetadataUrl(target.upstreamUrl)) continue;
-          const identityPartition = await buildWorkerMetadataPrewarmIdentityPartition(
-            request,
-            target.upstreamUrl,
-          );
-          const cacheKey = buildCanonicalWorkerMetadataCacheKey(
-            requestUrl,
-            name,
-            key,
-            target.proxyPath,
-            {
-              search: target.proxySearch,
-              nodeCacheRevision: options.nodeCacheRevision,
-              entryMode: options.entryMode,
-              identityPartition,
-              cachePolicyRevision: buildWorkerMetadataCachePolicyRevision(
-                target.proxyPath,
-                options,
-              ),
-            },
-          );
-          if (!cacheKey) continue;
-          if (cache && cacheKey)
-            try {
-              if (await cache.match(cacheKey)) continue;
-            } catch {}
+        const pendingTargets = targets.filter((target) =>
+          shouldWorkerCacheMetadataUrl(target.upstreamUrl),
+        );
+        if (!pendingTargets.length || remainingBytes <= 0) return;
+        // 并发预热：限并发为 2 避免吃满单请求连接池；按目标动态预留/退还剩余预算，防止小图挤占大图额度。
+        let sharedRemainingBytes = remainingBytes;
+        const reserveBudget = (pendingCount) => {
+          const share = Math.floor(sharedRemainingBytes / Math.max(1, pendingCount));
+          if (share <= 0) return 0;
+          sharedRemainingBytes -= share;
+          return share;
+        };
+        let remainingTargets = pendingTargets.length;
+        const prewarmTasks = new Map();
+        await runWithConcurrency(pendingTargets, 2, async (target) => {
+          const targetBudget = reserveBudget(remainingTargets);
+          remainingTargets = Math.max(1, remainingTargets - 1);
+          if (targetBudget <= 0) return;
+          let consumedBytes = 0;
           try {
-            const flight = await kernel.runMetadataPrewarmSingleFlight(
+            const identityPartition = buildWorkerMetadataPrewarmIdentityPartition(
+              request,
+              target.upstreamUrl,
+            );
+            const cacheKey = buildCanonicalWorkerMetadataCacheKey(
+              requestUrl,
+              name,
+              key,
+              target.proxyPath,
+              {
+                search: target.proxySearch,
+                nodeCacheRevision: options.nodeCacheRevision,
+                entryMode: options.entryMode,
+                identityPartition,
+                cachePolicyRevision: buildWorkerMetadataCachePolicyRevision(
+                  target.proxyPath,
+                  options,
+                ),
+              },
+            );
+            if (!cacheKey) return;
+            try {
+              if (await cache.match(cacheKey)) return;
+            } catch {}
+            await kernel.runMetadataPrewarmSingleFlight(
               cacheKey,
               async () => {
                 const prewarmOptions = await buildFetchOptions(target.upstreamUrl, {
                   method: "GET",
                 });
+                if (
+                  EMBY_IMAGE_PATH_REGEX.test(target.proxyPath) ||
+                  IMAGE_FILE_EXTENSION_REGEX.test(target.proxyPath)
+                )
+                  prewarmOptions.headers.set("Accept-Encoding", "identity");
                 prewarmOptions.cache = "no-store";
                 const prewarmHeaders = new Headers(prewarmOptions.headers);
                 prewarmHeaders.delete("Range");
@@ -17455,6 +17728,7 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
                   1e4,
                 );
                 const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+                let activeBounded = null;
                 try {
                   const upstream = await fetchRequest(
                     target.upstreamUrl.toString(),
@@ -17466,8 +17740,8 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
                     } catch {}
                     return { cached: false, bytes: 0 };
                   }
-                  const bounded = kernel.buildBudgetedPrewarmResponse(upstream, remainingBytes);
-                  if (!bounded) return { cached: false, bytes: 0 };
+                  activeBounded = kernel.buildBudgetedPrewarmResponse(upstream, targetBudget);
+                  if (!activeBounded) return { cached: false, bytes: 0 };
                   const warmTraits = {
                     isImage:
                       EMBY_IMAGE_PATH_REGEX.test(target.proxyPath) ||
@@ -17477,22 +17751,24 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
                   };
                   const cached = await kernel.storeMetadataCache(
                     cacheKey,
-                    bounded.response,
+                    activeBounded.response,
                     warmTraits,
                     { ...options, sourceUrl: target.upstreamUrl },
                   );
-                  return { cached, bytes: bounded.getBytes() };
+                  return { cached, bytes: Number(activeBounded.getBytes()) || 0 };
                 } finally {
+                  if (activeBounded) consumedBytes = Number(activeBounded.getBytes()) || 0;
                   clearTimeout(timeoutId);
                   controller.abort();
                 }
               },
-              options.envState || options.env,
+              prewarmTasks,
             );
-            if (!flight.joined && flight.result)
-              remainingBytes = Math.max(0, remainingBytes - (Number(flight.result.bytes) || 0));
-          } catch {}
-        }
+          } catch {
+          } finally {
+            sharedRemainingBytes += Math.max(0, targetBudget - consumedBytes);
+          }
+        });
       })().catch(() => {});
       ctx.waitUntil(task);
       return task;
@@ -17672,6 +17948,8 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
       let streamClosed = false;
       let readPromise = null;
       let idleTimer = null;
+      let reading = false;
+      let readStartedAt = 0;
       let removeAbortListener = () => {};
       let logWritten = false;
       const recordStreamLog = (override = {}) => {
@@ -17726,10 +18004,51 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
         } catch {}
         requestLifecycle.dispose();
       };
-      const armIdleTimer = () => {
-        if (streamClosed || idleTimeoutMs <= 0) return;
-        clearIdleTimer();
-        idleTimer = setTimeout(() => requestLifecycle.abort("stream_idle_timeout"), idleTimeoutMs);
+      const onIdleTimer = () => {
+        idleTimer = null;
+        if (streamClosed || !reading || idleTimeoutMs <= 0) return;
+        const remainingMs = idleTimeoutMs - (nowMs() - readStartedAt);
+        if (remainingMs > 0) {
+          idleTimer = setTimeout(onIdleTimer, remainingMs);
+          return;
+        }
+        requestLifecycle.abort("stream_idle_timeout");
+      };
+      const handleReadError = (controller, error) => {
+        const abortReason = requestLifecycle.getAbortReason();
+        const normalizedError =
+          abortReason === "stream_idle_timeout"
+            ? createLifecycleAbortError(abortReason, `${idleTimeoutMs}ms`)
+            : abortReason
+              ? createLifecycleAbortError(abortReason)
+              : error;
+        finalize();
+        if (abortReason === "client_aborted" || abortReason === "downstream_cancelled") {
+          recordStreamLog({
+            statusCode: 499,
+            category: kernel.classifyProxyLogCategory(execution.requestTraits),
+            errorDetail: abortReason,
+          });
+          try {
+            controller.close();
+          } catch {}
+          return;
+        }
+        if (abortReason === "stream_idle_timeout")
+          recordStreamLog({
+            statusCode: 504,
+            category: "error",
+            errorDetail: `stream_idle_timeout_${idleTimeoutMs}ms`,
+          });
+        else
+          recordStreamLog({
+            statusCode: 502,
+            category: "error",
+            errorDetail: error?.message || String(error),
+          });
+        try {
+          controller.error(normalizedError);
+        } catch {}
       };
       return new ReadableStream(
         {
@@ -17768,65 +18087,44 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
               }
             });
           },
-          pull: async (controller) => {
+          pull(controller) {
             if (streamClosed) return;
             if (readPromise) return readPromise;
-            armIdleTimer();
-            readPromise = (async () => {
-              try {
-                const { done, value } = await reader.read();
-                clearIdleTimer();
-                if (streamClosed || requestLifecycle.getAbortReason()) return;
-                if (done) {
-                  finalize();
-                  recordStreamLog();
-                  controller.close();
-                  return;
-                }
-                // 计时只覆盖 reader.read() 窗口。enqueue 之后若继续计时，客户端暂停或缓冲
-                // 超过阈值会被 stream_idle_timeout 误杀，日志还会记成上游 504。
-                controller.enqueue(value);
-              } catch (error) {
-                clearIdleTimer();
-                const abortReason = requestLifecycle.getAbortReason();
-                const normalizedError =
-                  abortReason === "stream_idle_timeout"
-                    ? createLifecycleAbortError(abortReason, `${idleTimeoutMs}ms`)
-                    : abortReason
-                      ? createLifecycleAbortError(abortReason)
-                      : error;
-                finalize();
-                if (abortReason === "client_aborted" || abortReason === "downstream_cancelled") {
-                  recordStreamLog({
-                    statusCode: 499,
-                    category: kernel.classifyProxyLogCategory(execution.requestTraits),
-                    errorDetail: abortReason,
-                  });
-                  try {
-                    controller.close();
-                  } catch {}
-                  return;
-                }
-                if (abortReason === "stream_idle_timeout")
-                  recordStreamLog({
-                    statusCode: 504,
-                    category: "error",
-                    errorDetail: `stream_idle_timeout_${idleTimeoutMs}ms`,
-                  });
-                else
-                  recordStreamLog({
-                    statusCode: 502,
-                    category: "error",
-                    errorDetail: error?.message || String(error),
-                  });
+            if (idleTimeoutMs > 0) {
+              reading = true;
+              readStartedAt = nowMs();
+              if (idleTimer === null) idleTimer = setTimeout(onIdleTimer, idleTimeoutMs);
+            }
+            const nextRead = reader.read().then(
+              ({ done, value }) => {
+                reading = false;
                 try {
-                  controller.error(normalizedError);
-                } catch {}
-              } finally {
-                readPromise = null;
-              }
-            })();
-            return readPromise;
+                  if (streamClosed || requestLifecycle.getAbortReason()) return;
+                  if (done) {
+                    finalize();
+                    recordStreamLog();
+                    controller.close();
+                    return;
+                  }
+                  // 计时只覆盖 reader.read() 窗口：reading 置 false 后，定时器即使到期也不会误杀下游暂停。
+                  controller.enqueue(value);
+                } catch (error) {
+                  handleReadError(controller, error);
+                } finally {
+                  readPromise = null;
+                }
+              },
+              (error) => {
+                reading = false;
+                try {
+                  handleReadError(controller, error);
+                } finally {
+                  readPromise = null;
+                }
+              },
+            );
+            readPromise = nextRead;
+            return nextRead;
           },
           cancel() {
             if (!streamClosed) requestLifecycle.abort("downstream_cancelled");
@@ -17861,8 +18159,12 @@ function defineProxyUpstreamFetchMethods(dependencies = {}, kernel = {}) {
           }, timeoutMs);
       }
       try {
+        const fetchTarget =
+          typeof options.finalUrlText === "string" && options.finalUrlText
+            ? options.finalUrlText
+            : finalUrl.toString();
         return {
-          response: await fetchRequest(finalUrl.toString(), fetchOptions),
+          response: await fetchRequest(fetchTarget, fetchOptions),
           finalUrl,
           releaseFetchController,
         };
@@ -17891,14 +18193,16 @@ function defineProxyUpstreamFetchMethods(dependencies = {}, kernel = {}) {
       options = {},
     ) {
       const shouldUseFastSegmentBuilder = options.useFastSegmentBuilder === true;
+      const finalUrlText = shouldUseFastSegmentBuilder
+        ? buildFastSegmentUpstreamUrlText(targetRecord, proxyPath, requestUrl?.search || "")
+        : "";
       const finalUrl = shouldUseFastSegmentBuilder
-        ? new URL(
-            buildFastSegmentUpstreamUrlText(targetRecord, proxyPath, requestUrl?.search || ""),
-          )
+        ? new URL(finalUrlText)
         : buildUpstreamProxyUrl(targetRecord, proxyPath);
       if (!shouldUseFastSegmentBuilder) finalUrl.search = requestUrl.search;
+      const fetchOptions = finalUrlText ? { ...options, finalUrlText } : options;
       return {
-        ...(await kernel.performFetchWithTimeout(finalUrl, buildFetchOptions, options)),
+        ...(await kernel.performFetchWithTimeout(finalUrl, buildFetchOptions, fetchOptions)),
         targetRecord,
       };
     },
@@ -17984,8 +18288,13 @@ function defineProxyUpstreamFetchMethods(dependencies = {}, kernel = {}) {
       // 其余 target 一律按“校验器不可比”处理。
       const entryTargetKey = buildTargetRecordKey(retryTargetRecords[0]);
       let lastTargetRecord = retryTargetRecords[0];
-      let lastFinalUrl = buildUpstreamProxyUrl(lastTargetRecord, state.proxyPath);
-      lastFinalUrl.search = state.requestUrl.search;
+      let lastFinalUrl = null;
+      const resolveLastFinalUrl = () => {
+        if (lastFinalUrl) return lastFinalUrl;
+        const fallbackUrl = buildUpstreamProxyUrl(lastTargetRecord, state.proxyPath);
+        fallbackUrl.search = state.requestUrl.search;
+        return fallbackUrl;
+      };
       const totalPasses = Math.max(
         1,
         clampIntegerConfig(state.maxExtraAttempts, DEFAULT_UPSTREAM_RETRY_ATTEMPTS, 0, 3) + 1,
@@ -18056,16 +18365,21 @@ function defineProxyUpstreamFetchMethods(dependencies = {}, kernel = {}) {
               lastTargetRecord = failoverUpstream.targetRecord || targetRecord;
               lastFinalUrl = failoverUpstream.finalUrl || lastFinalUrl;
               const failoverResponse = failoverUpstream.response;
-              if (failoverResponse.status === 101)
+              if (
+                failoverResponse.status === 101 ||
+                !state.retryableStatuses.has(failoverResponse.status)
+              ) {
+                try {
+                  response.body?.cancel?.();
+                } catch {}
+                try {
+                  upstream.releaseFetchController?.();
+                } catch {}
                 return {
                   ...failoverUpstream,
                   protocolFallbackRetry: state.protocolFallbackRetry === true,
                 };
-              if (!state.retryableStatuses.has(failoverResponse.status))
-                return {
-                  ...failoverUpstream,
-                  protocolFallbackRetry: state.protocolFallbackRetry === true,
-                };
+              }
             } else if (failoverRetry?.error) lastError = failoverRetry.error;
             try {
               response.body?.cancel?.();
@@ -18128,7 +18442,7 @@ function defineProxyUpstreamFetchMethods(dependencies = {}, kernel = {}) {
             const isLastPass = pass === totalPasses - 1;
             if (isLastTarget && isLastPass) {
               if (error && typeof error === "object") {
-                error.lastFinalUrl = lastFinalUrl;
+                error.lastFinalUrl = resolveLastFinalUrl();
                 error.lastTargetRecord = lastTargetRecord;
                 error.lastTargetBase = lastTargetRecord?.targetUrl || null;
               }
@@ -18137,7 +18451,7 @@ function defineProxyUpstreamFetchMethods(dependencies = {}, kernel = {}) {
           }
         }
       if (lastError && typeof lastError === "object") {
-        lastError.lastFinalUrl = lastFinalUrl;
+        lastError.lastFinalUrl = resolveLastFinalUrl();
         lastError.lastTargetRecord = lastTargetRecord;
         lastError.lastTargetBase = lastTargetRecord?.targetUrl || null;
       }
@@ -18187,6 +18501,8 @@ function defineProxyAccessLogMethods(dependencies = {}, kernel = {}) {
     buildOptionsResponse(execution) {
       const headers = new Headers(execution.dynamicCors);
       applySecurityHeaders(headers);
+      if (execution.request?.headers?.get?.("Access-Control-Request-Headers"))
+        mergeVaryHeader(headers, "Access-Control-Request-Headers");
       if (execution.finalOrigin !== "*") mergeVaryHeader(headers, "Origin");
       return new Response(null, { headers });
     },
@@ -18241,7 +18557,12 @@ async function fetchTmdbApiJson(
   const timeoutId = setTimeout(() => controller.abort(abortReason), timeoutMs);
   try {
     const response = await fetchRequest(targetUrl, { headers, signal: controller.signal });
-    if (!response.ok) return { ok: false, status: response.status, payload: null };
+    if (!response.ok) {
+      try {
+        response.body?.cancel?.();
+      } catch {}
+      return { ok: false, status: response.status, payload: null };
+    }
     const bodyResult = await readResponseTextWithLimit(response, REMOTE_JSON_RESPONSE_MAX_BYTES);
     if (bodyResult.exceeded) throw new Error("tmdb_response_too_large");
     const payload = bodyResult.text ? JSON.parse(bodyResult.text) : {};
@@ -18268,7 +18589,7 @@ function writeTmdbIsolateCache(cacheKey, entry, scope = null) {
 }
 async function resolveTmdbConversion(requestUrl, env = {}, config = {}) {
   const providerId = requestUrl?.searchParams?.get?.("AnyProviderIdEquals");
-  const tmdbMatch = providerId?.match(/tmdb\.(\d+)/i);
+  const tmdbMatch = providerId?.match(/(?:^|[,|])tmdb\.(\d+)(?:$|[,|])/i);
   if (!tmdbMatch) return null;
   const configReadToken = String(config?.tmdbApiReadToken || "").trim();
   const configApiKey = String(config?.tmdbApiV3Key || "").trim();
@@ -18333,50 +18654,46 @@ async function resolveTmdbConversion(requestUrl, env = {}, config = {}) {
     );
   // 并发命中同一个（语言, 类型, id）时只打一次 TMDB：缓存写入发生在 await 之后，
   // 没有单飞保护时一批同时到达的请求会各打一次，还各自扛满 5 秒超时。
-  const entry = await runSingleFlight(
-    buildSingleFlightKey(["tmdb", cacheKey]),
-    async () => {
-      try {
-        const result = await fetchTmdbApiJson(`/${mediaType}/${tmdbMatch[1]}`, {
-          readToken,
-          apiKey,
-          language,
-          timeoutMs: 5e3,
-          abortReason: "tmdb_timeout",
-        });
-        if (!result.ok) {
-          console.warn(`TMDB ${mediaType} lookup failed: ${result.status}`);
-          rememberLookupFailure();
-          return null;
-        }
-        const payload = result.payload;
-        const title = String(isMovie ? payload?.title || "" : payload?.name || "").trim();
-        const originalTitle = String(
-          isMovie ? payload?.original_title || "" : payload?.original_name || "",
-        ).trim();
-        const year = String(
-          isMovie ? payload?.release_date || "" : payload?.first_air_date || "",
-        ).slice(0, 4);
-        if (!title) {
-          rememberLookupFailure();
-          return null;
-        }
-        const resolved = {
-          title,
-          year,
-          fallbackTitle: originalTitle && originalTitle !== title ? originalTitle : "",
-          expiresAt: nowMs() + TMDB_LOOKUP_CACHE_TTL_MS,
-        };
-        writeTmdbIsolateCache(cacheKey, resolved, envExecutionState);
-        return resolved;
-      } catch (error) {
-        console.warn("TMDB request conversion failed:", error?.message || error);
+  const entry = await runSingleFlight(buildSingleFlightKey(["tmdb", cacheKey]), async () => {
+    try {
+      const result = await fetchTmdbApiJson(`/${mediaType}/${tmdbMatch[1]}`, {
+        readToken,
+        apiKey,
+        language,
+        timeoutMs: 5e3,
+        abortReason: "tmdb_timeout",
+      });
+      if (!result.ok) {
+        console.warn(`TMDB ${mediaType} lookup failed: ${result.status}`);
         rememberLookupFailure();
         return null;
       }
-    },
-    envExecutionState.SingleFlightTasks,
-  );
+      const payload = result.payload;
+      const title = String(isMovie ? payload?.title || "" : payload?.name || "").trim();
+      const originalTitle = String(
+        isMovie ? payload?.original_title || "" : payload?.original_name || "",
+      ).trim();
+      const year = String(
+        isMovie ? payload?.release_date || "" : payload?.first_air_date || "",
+      ).slice(0, 4);
+      if (!title) {
+        rememberLookupFailure();
+        return null;
+      }
+      const resolved = {
+        title,
+        year,
+        fallbackTitle: originalTitle && originalTitle !== title ? originalTitle : "",
+        expiresAt: nowMs() + TMDB_LOOKUP_CACHE_TTL_MS,
+      };
+      writeTmdbIsolateCache(cacheKey, resolved, envExecutionState);
+      return resolved;
+    } catch (error) {
+      console.warn("TMDB request conversion failed:", error?.message || error);
+      rememberLookupFailure();
+      return null;
+    }
+  });
   return entry ? buildResult(entry, "miss") : null;
 }
 async function convertTmdbRequestFromUrl(requestUrl, env = {}, config = {}) {
@@ -18386,22 +18703,6 @@ async function convertTmdbRequestFromUrl(requestUrl, env = {}, config = {}) {
 //#region worker/features/proxy/playback/execution-cache-methods.js
 function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
   const { CacheManager } = dependencies;
-  const playbackInfoStoresByEnvState = /* @__PURE__ */ new WeakMap();
-  const getPlaybackInfoCacheStore = (scope = null) => {
-    const envState = getExecutionBindingCacheState(scope);
-    let store = playbackInfoStoresByEnvState.get(envState);
-    if (!store) {
-      store = new PlaybackInfoCacheStore({
-        entries: envState.PlaybackInfoResponseCache,
-        now: nowMs,
-        maxEntries: Config.Defaults.PlaybackInfoCacheMax,
-        maxEntryBytes: DEFAULT_PLAYBACK_INFO_CACHE_ENTRY_MAX_BYTES,
-        maxTotalBytes: DEFAULT_PLAYBACK_INFO_CACHE_TOTAL_MAX_BYTES,
-      });
-      playbackInfoStoresByEnvState.set(envState, store);
-    }
-    return store;
-  };
   return {
     async prepareExecutionContext(request, node, path, name, key, env, ctx, options = {}) {
       const startTime = Date.now();
@@ -18410,7 +18711,7 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
       CacheManager.maybeCleanup(env);
       if (!node || !node.target)
         return {
-          invalidResponse: new Response("Invalid Node", {
+          invalidResponse: new Response(requestMethod === "HEAD" ? null : "Invalid Node", {
             status: 502,
             headers: applySecurityHeaders(new Headers()),
           }),
@@ -18468,10 +18769,13 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
       const playbackRelay = resolvePlaybackRelayRequest(rawProxyPath, rawRequestUrl);
       if (playbackRelay?.error)
         return {
-          invalidResponse: new Response("Invalid Playback Relay", {
-            status: 400,
-            headers: applySecurityHeaders(new Headers(dynamicCors)),
-          }),
+          invalidResponse: new Response(
+            requestMethod === "HEAD" ? null : "Invalid Playback Relay",
+            {
+              status: 400,
+              headers: applySecurityHeaders(new Headers(dynamicCors)),
+            },
+          ),
         };
       let requestUrl = rawRequestUrl;
       const proxyPath = playbackRelay?.visibleProxyPath || rawProxyPath;
@@ -18627,11 +18931,14 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
       const effectiveRealClientIpMode = resolveEffectiveNodeRealClientIpMode(node, currentConfig);
       const effectiveMediaAuthMode = resolveEffectiveNodeMediaAuthMode(node, currentConfig);
       const nodeDerivedCacheRevision =
-        String(options.nodeCacheRevision || "").trim() || buildNodeDerivedCacheRevision(name, node);
+        String(options.nodeCacheRevision || "").trim() ||
+        resolveNodeDerivedCacheRevision(name, node);
       // relay 目标由客户端指定，不能把外域响应写进节点的 metadata 缓存。
       const metadataCacheEligible = requestTraits.isMetadataCacheable && !playbackRelay;
       const metadataCacheIdentityPartition = metadataCacheEligible
-        ? await buildWorkerMetadataCacheIdentityPartition(request)
+        ? buildWorkerMetadataCacheIdentityPartition(request, {
+            isImage: requestTraits.isImage === true,
+          })
         : "";
       const metadataCachePolicyRevision = metadataCacheEligible
         ? buildWorkerMetadataCachePolicyRevision(proxyPath, {
@@ -18769,34 +19076,18 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
     buildPlaybackInfoAuthSignature(execution, transport = null) {
       const requestUrl = execution?.requestUrl instanceof URL ? execution.requestUrl : null;
       const headers = transport?.newHeaders || execution?.request?.headers || null;
-      const auth = extractMediaRedirectAuth(headers);
-      const cookieHeader = stripCookieHeaderNames(
-        getLooseHeaderValue(headers, "Cookie"),
-        INTERNAL_PROXY_COOKIE_NAMES,
-      );
-      return hashStableStringParts([
-        requestUrl
-          ? hashStableText(
-              requestUrl.searchParams.get("api_key") ||
-                requestUrl.searchParams.get("ApiKey") ||
-                requestUrl.searchParams.get("X-Emby-Token") ||
-                requestUrl.searchParams.get("X-MediaBrowser-Token") ||
-                "",
-            )
-          : "",
-        auth?.token ? hashStableText(auth.token) : "",
-        auth?.deviceId ? hashStableText(auth.deviceId) : "",
-        getLooseHeaderValue(headers, "Authorization")
-          ? hashStableText(getLooseHeaderValue(headers, "Authorization"))
-          : "",
-        getLooseHeaderValue(headers, "X-Emby-Authorization")
-          ? hashStableText(getLooseHeaderValue(headers, "X-Emby-Authorization"))
-          : "",
-        getLooseHeaderValue(headers, "X-MediaBrowser-Authorization")
-          ? hashStableText(getLooseHeaderValue(headers, "X-MediaBrowser-Authorization"))
-          : "",
-        cookieHeader ? hashStableText(cookieHeader) : "",
-      ]);
+      const canReuseRequest =
+        execution?.request instanceof Request &&
+        (!transport?.newHeaders || transport.newHeaders === execution.request.headers) &&
+        (!requestUrl || execution.request.url === requestUrl.toString());
+      const identityRequest = canReuseRequest
+        ? execution.request
+        : requestUrl && headers
+          ? new Request(requestUrl.toString(), { headers })
+          : execution?.request || requestUrl?.toString() || "";
+      const identity = identityRequest ? collectWorkerMetadataCacheIdentity(identityRequest) : null;
+      const serialized = JSON.stringify(identity || { queryEntries: [], headerEntries: [] });
+      return `${hashStableText64(serialized)}:${serialized.length}`;
     },
     buildPlaybackInfoCacheKey(execution, transport = null) {
       if (execution?.requestTraits?.isPlaybackInfoRequest !== true) return "";
@@ -18822,13 +19113,16 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
         transport?.preparedBodyMode === "buffered"
           ? String(transport?.preparedBodyText || decodeBufferedBodyText(transport?.preparedBody))
           : "";
-      const cacheKey = `playback-info:${hashStableStringParts([
+      const normalizedSearch = execution?.requestUrl?.search
+        ? normalizeWorkerCacheUrl(execution.requestUrl).search
+        : "";
+      const cacheKey = `playback-info:${JSON.stringify([
         String(execution?.nodeName || "").trim(),
         String(execution?.nodeDerivedCacheRevision || "").trim(),
         requestMethod,
         String(execution?.proxyPath || "").trim(),
-        String(execution?.requestUrl?.search || "").trim(),
-        bodyText ? hashStableText(bodyText) : "",
+        normalizedSearch,
+        bodyText ? `${hashStableText64(bodyText)}:${bodyText.length}` : "",
         kernel.buildPlaybackInfoAuthSignature(execution, transport),
         normalizeDefaultPlaybackInfoMode(execution?.effectivePlaybackInfoMode),
         String(execution?.playbackInfoRewriteUrlMode || "relative"),
@@ -19064,6 +19358,25 @@ function definePlaybackSessionControlMethods(dependencies = {}, kernel = {}) {
       const sessionIdentityFingerprint = hashPlaybackSessionFingerprint(
         `${nodeName}|${sessionIdentity}`,
       );
+      const rawIsPaused = (() => {
+        const fromQuery = getCaseInsensitivePayloadValue(parsedPayload.query, ["IsPaused"]);
+        if (fromQuery !== void 0 && fromQuery !== null && String(fromQuery).trim() !== "")
+          return fromQuery;
+        return getCaseInsensitivePayloadValue(parsedPayload.body, ["IsPaused"]);
+      })();
+      let isPaused = null;
+      if (typeof rawIsPaused === "boolean") isPaused = rawIsPaused;
+      else if (rawIsPaused !== void 0 && rawIsPaused !== null) {
+        const normalizedPaused = String(rawIsPaused).trim().toLowerCase();
+        if (normalizedPaused === "true" || normalizedPaused === "1") isPaused = true;
+        else if (normalizedPaused === "false" || normalizedPaused === "0") isPaused = false;
+      }
+      const rawPositionTicks = pickValue(["PositionTicks"]);
+      const parsedPositionTicks = rawPositionTicks !== "" ? Number(rawPositionTicks) : NaN;
+      const positionTicks =
+        Number.isFinite(parsedPositionTicks) && parsedPositionTicks >= 0
+          ? parsedPositionTicks
+          : null;
       return {
         sessionKey: `${nodeName}|${sessionKey}`,
         sessionIdentityFingerprint,
@@ -19073,6 +19386,8 @@ function definePlaybackSessionControlMethods(dependencies = {}, kernel = {}) {
         sessionStrength,
         hasPlaySessionId: !!playSessionId,
         itemId,
+        isPaused,
+        positionTicks,
         parseError: parsedPayload.parseError === true,
       };
     },
@@ -19080,28 +19395,24 @@ function definePlaybackSessionControlMethods(dependencies = {}, kernel = {}) {
 }
 //#endregion
 //#region worker/features/proxy/playback/progress-relay-methods.js
-function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
-  const playbackRelayEntryEnvStates = /* @__PURE__ */ new WeakMap();
+var PLAYBACK_PROGRESS_TICKS_PER_MS = 1e4;
+var PLAYBACK_PROGRESS_SEEK_BACKWARD_TICKS = 5e3 * PLAYBACK_PROGRESS_TICKS_PER_MS;
+var PLAYBACK_PROGRESS_SEEK_FORWARD_SLACK_TICKS = 15e3 * PLAYBACK_PROGRESS_TICKS_PER_MS;
+function definePlaybackProgressRelayMethods(_dependencies = {}, kernel = {}) {
   return {
-    buildPlaybackProgressRelayEntry(intervalMs = 0, waitUntilCtx = null, scope = null) {
-      const entry = {
+    buildPlaybackProgressRelayEntry(intervalMs = 0) {
+      return {
         lastForwardAt: 0,
         lastTouchedAt: nowMs(),
         intervalMs: Math.max(0, Number(intervalMs) || 0),
-        waitUntilCtx: waitUntilCtx || null,
         nodeName: "",
         nodeRevision: "",
-        pendingSnapshot: null,
-        scheduledFlushAt: 0,
-        scheduledPromise: null,
-        cancelScheduledDelay: null,
-        activeFlushPromise: null,
+        lastIsPaused: null,
+        lastPositionTicks: null,
         terminalState: "",
         terminalAt: 0,
         terminalTombstoneUntil: 0,
       };
-      if (scope) playbackRelayEntryEnvStates.set(entry, getExecutionBindingCacheState(scope));
-      return entry;
     },
     getPlaybackProgressRelayTerminalTtlMs(intervalMs = 0) {
       return Math.max(600 * 1e3, Math.max(1, Number(intervalMs) || 0) * 20);
@@ -19121,35 +19432,21 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       const relayMap = envState.PlaybackProgressRelay;
       if (!(relayMap instanceof Map) || !sessionKey) return null;
       const intervalMs = Math.max(0, Number(execution?.videoProgressForwardIntervalSec) || 0) * 1e3;
-      const entry =
-        relayMap.get(sessionKey) ||
-        kernel.buildPlaybackProgressRelayEntry(intervalMs, execution?.ctx || null, envState);
-      playbackRelayEntryEnvStates.set(entry, envState);
+      const entry = relayMap.get(sessionKey) || kernel.buildPlaybackProgressRelayEntry(intervalMs);
       const stoppedAt = nowMs();
       entry.intervalMs = intervalMs > 0 ? intervalMs : Math.max(0, Number(entry.intervalMs) || 0);
-      entry.waitUntilCtx = execution?.ctx || entry.waitUntilCtx || null;
       entry.nodeName = String(execution?.nodeName || entry.nodeName || "")
         .trim()
         .toLowerCase();
       entry.nodeRevision = String(
         execution?.nodeDerivedCacheRevision || entry.nodeRevision || "",
       ).trim();
-      try {
-        entry.cancelScheduledDelay?.();
-      } catch {}
-      entry.cancelScheduledDelay = null;
-      entry.scheduledPromise = null;
-      entry.pendingSnapshot = null;
-      entry.scheduledFlushAt = 0;
       entry.terminalState = "stopped";
       entry.terminalAt = stoppedAt;
       entry.terminalTombstoneUntil =
         stoppedAt + kernel.getPlaybackProgressRelayTerminalTtlMs(entry.intervalMs);
       entry.lastTouchedAt = stoppedAt;
-      if (!setBoundedPlaybackProgressRelayEntry(sessionKey, entry, envState)) {
-        releasePlaybackProgressRelayEntry(entry);
-        return null;
-      }
+      if (!setBoundedPlaybackProgressRelayEntry(sessionKey, entry, envState)) return null;
       return entry;
     },
     cleanupPlaybackProgressRelay(now = nowMs(), scope = null) {
@@ -19162,201 +19459,20 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       );
       for (const [sessionKey, entry] of relayMap) {
         const touchedAt = Number(entry?.lastTouchedAt || entry?.lastForwardAt || 0) || 0;
-        const hasPending = !!entry?.pendingSnapshot || !!entry?.activeFlushPromise;
         const terminalTombstoneUntil = Number(entry?.terminalTombstoneUntil || 0) || 0;
         if (terminalTombstoneUntil > 0) {
-          if (!hasPending && terminalTombstoneUntil <= now)
-            deletePlaybackProgressRelayEntry(sessionKey, envState);
+          if (terminalTombstoneUntil <= now) deletePlaybackProgressRelayEntry(sessionKey, envState);
           continue;
         }
-        if (!hasPending && touchedAt > 0 && touchedAt + staleWindowMs <= now)
+        if (touchedAt > 0 && touchedAt + staleWindowMs <= now)
           deletePlaybackProgressRelayEntry(sessionKey, envState);
       }
       const maxEntries = Math.max(1, Number(Config.Defaults.VideoProgressForwardSessionMax) || 1);
       while (relayMap.size > maxEntries) {
-        let oldestKey = "";
-        for (const [candidateKey, candidate] of relayMap)
-          if (!candidate?.activeFlushPromise) {
-            oldestKey = candidateKey;
-            break;
-          }
-        if (!oldestKey) break;
+        const oldestKey = relayMap.keys().next().value;
+        if (oldestKey === void 0) break;
         deletePlaybackProgressRelayEntry(oldestKey, envState);
       }
-    },
-    buildPlaybackProgressSnapshot(execution, transport, buildFetchOptions, targetRecord) {
-      if (
-        !execution ||
-        !transport ||
-        typeof buildFetchOptions !== "function" ||
-        !isTargetRecord(targetRecord)
-      )
-        return null;
-      if (
-        (transport.preparedBodyMode === "buffered"
-          ? Number(transport.preparedBody?.byteLength) || 0
-          : 0) > DEFAULT_VIDEO_PROGRESS_SNAPSHOT_MAX_BYTES
-      )
-        return null;
-      const preparedBody =
-        transport.preparedBodyMode === "buffered" && transport.preparedBody
-          ? transport.preparedBody.slice(0)
-          : transport.preparedBody;
-      return {
-        ctx: execution.ctx,
-        nodeName: String(execution.nodeName || "")
-          .trim()
-          .toLowerCase(),
-        nodeRevision: String(execution.nodeDerivedCacheRevision || "").trim(),
-        targetRecord,
-        proxyPath: String(execution.proxyPath || "/"),
-        requestUrl: new URL(execution.requestUrl.toString()),
-        buildFetchOptions,
-        requestMethod: String(execution.request?.method || "POST").toUpperCase(),
-        preparedBodyMode: transport.preparedBodyMode,
-        preparedBody,
-        upstreamTimeoutMs: execution.upstreamTimeoutMs,
-      };
-    },
-    schedulePlaybackProgressRelayFlush(sessionKey, entry, scope = null) {
-      if (
-        !entry?.pendingSnapshot ||
-        entry?.scheduledFlushAt > 0 ||
-        kernel.isPlaybackProgressRelayTerminal(entry)
-      )
-        return;
-      const envState = getExecutionBindingCacheState(
-        scope || playbackRelayEntryEnvStates.get(entry) || null,
-      );
-      playbackRelayEntryEnvStates.set(entry, envState);
-      const intervalMs = Math.max(0, Number(entry.intervalMs) || 0);
-      if (intervalMs <= 0) return;
-      const dueAt = Math.max(nowMs(), Number(entry.lastForwardAt) || 0) + intervalMs;
-      entry.scheduledFlushAt = dueAt;
-      entry.lastTouchedAt = nowMs();
-      const delay = createCancelableDelay(Math.max(0, dueAt - nowMs()));
-      const waitPromise = (async () => {
-        if (!(await delay.promise)) return;
-        const currentEntry = envState.PlaybackProgressRelay.get(sessionKey);
-        if (
-          !currentEntry ||
-          currentEntry !== entry ||
-          Number(currentEntry.scheduledFlushAt) !== dueAt
-        )
-          return;
-        currentEntry.scheduledFlushAt = 0;
-        await kernel.flushPlaybackProgressRelayEntry(sessionKey, {
-          background: true,
-          attachToCtx: false,
-          scope: envState,
-        });
-      })().finally(() => {
-        if (entry.scheduledPromise !== waitPromise) return;
-        entry.scheduledPromise = null;
-        entry.cancelScheduledDelay = null;
-      });
-      entry.scheduledPromise = waitPromise;
-      entry.cancelScheduledDelay = delay.cancel;
-      const waitUntilCtx = entry.waitUntilCtx || entry.pendingSnapshot?.ctx || null;
-      if (waitUntilCtx?.waitUntil) waitUntilCtx.waitUntil(waitPromise);
-    },
-    async forwardPlaybackProgressSnapshot(snapshot) {
-      if (!snapshot) return null;
-      const upstream = await kernel.performUpstreamFetch(
-        snapshot.targetRecord,
-        snapshot.proxyPath,
-        snapshot.requestUrl,
-        snapshot.buildFetchOptions,
-        {
-          method: snapshot.requestMethod,
-          bodyMode: snapshot.preparedBodyMode,
-          body: snapshot.preparedBody,
-          timeoutMs: snapshot.upstreamTimeoutMs,
-        },
-      );
-      try {
-        try {
-          await upstream.response.body?.cancel?.();
-        } catch {}
-      } finally {
-        try {
-          upstream.releaseFetchController?.();
-        } catch {}
-      }
-      return upstream.response;
-    },
-    async flushPlaybackProgressRelayEntry(sessionKey, options = {}) {
-      const envState = getExecutionBindingCacheState(options.scope || null);
-      const relayMap = envState.PlaybackProgressRelay;
-      const entry = relayMap.get(sessionKey);
-      if (!entry) return false;
-      if (kernel.isPlaybackProgressRelayTerminal(entry)) return false;
-      if (entry.activeFlushPromise) {
-        if (options.background === true) return false;
-        try {
-          await entry.activeFlushPromise;
-        } catch {}
-      }
-      if (!entry.pendingSnapshot) return false;
-      const snapshot = entry.pendingSnapshot;
-      entry.pendingSnapshot = null;
-      try {
-        entry.cancelScheduledDelay?.();
-      } catch {}
-      entry.cancelScheduledDelay = null;
-      entry.scheduledPromise = null;
-      entry.scheduledFlushAt = 0;
-      entry.lastForwardAt = nowMs();
-      entry.lastTouchedAt = entry.lastForwardAt;
-      const flushPromise = (async () => {
-        try {
-          await kernel.forwardPlaybackProgressSnapshot(snapshot);
-          return true;
-        } catch {
-          const currentEntry = relayMap.get(sessionKey);
-          if (currentEntry && currentEntry === entry && !currentEntry.pendingSnapshot) {
-            currentEntry.pendingSnapshot = snapshot;
-            currentEntry.lastForwardAt = nowMs();
-            currentEntry.lastTouchedAt = currentEntry.lastForwardAt;
-          }
-          return false;
-        } finally {
-          const currentEntry = relayMap.get(sessionKey);
-          if (currentEntry && currentEntry === entry) {
-            currentEntry.activeFlushPromise = null;
-            currentEntry.lastTouchedAt = nowMs();
-            if (currentEntry.pendingSnapshot)
-              kernel.schedulePlaybackProgressRelayFlush(sessionKey, currentEntry, envState);
-          }
-        }
-      })();
-      entry.activeFlushPromise = flushPromise;
-      if (options.attachToCtx === true && entry.waitUntilCtx?.waitUntil)
-        entry.waitUntilCtx.waitUntil(flushPromise);
-      return (await flushPromise) === true;
-    },
-    async flushPlaybackProgressBeforeStopped(execution) {
-      const sessionKey = String(execution?.progressForwardSessionKey || "").trim();
-      if (!sessionKey) return false;
-      const envState = getExecutionBindingCacheState(execution?.envState || execution?.env || null);
-      const entry = envState.PlaybackProgressRelay.get(sessionKey);
-      if (!entry) return false;
-      if (entry.activeFlushPromise)
-        try {
-          await entry.activeFlushPromise;
-        } catch {}
-      if (!entry.pendingSnapshot) return false;
-      try {
-        entry.cancelScheduledDelay?.();
-      } catch {}
-      entry.cancelScheduledDelay = null;
-      entry.scheduledPromise = null;
-      entry.scheduledFlushAt = 0;
-      return await kernel.flushPlaybackProgressRelayEntry(sessionKey, {
-        background: false,
-        attachToCtx: false,
-        scope: envState,
-      });
     },
     buildPlaybackProgressThrottleResponse(execution) {
       const responseHeaders = kernel.buildEdgeResponseHeaders(execution.finalOrigin);
@@ -19394,16 +19510,12 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
     async maybeHandlePlaybackProgressRelay(
       execution,
       transport,
-      buildFetchOptions,
+      _buildFetchOptions,
       targetRecords = [],
     ) {
       if (execution?.requestTraits?.isPlaybackSessionControlRequest !== true) return null;
       const intervalSec = Math.max(0, Number(execution?.videoProgressForwardIntervalSec) || 0);
-      if (
-        execution?.videoProgressForwardEnabled !== true ||
-        intervalSec <= 0 ||
-        !execution?.ctx?.waitUntil
-      ) {
+      if (execution?.videoProgressForwardEnabled !== true || intervalSec <= 0) {
         execution.progressForwardMode = "pass_through";
         return null;
       }
@@ -19418,30 +19530,12 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       const relayMap = envState.PlaybackProgressRelay;
       if (execution.requestTraits.isPlaybackStartedRequest === true) {
         execution.progressForwardMode = "started_passthrough";
-        if (execution.progressForwardSessionKey) {
-          await kernel.flushPlaybackProgressBeforeStopped(execution);
-          const entry = relayMap.get(execution.progressForwardSessionKey);
-          if (entry?.pendingSnapshot) {
-            entry.terminalState = "";
-            entry.terminalAt = 0;
-            entry.terminalTombstoneUntil = 0;
-            kernel.schedulePlaybackProgressRelayFlush(
-              execution.progressForwardSessionKey,
-              entry,
-              envState,
-            );
-          } else deletePlaybackProgressRelayEntry(execution.progressForwardSessionKey, envState);
-        }
+        if (execution.progressForwardSessionKey)
+          deletePlaybackProgressRelayEntry(execution.progressForwardSessionKey, envState);
         return null;
       }
       if (execution.requestTraits.isPlaybackStoppedRequest === true) {
-        const flushed = await kernel.flushPlaybackProgressBeforeStopped(execution);
-        const entry = relayMap.get(execution.progressForwardSessionKey);
-        if (entry?.pendingSnapshot) {
-          execution.progressForwardMode = "stopped_flush_retry";
-          return null;
-        }
-        execution.progressForwardMode = flushed ? "flush_before_stopped" : "stopped_passthrough";
+        execution.progressForwardMode = "stopped_passthrough";
         if (execution.progressForwardSessionKey) {
           if (execution.progressForwardHasPlaySessionId)
             kernel.markPlaybackProgressRelayStopped(execution.progressForwardSessionKey, execution);
@@ -19455,28 +19549,13 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
         execution.progressForwardMode = "pass_through";
         return null;
       }
-      if (
-        execution.requestMethod !== "GET" &&
-        execution.requestMethod !== "HEAD" &&
-        transport?.preparedBodyMode !== "buffered"
-      ) {
-        execution.progressForwardMode = "unbuffered_bypass";
-        return null;
-      }
       kernel.cleanupPlaybackProgressRelay(nowMs(), envState);
       const sessionKey =
         execution.progressForwardSessionKey ||
         `fallback:${execution.clientIp}:${execution.proxyPath}`;
-      let relayEntry = relayMap.get(sessionKey);
-      if (!relayEntry)
-        relayEntry = kernel.buildPlaybackProgressRelayEntry(
-          intervalSec * 1e3,
-          execution.ctx,
-          envState,
-        );
-      else playbackRelayEntryEnvStates.set(relayEntry, envState);
+      const relayEntry =
+        relayMap.get(sessionKey) || kernel.buildPlaybackProgressRelayEntry(intervalSec * 1e3);
       relayEntry.intervalMs = intervalSec * 1e3;
-      relayEntry.waitUntilCtx = execution.ctx;
       relayEntry.nodeName = String(execution.nodeName || "")
         .trim()
         .toLowerCase();
@@ -19491,35 +19570,43 @@ function definePlaybackProgressRelayMethods(dependencies = {}, kernel = {}) {
       relayEntry.terminalAt = 0;
       relayEntry.terminalTombstoneUntil = 0;
       if (!setBoundedPlaybackProgressRelayEntry(sessionKey, relayEntry, envState)) {
-        releasePlaybackProgressRelayEntry(relayEntry);
         execution.progressForwardMode = "capacity_bypass";
         return null;
       }
+      const nextIsPaused = typeof sessionInfo.isPaused === "boolean" ? sessionInfo.isPaused : null;
+      const nextPositionTicks =
+        typeof sessionInfo.positionTicks === "number" && Number.isFinite(sessionInfo.positionTicks)
+          ? sessionInfo.positionTicks
+          : null;
+      const isPauseTransition =
+        nextIsPaused !== null &&
+        relayEntry.lastIsPaused !== null &&
+        nextIsPaused !== relayEntry.lastIsPaused;
+      let isSeekJump = false;
       if (
-        !(relayEntry.lastForwardAt > 0 && now - relayEntry.lastForwardAt < relayEntry.intervalMs) &&
-        !relayEntry.activeFlushPromise &&
-        !relayEntry.pendingSnapshot
+        relayEntry.lastForwardAt > 0 &&
+        relayEntry.lastPositionTicks !== null &&
+        nextPositionTicks !== null
       ) {
-        relayEntry.pendingSnapshot = null;
-        relayEntry.scheduledFlushAt = 0;
+        const elapsedMs = Math.max(0, now - relayEntry.lastForwardAt);
+        const deltaTicks = nextPositionTicks - relayEntry.lastPositionTicks;
+        const maxExpectedForwardTicks =
+          elapsedMs * PLAYBACK_PROGRESS_TICKS_PER_MS * 2 +
+          PLAYBACK_PROGRESS_SEEK_FORWARD_SLACK_TICKS;
+        isSeekJump =
+          deltaTicks < -PLAYBACK_PROGRESS_SEEK_BACKWARD_TICKS ||
+          deltaTicks > maxExpectedForwardTicks;
+      }
+      const intervalElapsed =
+        !(relayEntry.lastForwardAt > 0) || now - relayEntry.lastForwardAt >= relayEntry.intervalMs;
+      if (intervalElapsed || isPauseTransition || isSeekJump) {
         relayEntry.lastForwardAt = now;
+        if (nextIsPaused !== null) relayEntry.lastIsPaused = nextIsPaused;
+        if (nextPositionTicks !== null) relayEntry.lastPositionTicks = nextPositionTicks;
         execution.progressForwardMode = "forward_now";
         return null;
       }
-      const snapshot = kernel.buildPlaybackProgressSnapshot(
-        execution,
-        transport,
-        buildFetchOptions,
-        targetRecord,
-      );
-      if (!snapshot) {
-        execution.progressForwardMode = "snapshot_bypass";
-        return null;
-      }
-      relayEntry.pendingSnapshot = snapshot;
-      relayEntry.lastTouchedAt = now;
       execution.progressForwardMode = "throttled_204";
-      kernel.schedulePlaybackProgressRelayFlush(sessionKey, relayEntry, envState);
       return kernel.buildPlaybackProgressThrottleResponse(execution);
     },
   };
@@ -19574,6 +19661,7 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
         "Cache-Control": "no-store",
         ...extra,
       });
+      if (finalOrigin !== "*") mergeVaryHeader(headers, "Origin");
       applySecurityHeaders(headers);
       return headers;
     },
@@ -19586,10 +19674,20 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
       const isStaticFile = STATIC_ASSET_EXTENSION_REGEX.test(proxyPath);
       const isSubtitle = SUBTITLE_EXTENSION_REGEX.test(proxyPath);
       const isManifest = STREAM_MANIFEST_EXTENSION_REGEX.test(proxyPath);
+      const hasQueryFlagTrue = (targetKey) => {
+        for (const [paramKey, paramValue] of requestUrl.searchParams.entries()) {
+          if (paramKey.toLowerCase() === targetKey && paramValue.toLowerCase() === "true")
+            return true;
+        }
+        return false;
+      };
       const hasSegmentExtension = STREAM_SEGMENT_EXTENSION_REGEX.test(proxyPath);
+      const isFmp4SegmentPath =
+        /\.(?:mp4|fmp4|cmfv|cmfa)$/i.test(proxyPath) && /\/(?:hls\d*|dash)\//i.test(proxyPath);
       const isExplicitSegmentPath =
-        hasSegmentExtension &&
-        /\/(?:hls\d*|dash|stream(?:\.[^/]+)?|universal(?:\.[^/]+)?)\//i.test(proxyPath);
+        isFmp4SegmentPath ||
+        (hasSegmentExtension &&
+          /\/(?:hls\d*|dash|stream(?:\.[^/]+)?|universal(?:\.[^/]+)?)\//i.test(proxyPath));
       const isWholeMediaStreamRoute =
         !isExplicitSegmentPath &&
         (/\/videos\/[^/]+\/(?:stream|original|download|file)(?:\.[^/]+)?\/?$/i.test(proxyPath) ||
@@ -19598,11 +19696,13 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
           ) ||
           /\/items\/[^/]+\/download(?:\/[^/]+)?\/?$/i.test(proxyPath) ||
           /\/api\/stream\/[^/]+\/?$/i.test(proxyPath) ||
-          requestUrl.searchParams.get("Static") === "true" ||
-          requestUrl.searchParams.get("Download") === "true");
-      const isSegment = hasSegmentExtension && !isWholeMediaStreamRoute;
+          /\/emya\/video\/?$/i.test(proxyPath) ||
+          hasQueryFlagTrue("static") ||
+          hasQueryFlagTrue("download"));
+      const isSegment = (hasSegmentExtension || isFmp4SegmentPath) && !isWholeMediaStreamRoute;
       const isSmartStrmMedia = isSmartStrmMediaProxyPath(proxyPath);
-      const isWsUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+      const isWsUpgrade =
+        requestMethod === "GET" && request.headers.get("Upgrade")?.toLowerCase() === "websocket";
       const isPlaybackInfoRequest = isPlaybackInfoPath(proxyPath);
       const isPlaybackProgressRequest = isPlaybackSessionProgressPath(proxyPath);
       const isPlaybackStoppedRequest = isPlaybackSessionStoppedPath(proxyPath);
@@ -19863,10 +19963,11 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
         },
       );
     },
-    evaluateFirewall(currentConfig, clientIp, country, finalOrigin) {
+    evaluateFirewall(currentConfig, clientIp, country, finalOrigin, requestMethod = "GET") {
       const accessRules = buildProxyAccessRuleProfile(currentConfig);
-      if (accessRules.ipBlacklist.has(clientIp))
-        return new Response("Forbidden by IP Firewall", {
+      const isHead = requestMethod === "HEAD";
+      if (accessRules.ipBlacklist.has(normalizeIpForLookup(clientIp)))
+        return new Response(isHead ? null : "Forbidden by IP Firewall", {
           status: 403,
           headers: kernel.buildEdgeResponseHeaders(finalOrigin),
         });
@@ -19874,7 +19975,7 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
         (accessRules.geoAllowlist.size > 0 && !accessRules.geoAllowlist.has(country)) ||
         (accessRules.geoBlocklist.size > 0 && accessRules.geoBlocklist.has(country))
       )
-        return new Response("Forbidden by Geo Firewall", {
+        return new Response(isHead ? null : "Forbidden by Geo Firewall", {
           status: 403,
           headers: kernel.buildEdgeResponseHeaders(finalOrigin),
         });
@@ -19888,12 +19989,15 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
       finalOrigin,
       scope = null,
       forceRateLimit = false,
+      requestMethod = "GET",
     ) {
       const rpmLimit = parseInt(currentConfig.rateLimitRpm) || 0;
       if (
         !(
           rpmLimit > 0 &&
-          (requestTraits.isPlaybackCriticalRequest !== true || forceRateLimit === true)
+          (requestTraits.isPlaybackCriticalRequest !== true ||
+            requestTraits.isPlaybackInfoRequest === true ||
+            forceRateLimit === true)
         )
       )
         return null;
@@ -19906,11 +20010,15 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
         };
       rlData.count += 1;
       setBoundedMapEntry(rateLimitCache, clientIp, rlData, Config.Defaults.RateLimitCacheMax);
-      if (rlData.count > rpmLimit)
-        return new Response("Rate Limit Exceeded", {
+      if (rlData.count > rpmLimit) {
+        const retryAfterSec = Math.max(1, Math.ceil((rlData.resetAt - startTime) / 1e3));
+        return new Response(requestMethod === "HEAD" ? null : "Rate Limit Exceeded", {
           status: 429,
-          headers: kernel.buildEdgeResponseHeaders(finalOrigin),
+          headers: kernel.buildEdgeResponseHeaders(finalOrigin, {
+            "Retry-After": String(retryAfterSec),
+          }),
         });
+      }
       return null;
     },
     parseTargetRecords(node, finalOrigin, options = {}) {
@@ -19936,10 +20044,13 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
       if (!targetRecords.length)
         return {
           targetRecords,
-          invalidResponse: new Response("Invalid Node Target", {
-            status: 502,
-            headers: kernel.buildEdgeResponseHeaders(finalOrigin),
-          }),
+          invalidResponse: new Response(
+            options.requestMethod === "HEAD" ? null : "Invalid Node Target",
+            {
+              status: 502,
+              headers: kernel.buildEdgeResponseHeaders(finalOrigin),
+            },
+          ),
         };
       return {
         targetRecords,
@@ -20927,11 +21038,12 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
       requestUrl,
       clientIp,
       requestTraits,
-      forceH1,
+      _forceH1,
       targetRecords,
       options = {},
     ) {
       const newHeaders = buildMutableHeadersFromLoose(request.headers);
+      stripConnectionHopByHopHeaders(newHeaders);
       DROP_REQUEST_HEADER_SET.forEach((h) => newHeaders.delete(h));
       const adminCustomHeaders = /* @__PURE__ */ new Set();
       let adminCustomCookie = null;
@@ -20939,9 +21051,15 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
         for (const [hKey, hVal] of Object.entries(node.headers)) {
           const lowerKey = String(hKey).toLowerCase();
           if (DROP_REQUEST_HEADER_SET.has(lowerKey)) continue;
+          if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(String(hKey))) continue;
+          const safeVal = String(hVal ?? "");
+          if (/[^\t\x20-\x7e\x80-\xff]/.test(safeVal)) continue;
           adminCustomHeaders.add(lowerKey);
-          if (lowerKey === "cookie") adminCustomCookie = String(hVal);
-          else newHeaders.set(hKey, String(hVal));
+          if (lowerKey === "cookie") adminCustomCookie = safeVal;
+          else
+            try {
+              newHeaders.set(hKey, safeVal);
+            } catch {}
         }
       const mergedCookie = mergeAndSanitizeCookieHeaders(
         newHeaders.get("Cookie"),
@@ -20964,16 +21082,21 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
       const realClientIpHeaderMode = getRealClientIpHeaderMode(
         options.effectiveRealClientIpMode || node.realClientIpMode,
       );
-      // disable 与仅保留 X-Real-IP 都必须剥离 CF-* 及常见代理来源头，避免只删了 X-Forwarded-For 仍泄露大陆来源头。
+      // disable 与仅保留 X-Real-IP 剥离 CF-* 及常见代理来源头；默认 full 模式也剥离非 CF 代理 IP 头防止客户端伪造。
       if (realClientIpHeaderMode === "none" || realClientIpHeaderMode === "real-ip-only")
         DROP_REAL_CLIENT_IP_DISABLE_HEADER_SET.forEach((h) => newHeaders.delete(h));
+      else if (realClientIpHeaderMode === "full")
+        DROP_REAL_CLIENT_IP_DISABLE_HEADER_SET.forEach((h) => {
+          if (!h.startsWith("cf-") && h !== "cdn-loop" && !adminCustomHeaders.has(h))
+            newHeaders.delete(h);
+        });
       if (realClientIpHeaderMode === "full" || realClientIpHeaderMode === "real-ip-only")
         newHeaders.set("X-Real-IP", clientIp);
       if (realClientIpHeaderMode === "full") newHeaders.set("X-Forwarded-For", clientIp);
       if (requestTraits.isWsUpgrade) {
         newHeaders.set("Upgrade", "websocket");
         newHeaders.set("Connection", "Upgrade");
-      } else if (forceH1) newHeaders.set("Connection", "keep-alive");
+      }
       if (
         (requestTraits.isBigStream ||
           requestTraits.isSmartStrmMedia ||
@@ -21063,10 +21186,16 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
       options = {},
     ) {
       const modifiedHeaders = new Headers(response.headers);
+      const preserveUpgrade = response.status === 101;
+      stripConnectionHopByHopHeaders(modifiedHeaders, { preserveUpgrade });
       DROP_RESPONSE_HEADER_SET.forEach((h) => modifiedHeaders.delete(h));
-      // 101 是握手响应：Connection 属于握手的一部分，逐跳头清理不能把它剔掉。
-      if (response.status === 101 && response.headers.has("Connection"))
-        modifiedHeaders.set("Connection", response.headers.get("Connection"));
+      if (!preserveUpgrade) modifiedHeaders.delete("upgrade");
+      // 101 是握手响应：仅在原响应携带 Connection/Upgrade 时归一化为 Connection: Upgrade，避免残留已被剔除的逐跳头名。
+      if (
+        preserveUpgrade &&
+        (response.headers.has("Connection") || response.headers.has("Upgrade"))
+      )
+        modifiedHeaders.set("Connection", "Upgrade");
       modifiedHeaders.set("Access-Control-Allow-Origin", finalOrigin);
       if (dynamicCors && dynamicCors["Access-Control-Expose-Headers"])
         modifiedHeaders.set(
@@ -21088,7 +21217,6 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
           dynamicCors["Access-Control-Allow-Headers"],
         );
       if (finalOrigin !== "*") mergeVaryHeader(modifiedHeaders, "Origin");
-      if (!options.enableH3 || options.forceH1) modifiedHeaders.delete("Alt-Svc");
       const imageCacheMaxAge = clampIntegerConfig(
         options.imageCacheMaxAge,
         DEFAULT_IMAGE_CACHE_TTL_DAYS * 86400,
@@ -21096,6 +21224,11 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
         365 * 86400,
       );
       const shortImageNotFound = kernel.isCacheableImageMiss(requestTraits, response.status);
+      const isCacheableExternalImage =
+        options.proxiedExternalRedirect === true &&
+        requestTraits.isImage === true &&
+        response.status === 200 &&
+        /^image\//i.test(String(response.headers.get("Content-Type") || "").trim());
       if (
         (response.status >= 400 && !shortImageNotFound) ||
         // 206 是部分内容：共享缓存（CDN、代理、浏览器）都不能按“换一个偏移就能复用”来存它。
@@ -21111,7 +21244,10 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
           "Cache-Control",
           `${cacheVisibility}, max-age=${IMAGE_MISS_CACHE_TTL_SEC}`,
         );
-      } else if (options.proxiedExternalRedirect) modifiedHeaders.set("Cache-Control", "no-store");
+      } else if (isCacheableExternalImage)
+        // 跨源跟跳成功的图片仍跳过共享 caches.default，但允许浏览器本地缓存。
+        modifiedHeaders.set("Cache-Control", `private, max-age=${imageCacheMaxAge}`);
+      else if (options.proxiedExternalRedirect) modifiedHeaders.set("Cache-Control", "no-store");
       else if (requestTraits.isImage || requestTraits.isStaticFile || requestTraits.isSubtitle) {
         const cacheVisibility = hasWorkerMetadataPrivateIdentity(request) ? "private" : "public";
         modifiedHeaders.set("Cache-Control", `${cacheVisibility}, max-age=${imageCacheMaxAge}`);
@@ -21249,10 +21385,10 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
           responseBaseUrl instanceof URL ? responseBaseUrl : new URL(String(responseBaseUrl || ""));
         resolvedUrl = new URL(rawCandidate, baseUrl);
       } catch {
-        return rawCandidate;
+        return "";
       }
       if (!["http:", "https:"].includes(String(resolvedUrl.protocol || "").toLowerCase()))
-        return rawCandidate;
+        return "";
       if (activeTargetBase) {
         const { resolvedUrl: translatedUrl, proxyPath } = resolveProxyRelativePathFromUpstreamUrl(
           resolvedUrl,
@@ -21726,13 +21862,10 @@ function defineAnalyticsDnsMethods(dependencies = {}, kernel = {}) {
     async ensureDnsIpWorkspaceSchema(db) {
       if (!db) return false;
       if (kernel.isD1SchemaReadyCached(db, "dnsIpWorkspaceSchema")) return true;
-      let initTask = databaseReadinessState.DnsIpWorkspaceDbReady.get(db);
-      if (!initTask) {
-        initTask = (async () => {
-          // 4 张表 + 5 个索引合并成一次往返；D1 batch 是事务语义，任一失败整体回滚，
-          // 避免出现「表建好但索引缺失」的半成品 schema。
-          await db.batch([
-            db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.DNS_IP_POOL_ITEMS_TABLE} (
+      // 4 张表 + 5 个索引合并成一次往返；D1 batch 是事务语义，任一失败整体回滚，
+      // 避免出现「表建好但索引缺失」的半成品 schema。
+      await db.batch([
+        db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.DNS_IP_POOL_ITEMS_TABLE} (
                 id TEXT PRIMARY KEY,
                 ip TEXT NOT NULL UNIQUE,
                 ip_type TEXT NOT NULL,
@@ -21743,10 +21876,10 @@ function defineAnalyticsDnsMethods(dependencies = {}, kernel = {}) {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
               )`),
-            db.prepare(
-              `CREATE INDEX IF NOT EXISTS idx_dns_ip_pool_items_updated_ip ON ${kernel.DNS_IP_POOL_ITEMS_TABLE} (updated_at DESC, ip ASC)`,
-            ),
-            db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.DNS_IP_POOL_SOURCES_TABLE} (
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_dns_ip_pool_items_updated_ip ON ${kernel.DNS_IP_POOL_ITEMS_TABLE} (updated_at DESC, ip ASC)`,
+        ),
+        db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.DNS_IP_POOL_SOURCES_TABLE} (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 url TEXT NOT NULL,
@@ -21764,10 +21897,10 @@ function defineAnalyticsDnsMethods(dependencies = {}, kernel = {}) {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
               )`),
-            db.prepare(
-              `CREATE INDEX IF NOT EXISTS idx_dns_ip_pool_sources_sort ON ${kernel.DNS_IP_POOL_SOURCES_TABLE} (sort_order ASC, updated_at ASC)`,
-            ),
-            db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.DNS_IP_POOL_FETCH_CACHE_TABLE} (
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_dns_ip_pool_sources_sort ON ${kernel.DNS_IP_POOL_SOURCES_TABLE} (sort_order ASC, updated_at ASC)`,
+        ),
+        db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.DNS_IP_POOL_FETCH_CACHE_TABLE} (
                 signature TEXT PRIMARY KEY,
                 items_json TEXT NOT NULL,
                 source_results_json TEXT NOT NULL,
@@ -21778,10 +21911,10 @@ function defineAnalyticsDnsMethods(dependencies = {}, kernel = {}) {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
               )`),
-            db.prepare(
-              `CREATE INDEX IF NOT EXISTS idx_dns_ip_pool_fetch_cache_expires ON ${kernel.DNS_IP_POOL_FETCH_CACHE_TABLE} (expires_at)`,
-            ),
-            db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.DNS_IP_PROBE_CACHE_TABLE} (
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_dns_ip_pool_fetch_cache_expires ON ${kernel.DNS_IP_POOL_FETCH_CACHE_TABLE} (expires_at)`,
+        ),
+        db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.DNS_IP_PROBE_CACHE_TABLE} (
                 ip TEXT NOT NULL,
                 entry_colo TEXT NOT NULL,
                 probe_status TEXT NOT NULL,
@@ -21795,27 +21928,15 @@ function defineAnalyticsDnsMethods(dependencies = {}, kernel = {}) {
                 expires_at INTEGER NOT NULL,
                 PRIMARY KEY (ip, entry_colo)
               )`),
-            db.prepare(
-              `CREATE INDEX IF NOT EXISTS idx_dns_ip_probe_cache_expire ON ${kernel.DNS_IP_PROBE_CACHE_TABLE} (expires_at)`,
-            ),
-            db.prepare(
-              `CREATE INDEX IF NOT EXISTS idx_dns_ip_probe_cache_colo_ip_expires ON ${kernel.DNS_IP_PROBE_CACHE_TABLE} (entry_colo, ip, expires_at)`,
-            ),
-          ]);
-          kernel.markD1SchemaReady(db, "dnsIpWorkspaceSchema");
-          return true;
-        })().catch((error) => {
-          databaseReadinessState.DnsIpWorkspaceDbReady.delete(db);
-          throw error;
-        });
-        databaseReadinessState.DnsIpWorkspaceDbReady.set(db, initTask);
-      }
-      try {
-        return await initTask;
-      } finally {
-        if (databaseReadinessState.DnsIpWorkspaceDbReady.get(db) === initTask)
-          databaseReadinessState.DnsIpWorkspaceDbReady.delete(db);
-      }
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_dns_ip_probe_cache_expire ON ${kernel.DNS_IP_PROBE_CACHE_TABLE} (expires_at)`,
+        ),
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_dns_ip_probe_cache_colo_ip_expires ON ${kernel.DNS_IP_PROBE_CACHE_TABLE} (entry_colo, ip, expires_at)`,
+        ),
+      ]);
+      kernel.markD1SchemaReady(db, "dnsIpWorkspaceSchema");
+      return true;
     },
     getDnsIpPoolRevisionFromStatus(status = {}) {
       const revision = String(status?.revision || "").trim();
@@ -22006,6 +22127,31 @@ function defineAnalyticsDnsMethods(dependencies = {}, kernel = {}) {
       }
       await db.batch(statements);
       return normalizedSources;
+    },
+    async updateDnsIpPoolSourceFetchStates(envOrStore, patches = []) {
+      const db = kernel.resolveOpsStatusStores(envOrStore)?.db || null;
+      if (!db) throw new Error("D1 not configured");
+      const list = (Array.isArray(patches) ? patches : []).filter((patch) =>
+        String(patch?.id || "").trim(),
+      );
+      if (!list.length) return 0;
+      await kernel.ensureDnsIpWorkspaceSchema(db);
+      const statements = list.map((patch) =>
+        db
+          .prepare(
+            `UPDATE ${kernel.DNS_IP_POOL_SOURCES_TABLE}
+             SET last_fetch_at = ?, last_fetch_status = ?, last_fetch_count = ?
+             WHERE id = ?`,
+          )
+          .bind(
+            String(patch.lastFetchAt || ""),
+            String(patch.lastFetchStatus || ""),
+            Math.max(0, Number(patch.lastFetchCount) || 0),
+            String(patch.id).trim(),
+          ),
+      );
+      await db.batch(statements);
+      return statements.length;
     },
     async getDnsIpPoolFetchCacheEntry(db, signature = "") {
       if (!db || !signature) return null;
@@ -22290,7 +22436,6 @@ function defineAnalyticsStatusMethods(dependencies = {}, kernel = {}) {
       if (!state) {
         state = {
           pendingPatch: {},
-          flushPromise: null,
           payloadCache: /* @__PURE__ */ new Map(),
         };
         databaseReadinessState.OpsStatusShadowCache.set(db, state);
@@ -22342,112 +22487,76 @@ function defineAnalyticsStatusMethods(dependencies = {}, kernel = {}) {
       const patchKeys = Array.isArray(options.patchKeys) ? options.patchKeys : [];
       const shadowState = kernel.getOpsStatusShadowState(db);
       if (!shadowState) return {};
-      if (shadowState.flushPromise) return shadowState.flushPromise;
-      const flushTask = (async () => {
-        const pendingPatch = isPlainObject(shadowState.pendingPatch)
-          ? shadowState.pendingPatch
-          : {};
-        if (!Object.keys(pendingPatch).length) return await kernel.getOpsStatusFromStores(stores);
-        shadowState.pendingPatch = {};
-        try {
-          const updatedAtMs = nowMs();
-          const nowIso = new Date(updatedAtMs).toISOString();
-          if (!(await kernel.ensureSysStatusTable(db))) {
-            logRuntimeFailure(
-              "ops_status.db_unavailable",
-              /* @__PURE__ */ new Error("sys_status table unavailable"),
-              { patchKeys },
-            );
-            shadowState.pendingPatch = mergeStatusPatch(pendingPatch, shadowState.pendingPatch);
-            return await kernel.getOpsStatusFromStores(stores);
-          }
-          const storedRoot = await kernel.getOpsStatusPayloadFromDb(
-            db,
-            kernel.getOpsStatusDbScope(),
+      const pendingPatch = isPlainObject(shadowState.pendingPatch) ? shadowState.pendingPatch : {};
+      if (!Object.keys(pendingPatch).length) return await kernel.getOpsStatusFromStores(stores);
+      shadowState.pendingPatch = {};
+      try {
+        const updatedAtMs = nowMs();
+        const nowIso = new Date(updatedAtMs).toISOString();
+        if (!(await kernel.ensureSysStatusTable(db))) {
+          logRuntimeFailure(
+            "ops_status.db_unavailable",
+            /* @__PURE__ */ new Error("sys_status table unavailable"),
+            { patchKeys },
           );
-          const nextRoot = mergeStatusPatch(
-            storedRoot && typeof storedRoot === "object" ? storedRoot : {},
-            pendingPatch,
-          );
-          nextRoot.updatedAt = nowIso;
-          await kernel.putOpsStatusPayloadToDb(
-            db,
-            kernel.getOpsStatusDbScope(),
-            nextRoot,
-            updatedAtMs,
-          );
-          return mergeStatusPatch(nextRoot, kernel.getOpsStatusShadowPatch(db));
-        } catch (error) {
           shadowState.pendingPatch = mergeStatusPatch(pendingPatch, shadowState.pendingPatch);
-          throw error;
+          return await kernel.getOpsStatusFromStores(stores);
         }
-      })().finally(() => {
-        if (shadowState.flushPromise === flushTask) shadowState.flushPromise = null;
-      });
-      shadowState.flushPromise = flushTask;
-      return flushTask;
+        const storedRoot = await kernel.getOpsStatusPayloadFromDb(db, kernel.getOpsStatusDbScope());
+        const nextRoot = mergeStatusPatch(
+          storedRoot && typeof storedRoot === "object" ? storedRoot : {},
+          pendingPatch,
+        );
+        nextRoot.updatedAt = nowIso;
+        await kernel.putOpsStatusPayloadToDb(
+          db,
+          kernel.getOpsStatusDbScope(),
+          nextRoot,
+          updatedAtMs,
+        );
+        return mergeStatusPatch(nextRoot, kernel.getOpsStatusShadowPatch(db));
+      } catch (error) {
+        shadowState.pendingPatch = mergeStatusPatch(pendingPatch, shadowState.pendingPatch);
+        throw error;
+      }
     },
     async ensureSysStatusTable(db) {
       if (!db || typeof db.prepare !== "function") return false;
       if (kernel.isD1SchemaReadyCached(db, "sysStatusTable")) return true;
-      let initTask = databaseReadinessState.OpsStatusDbReady.get(db);
-      if (!initTask) {
-        initTask = (async () => {
-          try {
-            await db
-              .prepare(
-                `CREATE TABLE IF NOT EXISTS ${kernel.SYS_STATUS_TABLE} (scope TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
-              )
-              .run();
-            kernel.markD1SchemaReady(db, "sysStatusTable");
-            return true;
-          } catch (error) {
-            console.warn("sys_status init failed", error);
-            return false;
-          }
-        })();
-        databaseReadinessState.OpsStatusDbReady.set(db, initTask);
-      }
       try {
-        return await initTask;
-      } finally {
-        if (databaseReadinessState.OpsStatusDbReady.get(db) === initTask)
-          databaseReadinessState.OpsStatusDbReady.delete(db);
+        await db
+          .prepare(
+            `CREATE TABLE IF NOT EXISTS ${kernel.SYS_STATUS_TABLE} (scope TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
+          )
+          .run();
+        kernel.markD1SchemaReady(db, "sysStatusTable");
+        return true;
+      } catch (error) {
+        console.warn("sys_status init failed", error);
+        return false;
       }
     },
     async ensureAuthFailuresTable(db) {
       if (!db || typeof db.prepare !== "function") return false;
       if (kernel.isD1SchemaReadyCached(db, "authFailuresTable")) return true;
-      let initTask = databaseReadinessState.AuthFailuresDbReady.get(db);
-      if (!initTask) {
-        initTask = (async () => {
-          try {
-            // 建表与建索引合并成一次往返：D1 batch 是事务语义，DDL 全成功或全回滚。
-            await db.batch([
-              db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.AUTH_FAILURES_TABLE} (
+      try {
+        // 建表与建索引合并成一次往返：D1 batch 是事务语义，DDL 全成功或全回滚。
+        await db.batch([
+          db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.AUTH_FAILURES_TABLE} (
                   ip TEXT PRIMARY KEY,
                   fail_count INTEGER NOT NULL,
                   expires_at INTEGER NOT NULL,
                   updated_at INTEGER NOT NULL
                 )`),
-              db.prepare(
-                `CREATE INDEX IF NOT EXISTS idx_auth_failures_expires_at ON ${kernel.AUTH_FAILURES_TABLE} (expires_at)`,
-              ),
-            ]);
-            kernel.markD1SchemaReady(db, "authFailuresTable");
-            return true;
-          } catch (error) {
-            console.warn("auth_failures init failed", error);
-            return false;
-          }
-        })();
-        databaseReadinessState.AuthFailuresDbReady.set(db, initTask);
-      }
-      try {
-        return await initTask;
-      } finally {
-        if (databaseReadinessState.AuthFailuresDbReady.get(db) === initTask)
-          databaseReadinessState.AuthFailuresDbReady.delete(db);
+          db.prepare(
+            `CREATE INDEX IF NOT EXISTS idx_auth_failures_expires_at ON ${kernel.AUTH_FAILURES_TABLE} (expires_at)`,
+          ),
+        ]);
+        kernel.markD1SchemaReady(db, "authFailuresTable");
+        return true;
+      } catch (error) {
+        console.warn("auth_failures init failed", error);
+        return false;
       }
     },
     async getAuthFailureEntry(db, ip = "") {
@@ -22521,12 +22630,9 @@ function defineAnalyticsCacheMethods(dependencies = {}, kernel = {}) {
     async ensureCfDashboardCacheTable(db) {
       if (!db || typeof db.prepare !== "function") return false;
       if (kernel.isD1SchemaReadyCached(db, "cfDashboardCacheTable")) return true;
-      let initTask = databaseReadinessState.CfDashboardCacheDbReady.get(db);
-      if (!initTask) {
-        initTask = (async () => {
-          try {
-            await db.batch([
-              db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.CF_DASH_CACHE_TABLE} (
+      try {
+        await db.batch([
+          db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.CF_DASH_CACHE_TABLE} (
                   cache_key TEXT PRIMARY KEY,
                   zone_id TEXT NOT NULL,
                   bucket_date TEXT NOT NULL,
@@ -22536,24 +22642,15 @@ function defineAnalyticsCacheMethods(dependencies = {}, kernel = {}) {
                   expires_at INTEGER NOT NULL,
                   updated_at INTEGER NOT NULL
                 )`),
-              db.prepare(
-                `CREATE INDEX IF NOT EXISTS idx_cf_dashboard_cache_expires_at ON ${kernel.CF_DASH_CACHE_TABLE} (expires_at)`,
-              ),
-            ]);
-            kernel.markD1SchemaReady(db, "cfDashboardCacheTable");
-            return true;
-          } catch (error) {
-            console.warn("cf_dashboard_cache init failed", error);
-            return false;
-          }
-        })();
-        databaseReadinessState.CfDashboardCacheDbReady.set(db, initTask);
-      }
-      try {
-        return await initTask;
-      } finally {
-        if (databaseReadinessState.CfDashboardCacheDbReady.get(db) === initTask)
-          databaseReadinessState.CfDashboardCacheDbReady.delete(db);
+          db.prepare(
+            `CREATE INDEX IF NOT EXISTS idx_cf_dashboard_cache_expires_at ON ${kernel.CF_DASH_CACHE_TABLE} (expires_at)`,
+          ),
+        ]);
+        kernel.markD1SchemaReady(db, "cfDashboardCacheTable");
+        return true;
+      } catch (error) {
+        console.warn("cf_dashboard_cache init failed", error);
+        return false;
       }
     },
     async getCfDashboardCacheEntry(db, cacheKey = "", options = {}) {
@@ -22677,12 +22774,9 @@ function defineAnalyticsCacheMethods(dependencies = {}, kernel = {}) {
     async ensureCfRuntimeCacheTable(db) {
       if (!db || typeof db.prepare !== "function") return false;
       if (kernel.isD1SchemaReadyCached(db, "cfRuntimeCacheTable")) return true;
-      let initTask = databaseReadinessState.CfRuntimeCacheDbReady.get(db);
-      if (!initTask) {
-        initTask = (async () => {
-          try {
-            await db.batch([
-              db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.CF_RUNTIME_CACHE_TABLE} (
+      try {
+        await db.batch([
+          db.prepare(`CREATE TABLE IF NOT EXISTS ${kernel.CF_RUNTIME_CACHE_TABLE} (
                   cache_key TEXT PRIMARY KEY,
                   cache_group TEXT NOT NULL,
                   resource_id TEXT NOT NULL,
@@ -22691,24 +22785,15 @@ function defineAnalyticsCacheMethods(dependencies = {}, kernel = {}) {
                   expires_at INTEGER NOT NULL,
                   updated_at INTEGER NOT NULL
                 )`),
-              db.prepare(
-                `CREATE INDEX IF NOT EXISTS idx_cf_runtime_cache_expires_at ON ${kernel.CF_RUNTIME_CACHE_TABLE} (expires_at)`,
-              ),
-            ]);
-            kernel.markD1SchemaReady(db, "cfRuntimeCacheTable");
-            return true;
-          } catch (error) {
-            console.warn("cf_runtime_cache init failed", error);
-            return false;
-          }
-        })();
-        databaseReadinessState.CfRuntimeCacheDbReady.set(db, initTask);
-      }
-      try {
-        return await initTask;
-      } finally {
-        if (databaseReadinessState.CfRuntimeCacheDbReady.get(db) === initTask)
-          databaseReadinessState.CfRuntimeCacheDbReady.delete(db);
+          db.prepare(
+            `CREATE INDEX IF NOT EXISTS idx_cf_runtime_cache_expires_at ON ${kernel.CF_RUNTIME_CACHE_TABLE} (expires_at)`,
+          ),
+        ]);
+        kernel.markD1SchemaReady(db, "cfRuntimeCacheTable");
+        return true;
+      } catch (error) {
+        console.warn("cf_runtime_cache init failed", error);
+        return false;
       }
     },
     async getCfRuntimeCacheEntry(db, cacheKey = "", options = {}) {
@@ -23274,12 +23359,18 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
       const retentionCutoffTs = nowTimestamp - CF_ZONE_ANALYTICS_RETENTION_DAYS * dayMs;
       let storedCount = 0;
       const errors = [];
-      for (let offsetDays = 1; offsetDays <= CF_ZONE_ANALYTICS_RETENTION_DAYS; offsetDays += 1) {
+      // 逐日归档互不依赖，但仍在免费版 CF Zone 分析保留窗口内（≤7 天），
+      // 用固定并发把串行往返压掉，避免吃掉 scheduled 预算。
+      const dayOffsets = Array.from(
+        { length: CF_ZONE_ANALYTICS_RETENTION_DAYS },
+        (_, index) => index + 1,
+      );
+      await runWithConcurrency(dayOffsets, 3, async (offsetDays) => {
         const startTs = todayWindow.startTs - offsetDays * dayMs;
         const endTs = startTs + dayMs - 1;
         const dateKey = buildScheduleLocalContext(new Date(startTs), utcOffsetMinutes).dateKey;
-        if (startTs < retentionCutoffTs) continue;
-        if ((await readCfDailyTrafficArchiveBytes(kv, cfZoneId, dateKey)) !== null) continue;
+        if (startTs < retentionCutoffTs) return;
+        if ((await readCfDailyTrafficArchiveBytes(kv, cfZoneId, dateKey)) !== null) return;
         try {
           const bytes = await fetchCfZoneEdgeResponseBytes(cfZoneId, cfApiToken, startTs, endTs);
           if (
@@ -23293,7 +23384,7 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
         } catch (error) {
           errors.push(String(error?.message || error));
         }
-      }
+      });
       return {
         status: errors.length > 0 ? "partial_failure" : "success",
         storedCount,
@@ -23460,6 +23551,36 @@ function defineAnalyticsDashboardMethods(dependencies = {}, kernel = {}) {
 }
 //#endregion
 //#region worker/features/storage/d1/analytics-runtime-methods.js
+const workerUsageScriptNameCache = /* @__PURE__ */ new Map();
+async function resolveWorkerUsageScriptName(cfAccountId, cfZoneId, cfApiToken, request, env) {
+  const explicitName = String(env?.CF_WORKER_SCRIPT_NAME || "").trim();
+  if (explicitName) return explicitName;
+  if (!cfAccountId || !cfZoneId || !cfApiToken) return "";
+  const cacheKey = `${cfAccountId}:${cfZoneId}`;
+  const now = nowMs();
+  const cached = workerUsageScriptNameCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) return cached.scriptName;
+  if (!request) return cached?.scriptName || "";
+  let scriptName = "";
+  try {
+    const context = await resolveCloudflareWorkerScriptContext({
+      cfAccountId,
+      cfZoneId,
+      cfApiToken,
+      request,
+    });
+    scriptName = String(context?.scriptName || "").trim();
+  } catch {
+    scriptName = "";
+  }
+  setBoundedMapEntry(
+    workerUsageScriptNameCache,
+    cacheKey,
+    { scriptName, expiresAt: now + (scriptName ? 3600e3 : 300e3) },
+    16,
+  );
+  return scriptName;
+}
 function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
   const { CacheManager, withAdminShellRuntimeStatus } = dependencies;
   return {
@@ -23524,16 +23645,19 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
                   }
                 }`;
         try {
-          const zone = await fetchCloudflareZoneDetailsSoft(cfZoneId, cfApiToken, {
-            scope: "dashboard.stats.zone_lookup",
-            context: { feature: "dashboard_stats" },
-          });
+          // Zone 名称查询与日统计 GraphQL 互不依赖，并发发出，省掉一次外部往返。
+          const [zone, zoneData] = await Promise.all([
+            fetchCloudflareZoneDetailsSoft(cfZoneId, cfApiToken, {
+              scope: "dashboard.stats.zone_lookup",
+              context: { feature: "dashboard_stats" },
+            }),
+            fetchCloudflareGraphQLZone(cfZoneId, cfApiToken, query, {
+              zoneTag: cfZoneId,
+              startIso,
+              endIso,
+            }),
+          ]);
           zoneName = String(zone?.name || "").trim();
-          const zoneData = await fetchCloudflareGraphQLZone(cfZoneId, cfApiToken, query, {
-            zoneTag: cfZoneId,
-            startIso,
-            endIso,
-          });
           if (zoneData) {
             let zoneTotalReq = 0;
             let totalBytes = 0;
@@ -23567,10 +23691,18 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
             cfAnalyticsStatus = "Cloudflare 统计正常";
             trafficSourceText = "视频流量当前对齐：CF Zone 总流量（edgeResponseBytes）";
             try {
+              const workerScriptName = await resolveWorkerUsageScriptName(
+                String(config.cfAccountId || "").trim(),
+                cfZoneId,
+                cfApiToken,
+                options?.request || null,
+                env,
+              );
               const workerUsage = await fetchCloudflareWorkerUsageMetrics({
                 cfAccountId: String(config.cfAccountId || "").trim(),
                 cfZoneId,
                 cfApiToken,
+                scriptName: workerScriptName,
                 startIso,
                 endIso,
                 utcOffsetMinutes: config.scheduleUtcOffsetMinutes,
@@ -23721,6 +23853,7 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
       const kv = options?.kv || kernel.getKV(env);
       const config = sanitizeRuntimeConfig(options?.config || (await getRuntimeConfigStrict(env)));
       const forceRefresh = options?.forceRefresh === true;
+      const includeCloudflareQuota = options?.includeCloudflareQuota !== false;
       const opsStatus = await kernel.getOpsStatus({
         kv,
         db,
@@ -23737,19 +23870,20 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
           "等待运行状态接口返回 Cloudflare 配额数据。",
         ),
       };
-      try {
-        cloudflare = await kernel.getCloudflareRuntimeQuotaStatus(env, {
-          config,
-          db,
-          forceRefresh,
-        });
-      } catch (error) {
-        const detail = trimCloudflareRuntimeErrorMessage(error, "runtime_config_read_failed");
-        cloudflare = {
-          kv: buildCloudflareRuntimeQuotaFailedCard("KV", "Cloudflare 配额读取失败", detail),
-          d1: buildCloudflareRuntimeQuotaFailedCard("D1", "Cloudflare 配额读取失败", detail),
-        };
-      }
+      if (includeCloudflareQuota)
+        try {
+          cloudflare = await kernel.getCloudflareRuntimeQuotaStatus(env, {
+            config,
+            db,
+            forceRefresh,
+          });
+        } catch (error) {
+          const detail = trimCloudflareRuntimeErrorMessage(error, "runtime_config_read_failed");
+          cloudflare = {
+            kv: buildCloudflareRuntimeQuotaFailedCard("KV", "Cloudflare 配额读取失败", detail),
+            d1: buildCloudflareRuntimeQuotaFailedCard("D1", "Cloudflare 配额读取失败", detail),
+          };
+        }
       return {
         ...(opsStatus && typeof opsStatus === "object" ? opsStatus : {}),
         cloudflare,
@@ -23761,15 +23895,21 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
       const config = sanitizeRuntimeConfig(options?.config || (await getRuntimeConfigStrict(env)));
       const initHealth = buildInitHealth(env);
       const forceRefresh = options?.forceRefresh === true;
+      const includeCloudflareQuota = options?.includeCloudflareQuota !== false;
       const generatedAtMs = Math.max(0, Number(options.nowMs) || nowMs());
       const runtimeStatus = await runSingleFlight(
-        buildSingleFlightKey(["runtime_status", forceRefresh ? "force" : "default"]),
+        buildSingleFlightKey([
+          "runtime_status",
+          forceRefresh ? "force" : "default",
+          includeCloudflareQuota ? "quota" : "no_quota",
+        ]),
         async () =>
           kernel.buildDashboardRuntimeStatusPayload(env, {
             kv,
             db,
             config,
             forceRefresh,
+            includeCloudflareQuota,
           }),
         env,
       );
@@ -23832,6 +23972,7 @@ function defineAnalyticsRuntimeMethods(dependencies = {}, kernel = {}) {
                 ctx,
                 kv,
                 db,
+                request: options?.request || null,
                 config,
                 dayWindow,
                 nowMs: nowTimestamp,
@@ -24733,33 +24874,20 @@ function defineSchemaRevisionMethods(dependencies = {}, kernel = {}) {
       )
         return String(state.NodesRevisionCache.revision || "").trim();
       const cacheGeneration = state.NodesRevisionCacheGeneration;
-      return await runSingleFlightWithTasks(
-        state.SingleFlightTasks,
-        buildSingleFlightKey(["nodes_revision", cacheGeneration]),
-        async () => {
-          const activeCache = state.NodesRevisionCache;
-          if (
-            options.forceFresh !== true &&
-            activeCache?.loaded === true &&
-            activeCache.exp > nowMs()
-          )
-            return String(activeCache.revision || "").trim();
-          let meta = null;
-          try {
-            meta = await kv.get(kernel.NODES_INDEX_META_KEY, { type: "json" });
-          } catch {
-            return "";
-          }
-          const revision = isPlainObject(meta) ? String(meta.revision || "").trim() : "";
-          if (state.NodesRevisionCacheGeneration === cacheGeneration)
-            state.NodesRevisionCache = {
-              loaded: true,
-              revision,
-              exp: nowMs() + Config.Defaults.NodesRevisionCacheTtlMs,
-            };
-          return revision;
-        },
-      );
+      let meta = null;
+      try {
+        meta = await kv.get(kernel.NODES_INDEX_META_KEY, { type: "json" });
+      } catch {
+        return "";
+      }
+      const revision = isPlainObject(meta) ? String(meta.revision || "").trim() : "";
+      if (state.NodesRevisionCacheGeneration === cacheGeneration)
+        state.NodesRevisionCache = {
+          loaded: true,
+          revision,
+          exp: nowMs() + Config.Defaults.NodesRevisionCacheTtlMs,
+        };
+      return revision;
     },
     getLogsRevisionFromStatus(logStatus = {}) {
       const revision = String(logStatus?.revision || "").trim();
@@ -24864,8 +24992,9 @@ function defineSchemaRevisionMethods(dependencies = {}, kernel = {}) {
           : derivedConfigMeta;
       let nodesMeta = storedNodesMeta;
       if (!nodesMeta) {
-        const nodes = Array.isArray(options.nodes)
-          ? options.nodes
+        const resolvedNodes = await options.nodes;
+        const nodes = Array.isArray(resolvedNodes)
+          ? resolvedNodes
           : await kernel.getNodesSummaryIndexStrict(kv, { ctx: options.ctx });
         nodesMeta = kernel.buildNodesIndexMeta(
           (Array.isArray(nodes) ? nodes : []).map((node) => node?.name),
@@ -25958,26 +26087,7 @@ function defineSchemaInspectionMethods(dependencies = {}, kernel = {}) {
     async initializeD1Database(db, options = {}) {
       if (!db) throw createStructuredConfigError("D1_NOT_CONFIGURED", "D1 not configured", 503);
       const profile = options.includeFts === false ? "logs-core" : "logs-fts";
-      let state = databaseReadinessState.D1DatabaseInitReady.get(db);
-      if (!state || !(state.inFlight instanceof Map)) {
-        state = { tail: Promise.resolve(), inFlight: new Map() };
-        databaseReadinessState.D1DatabaseInitReady.set(db, state);
-      }
-      const tokenPlanHash = kernel.getD1SchemaRepairTokenPlanHash(options.repairToken);
-      const operationKey = `${profile}:${tokenPlanHash || "automatic"}`;
-      let initTask = state.inFlight.get(operationKey);
-      if (!initTask) {
-        initTask = Promise.resolve(state.tail)
-          .catch(() => {})
-          .then(() => kernel.runD1DatabaseInitialization(db, { ...options, profile }));
-        state.tail = initTask.catch(() => {});
-        state.inFlight.set(operationKey, initTask);
-      }
-      try {
-        return await initTask;
-      } finally {
-        if (state.inFlight.get(operationKey) === initTask) state.inFlight.delete(operationKey);
-      }
+      return await kernel.runD1DatabaseInitialization(db, { ...options, profile });
     },
     async runD1DatabaseInitialization(db, options = {}) {
       const profile = options.profile || (options.includeFts === false ? "logs-core" : "logs-fts");
@@ -26357,51 +26467,34 @@ function defineSchemaRecordMethods(dependencies = {}, kernel = {}) {
     async ensureLogsBaseSchema(db) {
       if (!db) return false;
       if (kernel.isD1SchemaReadyCached(db, "logsBaseSchema")) return true;
-      let initTask = databaseReadinessState.LogsBaseDbReady.get(db);
-      if (!initTask) {
-        initTask = (async () => {
-          // 建表 + 4 个索引合并成一次往返。
-          await db.batch([
-            db.prepare(
-              `CREATE TABLE IF NOT EXISTS ${kernel.LOGS_TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, node_name TEXT NOT NULL, request_path TEXT NOT NULL, request_method TEXT NOT NULL, status_code INTEGER NOT NULL, response_time INTEGER NOT NULL, client_ip TEXT NOT NULL, inbound_colo TEXT, outbound_colo TEXT, user_agent TEXT, referer TEXT, category TEXT DEFAULT 'api', error_detail TEXT, detail_json TEXT, created_at TEXT NOT NULL, inbound_ip TEXT, outbound_ip TEXT)`,
-            ),
-            db.prepare(
-              `CREATE INDEX IF NOT EXISTS idx_proxy_logs_timestamp ON ${kernel.LOGS_TABLE} (timestamp)`,
-            ),
-            db.prepare(
-              `CREATE INDEX IF NOT EXISTS idx_proxy_logs_client_time ON ${kernel.LOGS_TABLE} (client_ip, timestamp DESC)`,
-            ),
-            db.prepare(
-              `CREATE INDEX IF NOT EXISTS idx_proxy_logs_status_time ON ${kernel.LOGS_TABLE} (status_code, timestamp)`,
-            ),
-            db.prepare(
-              `CREATE INDEX IF NOT EXISTS idx_proxy_logs_category_time ON ${kernel.LOGS_TABLE} (category, timestamp)`,
-            ),
-          ]);
-          kernel.markD1SchemaReady(db, "logsBaseSchema");
-          kernel.markD1SchemaReady(db, "logsTableExists");
-          cacheState.LogsReadinessProbeCache.delete(db);
-          return true;
-        })().catch((error) => {
-          databaseReadinessState.LogsBaseDbReady.delete(db);
-          throw error;
-        });
-        databaseReadinessState.LogsBaseDbReady.set(db, initTask);
-      }
-      try {
-        return await initTask;
-      } finally {
-        if (databaseReadinessState.LogsBaseDbReady.get(db) === initTask)
-          databaseReadinessState.LogsBaseDbReady.delete(db);
-      }
+      // 建表 + 4 个索引合并成一次往返。
+      await db.batch([
+        db.prepare(
+          `CREATE TABLE IF NOT EXISTS ${kernel.LOGS_TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, node_name TEXT NOT NULL, request_path TEXT NOT NULL, request_method TEXT NOT NULL, status_code INTEGER NOT NULL, response_time INTEGER NOT NULL, client_ip TEXT NOT NULL, inbound_colo TEXT, outbound_colo TEXT, user_agent TEXT, referer TEXT, category TEXT DEFAULT 'api', error_detail TEXT, detail_json TEXT, created_at TEXT NOT NULL, inbound_ip TEXT, outbound_ip TEXT)`,
+        ),
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_proxy_logs_timestamp ON ${kernel.LOGS_TABLE} (timestamp)`,
+        ),
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_proxy_logs_client_time ON ${kernel.LOGS_TABLE} (client_ip, timestamp DESC)`,
+        ),
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_proxy_logs_status_time ON ${kernel.LOGS_TABLE} (status_code, timestamp)`,
+        ),
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_proxy_logs_category_time ON ${kernel.LOGS_TABLE} (category, timestamp)`,
+        ),
+      ]);
+      kernel.markD1SchemaReady(db, "logsBaseSchema");
+      kernel.markD1SchemaReady(db, "logsTableExists");
+      cacheState.LogsReadinessProbeCache.delete(db);
+      return true;
     },
     async ensureStatsHourlySchema(db) {
       if (!db) return false;
       if (kernel.isD1SchemaReadyCached(db, "statsHourlySchema")) return true;
-      let initTask = databaseReadinessState.StatsHourlyDbReady.get(db);
-      if (!initTask) {
-        initTask = db
-          .prepare(`CREATE TABLE IF NOT EXISTS ${kernel.STATS_HOURLY_TABLE} (
+      await db
+        .prepare(`CREATE TABLE IF NOT EXISTS ${kernel.STATS_HOURLY_TABLE} (
               bucket_date TEXT NOT NULL,
               bucket_hour INTEGER NOT NULL,
               request_count INTEGER NOT NULL DEFAULT 0,
@@ -26410,25 +26503,11 @@ function defineSchemaRecordMethods(dependencies = {}, kernel = {}) {
               updated_at TEXT NOT NULL,
               PRIMARY KEY (bucket_date, bucket_hour)
             )`)
-          .run()
-          .then(() => {
-            kernel.markD1SchemaReady(db, "statsHourlySchema");
-            kernel.markD1SchemaReady(db, "statsTableExists");
-            cacheState.LogsReadinessProbeCache.delete(db);
-            return true;
-          })
-          .catch((error) => {
-            databaseReadinessState.StatsHourlyDbReady.delete(db);
-            throw error;
-          });
-        databaseReadinessState.StatsHourlyDbReady.set(db, initTask);
-      }
-      try {
-        return await initTask;
-      } finally {
-        if (databaseReadinessState.StatsHourlyDbReady.get(db) === initTask)
-          databaseReadinessState.StatsHourlyDbReady.delete(db);
-      }
+        .run();
+      kernel.markD1SchemaReady(db, "statsHourlySchema");
+      kernel.markD1SchemaReady(db, "statsTableExists");
+      cacheState.LogsReadinessProbeCache.delete(db);
+      return true;
     },
   };
 }
@@ -26460,8 +26539,6 @@ function defineSchemaBootstrapMethods(dependencies = {}, kernel = {}) {
           "statsHourlySchema",
           "statsTableExists",
         ]);
-        databaseReadinessState.LogsBaseDbReady.delete(db);
-        databaseReadinessState.StatsHourlyDbReady.delete(db);
         cacheState.LogsReadinessProbeCache.delete(db);
       }
       if (normalizedScope === "all") {
@@ -26469,12 +26546,6 @@ function defineSchemaBootstrapMethods(dependencies = {}, kernel = {}) {
         const opsStatusState = databaseReadinessState.OpsStatusShadowCache.get(db);
         if (opsStatusState?.payloadCache instanceof Map) opsStatusState.payloadCache.clear();
         databaseReadinessState.AdminShellStatusWriteState.delete(db);
-        databaseReadinessState.DnsIpWorkspaceDbReady.delete(db);
-        databaseReadinessState.OpsStatusDbReady.delete(db);
-        databaseReadinessState.ScheduledLeaseDbReady.delete(db);
-        databaseReadinessState.AuthFailuresDbReady.delete(db);
-        databaseReadinessState.CfDashboardCacheDbReady.delete(db);
-        databaseReadinessState.CfRuntimeCacheDbReady.delete(db);
       }
     },
     async bootstrapD1Schema(db, profile = "logs-core") {
@@ -27431,6 +27502,7 @@ function buildCacheServices(dependencies = {}) {
             !validatePlaybackInfoCacheEntry(v, DEFAULT_PLAYBACK_INFO_CACHE_ENTRY_MAX_BYTES),
           "playbackInfo",
           iterators,
+          (key) => getPlaybackInfoCacheStore(env).dropEntry(key),
         );
         state.phase = 6;
       } else if (state.phase === 6) {
@@ -27461,7 +27533,7 @@ function buildCacheServices(dependencies = {}) {
         cleanMap(
           envState.PlaybackProgressRelay,
           (v) => {
-            if (!v || v.pendingSnapshot || v.activeFlushPromise) return !v;
+            if (!v) return true;
             const terminalUntil = Number(v.terminalTombstoneUntil) || 0;
             if (terminalUntil > 0) return terminalUntil < now;
             const touchedAt = Number(v.lastTouchedAt || v.lastForwardAt) || 0;
@@ -29632,6 +29704,7 @@ function assembleApplicationDomainServices({ freezeServices = true } = {}) {
   }
   return domainServices;
 }
+//#endregion
 //#region worker/features/proxy/medb-counts.js
 var MEDB_COUNTS_HOST = "video.emos.best";
 var MEDB_COUNTS_NODE_NAME = "emos";
@@ -29667,8 +29740,15 @@ async function fetchMedbItemsCounts(scope = null) {
       headers: { accept: "application/json" },
       signal: controller.signal,
     });
-    if (!response.ok) return null;
-    const counts = extractMedbItemsCounts(await response.json());
+    if (!response.ok) {
+      try {
+        response.body?.cancel?.();
+      } catch {}
+      return null;
+    }
+    const bodyResult = await readResponseTextWithLimit(response, 64 * 1024);
+    if (bodyResult.exceeded || !bodyResult.text) return null;
+    const counts = extractMedbItemsCounts(JSON.parse(bodyResult.text));
     if (!counts) return null;
     medbCache.set(MEDB_COUNTS_URL, {
       counts,
@@ -29706,6 +29786,7 @@ async function serveMedbItemsCounts(request, env, node, name, path) {
   return counts ? jsonResponse(counts, 200, getCorsHeadersForResponse(env, request)) : null;
 }
 //#endregion
+//#region worker/runtime/application-facades.js#createWorkerApplication
 /**
  * Compose the three public workflow facades and the frozen Cloudflare handler.
  */
@@ -29778,15 +29859,21 @@ function createWorkerApplication({ includeTestingSupport = false } = {}) {
         (requestMethod === "GET" || requestMethod === "HEAD") &&
         routeContext.pathnameLower === "/favicon.ico";
       let runtimeConfig = null;
+      let rawRuntimeConfig = null;
       let hostRouting = null;
       if (!isFaviconRoute) {
-        runtimeConfig = await configReader.getRuntimeConfig(env);
+        runtimeConfig = await configReader.getRuntimeConfig(env, {
+          onRawConfig: (raw) => {
+            rawRuntimeConfig = raw;
+          },
+        });
         hostRouting = resolveHostRoutingState(routeContext, runtimeConfig);
       }
       resolvedFetchRoutingByRequest.set(request, {
         env,
         routeContext,
         runtimeConfig,
+        rawRuntimeConfig,
         hostRouting,
       });
       try {

@@ -20,7 +20,12 @@ export function isMutableJsdelivrGithubAssetUrl(assetUrl = "", baseUrl = "") {
   const matchedRef = parsedUrl.pathname.match(/^\/gh\/[^/]+\/[^@/]+@([^/]+)\//i);
   if (!matchedRef) return true;
 
-  const ref = decodeURIComponent(String(matchedRef[1] || "").trim());
+  let ref = "";
+  try {
+    ref = decodeURIComponent(String(matchedRef[1] || "").trim());
+  } catch {
+    return true;
+  }
   if (!ref) return true;
   if (/^[0-9a-f]{7,40}$/i.test(ref)) return false;
   if (/^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/i.test(ref)) return false;

@@ -1,5 +1,5 @@
 export function normalizeNodeNameList(input) {
-  const rawList = Array.isArray(input) ? input : String(input || "").split(/[\\r\\n,，;；|]+/);
+  const rawList = Array.isArray(input) ? input : String(input || "").split(/[\r\n,，;；|]+/);
   const seen = new Set();
   const result = [];
   for (const item of rawList) {

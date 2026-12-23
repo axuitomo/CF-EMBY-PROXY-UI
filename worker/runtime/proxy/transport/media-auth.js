@@ -47,6 +47,31 @@ function parseMediaAuthorizationAttributes(value = "") {
   return attributes;
 }
 
+const SAFE_MEDIA_AUTH_METADATA_ATTRS = new Set([
+  "client",
+  "device",
+  "deviceid",
+  "version",
+  "token",
+]);
+
+export function parseMediaAuthHeaderForCacheIdentity(value = "") {
+  const text = String(value || "").trim();
+  if (!text) return { isSafeMetadata: false, token: "" };
+  const scheme = getMediaAuthorizationScheme(text);
+  if (scheme) {
+    const attributes = parseMediaAuthorizationAttributes(text);
+    const allKeysSafe = Object.keys(attributes).every((key) =>
+      SAFE_MEDIA_AUTH_METADATA_ATTRS.has(key),
+    );
+    if (!allKeysSafe) return { isSafeMetadata: false, token: "" };
+    return { isSafeMetadata: true, token: String(attributes.token || "").trim() };
+  }
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(text);
+  if (bearerMatch?.[1]) return { isSafeMetadata: true, token: bearerMatch[1].trim() };
+  return { isSafeMetadata: false, token: "" };
+}
+
 export const MEDIA_REDIRECT_AUTH_QUERY_KEYS = new Set([
   "apikey",
   "accesstoken",

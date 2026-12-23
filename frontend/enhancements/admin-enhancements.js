@@ -215,6 +215,7 @@
           const fresh = await readUiSkinSaveBase(app);
           result = await saveUiSkinConfig(app, target, fresh.config, fresh.revision);
         }
+        if (!result) break;
         uiSkinSaveState.saved = normalizeUiSkin(result?.config?.adminUiSkin || target);
         if (result?.revisions && typeof app.applyAdminRevisions === "function")
           app.applyAdminRevisions(result.revisions);
@@ -2088,12 +2089,18 @@
     const originalFetch = window.fetch.bind(window);
     const inFlight = new Map();
     const recent = new Map();
+    let mutationEpoch = 0;
     const dedupeFetch = function adminBootstrapFetchDedupe(input, init) {
-      const method = String(init?.method || "GET").toUpperCase();
+      const method = String(init?.method || input?.method || "GET").toUpperCase();
       const body = typeof init?.body === "string" ? init.body : "";
-      if (method !== "POST" || !body.includes('"action":"getSettingsBootstrap"')) {
-        // 任何其它管理请求都可能改变配置，顺手让短缓存失效。
-        recent.clear();
+      const isBootstrapRead =
+        method === "POST" && /"action"\s*:\s*"getSettingsBootstrap"/.test(body);
+      if (!isBootstrapRead) {
+        // 仅在非 GET/HEAD 请求时递增世代并清空短缓存，避免无关 GET/HEAD 抖动或旧响应回填。
+        if (method !== "GET" && method !== "HEAD") {
+          mutationEpoch += 1;
+          recent.clear();
+        }
         return originalFetch(input, init);
       }
       const key = String(input?.url || input || "") + "|" + body;
@@ -2102,9 +2109,11 @@
         return Promise.resolve(hit.response.clone());
       let pending = inFlight.get(key);
       if (!pending) {
+        const requestEpoch = mutationEpoch;
         pending = originalFetch(input, init)
           .then((response) => {
-            if (response?.ok) recent.set(key, { at: Date.now(), response: response.clone() });
+            if (response?.ok && requestEpoch === mutationEpoch)
+              recent.set(key, { at: Date.now(), response: response.clone() });
             return response;
           })
           .finally(() => inFlight.delete(key));
@@ -2187,7 +2196,13 @@
       force = false,
     ) {
       const targetPage = Math.max(1, parseInt(page, 10) || 1);
-      if (force || targetPage !== 1) return originalLoadLogs(page, routeToken, force);
+      if (force || targetPage !== 1) {
+        if (force && targetPage === 1) {
+          logPageOneCacheState.signature = "";
+          logPageOneCacheState.at = 0;
+        }
+        return originalLoadLogs(page, routeToken, force);
+      }
       // 关闭日志功能时由原逻辑清空列表，不能拿旧缓存顶替。
       if (typeof this.isLogFeatureEnabled === "function" && !this.isLogFeatureEnabled())
         return originalLoadLogs(page, routeToken, force);
@@ -3304,7 +3319,10 @@
         if (scope === "kv") {
           refreshTasks.push(this.loadNodes());
         } else {
-          if (String(this.currentHash || "") === "#logs") refreshTasks.push(this.loadLogs(1));
+          logPageOneCacheState.signature = "";
+          logPageOneCacheState.at = 0;
+          if (String(this.currentHash || "") === "#logs")
+            refreshTasks.push(this.loadLogs(1, null, true));
           if (String(this.currentHash || "") === "#dashboard")
             refreshTasks.push(this.loadDashboard(null, { forceRefresh: true }));
         }
@@ -3642,8 +3660,9 @@
         const tmdbInput = /** @type {HTMLInputElement | null} */ (
           document.querySelector('[data-admin-node-tmdb-aggregation="1"] input')
         );
-        const enabled =
-          tmdbInput?.checked === true || this?.nodeModalForm?.tmdbAggregationEnabled === true;
+        const enabled = tmdbInput
+          ? tmdbInput.checked === true
+          : this?.nodeModalForm?.tmdbAggregationEnabled === true;
         if (this?.nodeModalForm) this.nodeModalForm.tmdbAggregationEnabled = enabled;
         return originalApiCall.call(
           this,

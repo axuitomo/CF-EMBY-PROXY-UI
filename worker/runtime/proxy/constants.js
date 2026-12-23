@@ -116,7 +116,7 @@ export const STREAMING_MEDIA_EXTENSION_REGEX =
   /\.(?:mp4|m4v|mp3|m4a|m4b|flac|aac|ogg|oga|opus|wav|wma|ogv|webm|mkv|mov|avi|wmv|flv)$/i;
 // 音频和视频的主字节流走同一个判定：Audio 没有扩展名时只能靠路由段识别，否则会落进 isApiRequest。
 export const VIDEO_STREAM_ROUTE_REGEX =
-  /\/videos\/[^/]+\/(?:stream|original|download|file)\b|\/api\/stream\/[^/]+/i;
+  /\/videos\/[^/]+\/(?:stream|original|download|file)\b|\/api\/stream\/[^/]+|\/emya\/video\/?$/i;
 export const AUDIO_STREAM_ROUTE_REGEX =
   /\/audio\/[^/]+\/(?:stream|original|download|file|universal)\b/i;
 
@@ -200,9 +200,13 @@ export const DROP_RESPONSE_HEADER_SET = /* @__PURE__ */ new Set([
   "x-powered-by",
   "server",
   // 逐跳头只对单条连接成立，透传等于让下游把上游的连接语义当成自己的。
+  // alt-svc 声明的是源站直连端点，反代不能透传给客户端（RFC 7838 / RFC 9114）。
   // upgrade 不在这里：101 握手响应必须把 Upgrade 还给客户端。
+  "alt-svc",
   "connection",
   "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
   "proxy-connection",
   "te",
   "trailer",

@@ -4,6 +4,38 @@
 
 当前版本号由 `worker/core/build-info.js` 的 `APP_VERSION` 决定，`npm run check` 会校验本文件包含对应版本小节。
 
+## V20.6（2026-12-23）
+
+### 代理、Range 与 HTTP 协议加固
+
+- **跨源 30x 跟跳剥离 `If-Range`**：`executeUpstreamFlow` 在真正跨源跳转（`!redirectDecision.isSameOriginRedirect`）时传 `stripRangeValidator: true`，丢弃旧源站签发的 ETag / Last-Modified 校验器并保留 `Range`，避免目标主机校验失配退化为 `200 OK` 全量；`playbackRelay` 首跳直连客户端指定目标，仍保留 `If-Range`。
+- **HLS/DASH fMP4 分片、`/emya/video` 与 `static` / `download` 大小写对齐**：`classifyRequest` 将 `/hls*` 与 `/dash` 下的 `.mp4` / `.fmp4` / `.cmfv` / `.cmfa` 归类为 `isSegment = true`、`isBigStream = false`（恢复 `directHlsDash`、`segmentFastPathEnabled` 与流空闲超时）；新增 `/emya/video` 完整媒体流识别（不再误落入 API 分支）；`static=true` / `download=true` 查询参数判定改为大小写不敏感，显式 HLS/DASH 分片路径仍优先按分片处理。
+- **CORS 与 `Vary` 响应头**：`getCorsHeadersForResponse` 的 `Access-Control-Expose-Headers` 更新为 `Content-Length, Content-Range, Accept-Ranges, ETag`；非 `*` 响应与预检 `OPTIONS` 正确合并 `Vary`（`Origin` / `Access-Control-Request-Headers`）。
+- **无鉴权直连 Range `HEAD` 探测加固**：探测请求剥离 `Range` / `If-Range`，防止上游返回 `206` / `416` / `405`；仅在 `200` / `204` / `206` 时负缓存非跳转结论（不再负缓存 `4xx` / `5xx`）；TTL 解析遵守源站 `Cache-Control`（`no-store` / `no-cache` / `private` / `s-maxage` 优先于 `max-age`）并回退检查 `Expires`；移除失效的 `runSingleFlight` 包裹并同步更新 `docs/proxy-internals.md`。
+- **图片与二进制媒体 `Range` 强制 `Accept-Encoding: identity`**：`createBuildFetchOptions` 对图片请求与带 `Range` 的 `isBigStream` / `isSmartStrmMedia` / `isSegment` 请求在 `GET` / `HEAD` 时固定 `identity`，避免异常中间代理压缩破坏字节偏移或图片解码，不影响非 Range 清单与字幕压缩。
+- **逐跳头与摘要头清理（RFC 9110 / RFC 9530）**：新增 `stripConnectionHopByHopHeaders`，请求与响应两侧均动态解析 `Connection` 并剔除其点名的逐跳字段（`101` 握手仅保留并归一化 `Connection: Upgrade`）；响应侧新增剔除 `alt-svc`、`proxy-authenticate`、`proxy-authorization`；改写与合成响应剥离 `Content-Digest` / `Repr-Digest`（合成重定向同步剥离 `Content-MD5` / `Digest`）；`POST` 等经 `301`/`302`/`303` 降级为 `GET`/`HEAD` 时剥离原请求体描述头。
+- **代理边界与来源头加固**：`HEAD` 请求的防火墙、限流与无效目标响应返回空体，`429` 补充 `Retry-After`；`PlaybackInfo` 纳入限流判定；WebSocket 升级仅限 `GET`；`realClientIpMode` 默认 `full` 模式剥离非 `cf-*` / 非 `cdn-loop` 的可伪造代理来源头（保留管理员自定义头）；节点自定义请求头校验合法 token 与字符范围；跨源重定向 `Location` 非 `http(s)` 或无法解析时返回空串并拦截。
+
+### 运行时稳定性与性能优化
+
+- **移除跨请求 Promise 共享与链式队列**：清理 isolate 级跨请求 Promise 链与 `SingleFlightTasks`（含 `KvDataMutationChain`、`KvTidyMutationChain`、`OpsStatusWriteChain`、`MetadataPrewarmTasks`、`AdminRemoteShellCacheMutationChains`、`ScheduledLeaseDbReady`、`LogFlushTask` 等），避免 Cloudflare Workers 跨请求 I/O 报错与未决 Promise 阻塞；日志刷盘改为基于 `LogFlushInFlightUntil` 的租约窗口防重入；并发 D1 高危重建不再共用 Promise，后发请求返回 `D1_SCHEMA_REPAIR_IN_PROGRESS`。
+- **播放进度中继轻量化**：`playbackRelay` 改为纯标量状态存储，移除跨请求定时器与会话 Promise 残留，继续转发暂停、拖动与停止事件。
+- **缓存与哈希热路径优化**：新增无 `BigInt` 64 位 FNV-1a `hashStableText64` 并模块级复用 `TextEncoder` / `TextDecoder`；元数据缓存无鉴权请求共用 `public` 分区，图片身份分区按 token 折叠客户端元数据并隔离不同身份；跨源跟跳成功的图片 `200` 允许浏览器 `private, max-age` 缓存、跳过共享 `caches.default`；不可缓存响应跳过 `response.clone()`；`PlaybackInfoCacheStore` 改为增量 `totalBytes` 记账与按需淘汰；节点缓存修订忽略纯展示字段（`remark` / `tags`）；`NodesRevisionCacheTtlMs` 放宽至 `60s` 降低 KV 读消耗；分片快速路径复用 `finalUrlText` 并在出错时懒构造 `lastFinalUrl`。
+- **默认配置调整**：`VideoProgressForwardIntervalSec`（视频回传进度控制间隔）默认值由 `8` 秒调整为 `15` 秒，同步更新 Worker 默认值、管理端模板、参考源 `SettingsPanel.vue` 与文档，已保存配置不受影响。
+
+### 管理端与安全加固
+
+- **启动加载收敛与接口清理**：`getAdminBootstrap`、`getSettingsBootstrap`、`loadConfig`、`getRuntimeStatus` 在冷启动同请求内复用原始 `sys:theme` 读取（保留 V19 迁移语义）；`getAdminBootstrap` 与 `getSettingsBootstrap` 跳过外部 Cloudflare 配额请求并并行加载节点、状态与修订信息，补充 `logSlowAdminLoad` 阶段耗时日志；移除已废弃的 `getDashboardStats`、`setDnsHistoryFallback` 动作。
+- **写操作与错误语义加固**：Worker 上传超时（`CLOUDFLARE_WORKER_UPLOAD_TIMEOUT_MS = 45000`）或中止时跳过回滚 HTML 激活并标记 `ambiguousTimeout`；`createDnsRecord` 拒绝携带 `recordId`，`updateDnsRecord` 更新已有记录时要求匹配 `X-Admin-Confirm: updateDnsRecord`；`deleteDnsIpPoolItems` 在未绑定 D1 时返回 `503` fail-closed；`clearLogs` 显式回报 `statsCleared`；`testTelegram` 校验 Token 格式、加 `8s` 超时并对错误消息中的 Token 脱敏；IP 黑名单归一化匹配；登录页兼容读取 `error.details.remain`；`isMutableJsdelivrGithubAssetUrl` 在畸形 percent-encoding 时 fail-closed。
+- **前端增强修复**：皮肤保存补空结果守卫；`getSettingsBootstrap` 短缓存引入 `mutationEpoch`，仅非 `GET`/`HEAD` 请求递增并清空缓存，防止旧响应回填；`loadLogs(1, ..., true)` 与 D1 整理/清空后主动失效首页缓存；修复 TMDB 聚合开关读回逻辑。
+- **基础与告警修复**：`normalizeNodeNameList` 修复正则换行转义（不再误切 `r`/`n` 字符）；异常告警签名改为阈值形式避免数值波动重复告警；定时汇报新增 `d1Tidy` / `cfTrafficArchive` 分组。
+
+### 工程、构建与文档
+
+- **CI、e2e 与安全门禁**：`.github/workflows/release.yml` 对发布 tag 做 `encodeURIComponent`；`playwright.config.js` 改用独立 `scripts/run-e2e-server.mjs`（`shell: false` 传参防注入）；`visual.spec.mjs` 支持 `STRICT_VISUAL_FONTS=1` 将字体回退跳过升级为失败。`scripts/check-security.mjs` 新增 `.wrangler/` 禁止追踪、Telegram Bot Token 与硬编码 `JWT_SECRET`/`ADMIN_PASS` 扫描，取消跳过 `admin-runtime.template.html`，大文件跳过时输出警告。
+- **架构与产物校验**：`scripts/check-worker-architecture.mjs` 增加 `facadeModuleMaxLines` 上限（`30500`）及 `//#region` 嵌套 / 未闭合 / 多余结束校验；`build-admin-vendor.mjs` 写入并校验产物 `sha256`；`publish-dist.mjs` 仅发布 `.js` 至 `dist/vendor/`（移除公开暴露的 `frontend/dist/vendor/manifest.json`）并收紧 `--out` 边界；`check-cdn-paths.mjs` 逐字节校验 `dist/vendor` 与 `frontend/vendor` 一致；`sync-admin-runtime.mjs` 记录并校验增强 CSS/JS 源哈希。
+- **文档与测试**：同步更新 `docs/architecture.md`、`docs/glossary.md`、`docs/panel.md`、`docs/proxy-internals.md`、`docs/storage.md`、`README.md` 与 `AGENTS.md`；补充/更新单元测试与边界用例，完整 `npm run check`（603 项测试）通过。
+
 ## V20.5（2026-12-12）
 
 - **移除回源 `X-Forwarded-Host` / `X-Forwarded-Proto` 注入并增加重定向自回环防线**：`buildProxyRequestState` 不再向回源请求写入 Worker 自身的 `X-Forwarded-Host` 与 `X-Forwarded-Proto`（入站携带的对应头仍由 `DROP_REQUEST_HEADER_SET` 剔除），避免 MediaStationGo 等兼容后端据此构造脱离节点前缀的 Worker 域名 `302 Location`；同时在 `executeUpstreamFlow` 与 `maybeProbeEntryDirectRangeRedirectResponse` 增加 `remapWorkerSelfLoopRedirectUrl`，当直连上游仍返回指向 Worker 自身 `origin` 的跳转时，按是否携带节点前缀重映射回 `activeTargetBase`，防止 Worker 自回环请求自己触发 `404 Not Found`。

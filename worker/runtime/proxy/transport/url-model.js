@@ -95,7 +95,3 @@ export function targetNeedsDefaultPortCanonicalization(targetValue = "") {
   const authority = parseHttpTargetAuthority(targetValue);
   return authority !== null && !hasExplicitPortInAuthority(authority);
 }
-
-export function toGraphQLString(value) {
-  return JSON.stringify(String(value ?? ""));
-}

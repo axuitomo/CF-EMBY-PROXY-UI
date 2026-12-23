@@ -349,15 +349,28 @@ async function main() {
     allowPositionals: false,
   });
   const sourceHtml = await readText(sourceHtmlPath);
+  const enhancementCssPath = path.resolve(repoRoot, "frontend/enhancements/admin-enhancements.css");
+  const enhancementJsPath = path.resolve(repoRoot, "frontend/enhancements/admin-enhancements.js");
+  const [enhancementCss, enhancementJs] = await Promise.all([
+    readText(enhancementCssPath),
+    readText(enhancementJsPath),
+  ]);
   const nextIndexHtml = await materializeFrontendIndex(sourceHtml);
   const metadata = {
     source: "frontend/admin-runtime.template.html",
-    enhancements: "frontend/scripts/admin-runtime-enhancements.mjs",
+    enhancements: [
+      "frontend/enhancements/admin-enhancements.css",
+      "frontend/enhancements/admin-enhancements.js",
+    ],
     target: "frontend/index.html",
     sourceSha256: sha256(sourceHtml),
     enhancementsSha256: sha256(
       `${ADMIN_RUNTIME_ENHANCEMENT_STYLE}${ADMIN_RUNTIME_ENHANCEMENT_SCRIPT}`,
     ),
+    enhancementsSourcesSha256: {
+      "frontend/enhancements/admin-enhancements.css": sha256(enhancementCss),
+      "frontend/enhancements/admin-enhancements.js": sha256(enhancementJs),
+    },
     targetSha256: sha256(nextIndexHtml),
     generatedAt: new Date().toISOString(),
   };
@@ -369,6 +382,40 @@ async function main() {
         "[sync:admin-runtime] frontend/index.html 与模板及 runtime enhancements 不同步。",
       );
       process.exit(1);
+    }
+    const currentMetaRaw = await readText(targetMetaPath).catch(() => "");
+    if (currentMetaRaw) {
+      let currentMeta = null;
+      try {
+        currentMeta = JSON.parse(currentMetaRaw);
+      } catch {}
+      const expectedEnhancements = metadata.enhancements;
+      const actualEnhancements = Array.isArray(currentMeta?.enhancements)
+        ? currentMeta.enhancements
+        : [];
+      const enhancementsMatch =
+        actualEnhancements.length === expectedEnhancements.length &&
+        expectedEnhancements.every((entry, index) => actualEnhancements[index] === entry);
+      const sourceHashes = currentMeta?.enhancementsSourcesSha256;
+      const sourceHashesMatch =
+        sourceHashes &&
+        typeof sourceHashes === "object" &&
+        Object.keys(metadata.enhancementsSourcesSha256).every(
+          (key) => sourceHashes[key] === metadata.enhancementsSourcesSha256[key],
+        );
+      if (
+        !currentMeta ||
+        currentMeta.sourceSha256 !== metadata.sourceSha256 ||
+        currentMeta.enhancementsSha256 !== metadata.enhancementsSha256 ||
+        currentMeta.targetSha256 !== metadata.targetSha256 ||
+        !enhancementsMatch ||
+        !sourceHashesMatch
+      ) {
+        console.error(
+          "[sync:admin-runtime] frontend/.admin-runtime-sync.json 与当前模板或增强源码不同步，请重新运行 sync:admin-runtime。",
+        );
+        process.exit(1);
+      }
     }
     console.log(
       `[sync:admin-runtime] 已确认 frontend/index.html 同步完成 (${metadata.targetSha256})`,

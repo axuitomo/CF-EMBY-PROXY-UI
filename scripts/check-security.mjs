@@ -30,6 +30,10 @@ const FORBIDDEN_TRACKED_PATHS = [
     label: "Private key or certificate bundle",
     pattern: /\.(?:pem|key|p12|pfx|jks|keystore)$/i,
   },
+  {
+    label: "Local Wrangler state directory",
+    pattern: /(?:^|\/)\.wrangler\//i,
+  },
 ];
 
 const SKIP_CONTENT_PATTERNS = [
@@ -37,7 +41,6 @@ const SKIP_CONTENT_PATTERNS = [
   /^worker-configuration\.d\.ts$/,
   /^package-lock\.json$/,
   /^frontend\/index\.html$/,
-  /^frontend\/admin-runtime\.template\.html$/,
   /^frontend\/dist\//,
   /^frontend\/vendor\//,
   /^scripts\/check-security\.mjs$/,
@@ -63,8 +66,18 @@ const SECRET_RULES = [
     pattern: /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/,
   },
   {
+    name: "Telegram bot token literal",
+    pattern: /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/,
+  },
+  {
     name: "Hardcoded Cloudflare API token literal",
     pattern: /\b(?:CLOUDFLARE_API_TOKEN|CF_API_TOKEN)\s*[:=]\s*["'][A-Za-z0-9_-]{24,}["']/,
+  },
+  {
+    name: "Hardcoded JWT_SECRET or ADMIN_PASS literal",
+    pattern:
+      /\b(?:JWT_SECRET|ADMIN_PASS)\s*[:=]\s*["'](?!e2e-local-|test-|example-|placeholder-|your-)[A-Za-z0-9!@#$%^&*_.-]{16,}["']/,
+    skipPaths: [/^tests\//],
   },
 ];
 
@@ -96,10 +109,15 @@ for (const relativePath of trackedFiles) {
   const fullPath = path.join(repositoryRoot, normalized);
   if (!fs.existsSync(fullPath)) continue;
   const stat = fs.statSync(fullPath);
-  if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
+  if (!stat.isFile()) continue;
+  if (stat.size > 2 * 1024 * 1024) {
+    console.warn(`[check-security] skipped large file (>2 MiB): ${normalized} (${stat.size} B)`);
+    continue;
+  }
 
   const content = fs.readFileSync(fullPath, "utf8");
   for (const rule of SECRET_RULES) {
+    if (rule.skipPaths?.some((pattern) => pattern.test(normalized))) continue;
     if (rule.pattern.test(content)) {
       findings.push(`[secret-scan] ${rule.name} matched in ${normalized}`);
     }

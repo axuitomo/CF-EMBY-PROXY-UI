@@ -51,7 +51,7 @@ flowchart TD
 
 ### 可独立阅读的目录
 
-- `worker/core/`：`http-body`（有界请求/响应体）、`bounded-json`、`hashing`、`primitives`、`binding-state` / `runtime-binding-state`、`runtime-globals`、`build-info`。注意 `worker/` 下只有 20 个 `.js` 文件，错误码、HTTP 常量、配置 schema 等多数实现是 facade 内的 region，不是独立文件。
+- `worker/core/`：`http-body`（有界请求/响应体）、`bounded-json`、`hashing`、`primitives`、`binding-state` / `runtime-binding-state`、`runtime-globals`、`build-info`。当前 `worker/` 下共有 66 个 `.js` 文件，大部分控制面与数据面编排仍集中在 facade 内的 region，独立模块则按功能子域拆分。
 - `worker/runtime/admin/action-registry.js`：管理端 action 注册表与分组。
 - `worker/runtime/maintenance/mutation-queues.js`：KV/D1 变更队列与并发保护。
 - `worker/runtime/observability/log-binding-state.js`：日志 binding 的 isolate 级状态。

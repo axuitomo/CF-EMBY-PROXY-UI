@@ -99,3 +99,23 @@ export function isPotentialPrivateMediaAuthCookieName(name = "") {
   if (!normalized) return false;
   return PRIVATE_MEDIA_AUTH_COOKIE_KEYWORDS.some((keyword) => normalized.includes(keyword));
 }
+
+const HTTP_HEADER_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+// RFC 9110 §7.6.1: 中介在转发前必须解析 Connection 头并删除其中点名的所有逐跳字段。
+export function stripConnectionHopByHopHeaders(headers, options = {}) {
+  if (!(headers instanceof Headers)) return headers;
+  const preserveUpgrade = options.preserveUpgrade === true;
+  const connectionHeader = headers.get("Connection");
+  if (!connectionHeader) return headers;
+  for (const rawToken of connectionHeader.split(",")) {
+    const headerName = rawToken.trim().toLowerCase();
+    if (!headerName || !HTTP_HEADER_TOKEN_PATTERN.test(headerName)) continue;
+    if (preserveUpgrade && (headerName === "connection" || headerName === "upgrade")) continue;
+    try {
+      headers.delete(headerName);
+    } catch {}
+  }
+  if (!preserveUpgrade) headers.delete("Connection");
+  return headers;
+}

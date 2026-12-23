@@ -50,11 +50,11 @@ Worker 作为公网入口，外部只能看到 Cloudflare 边缘节点，而不�
 - **`.mp4` / `.mkv` / `.ts` / `.m4s` 等视频主流**：不在 Worker 内做黑洞预取，不调用 `caches.default.put()` 存大对象
 - **视频主流响应头**：Worker 对主字节流、`206`、播放列表和 smart-strm 响应一律下发 `Cache-Control: no-store`（`206` 的部分内容本就不能被共享缓存按偏移复用），缓存交给 Cache Rules 的“忽略源站并使用此 TTL”覆盖；如果你的规则选的是“遵循源站”，这些响应就不会被边缘缓存
 - **音频字节流与视频同判定**：`/Audio/{id}/stream|universal|original|download|file` 和 mp3 / flac / aac 等扩展名按主字节流处理（直通、无 API 重试、`no-store`），不再落进 `isApiRequest`；`/Audio/{id}/Lyrics` 这类元数据仍走 API 分支
-- **回源逐跳头不下发**：`connection` / `keep-alive` / `proxy-connection` / `te` / `trailer` / `transfer-encoding` 与 `Server`、`X-Powered-By` 一起在响应侧剔除；`Upgrade` 例外，101 握手会原样保留 `Connection: Upgrade`
+- **回源逐跳头不下发**：请求与响应两侧均会动态解析 `Connection` 并剔除其中点名的逐跳字段；响应侧同时剔除 `connection` / `keep-alive` / `proxy-authenticate` / `proxy-authorization` / `proxy-connection` / `te` / `trailer` / `transfer-encoding`、非 `101` 的 `upgrade`、`alt-svc`（防源站直连 H3 绕过 Worker），以及 `Server`、`X-Powered-By`；`101` 握手响应保留 `Upgrade` 并将 `Connection` 归一化为 `Upgrade`
 - **Worker Cache Key**：会主动剥离 Token、设备号、客户端版本、播放会话等与媒体二进制无关的 Emby 状态参数
 - **Cloudflare `cf` 提示**：回源 `fetch` 不附加任何 `cf` 字段（没有 `cacheEverything` / `cacheTtl`），不覆盖 Dashboard 里的 Cache Rules
 - **编码响应不入元数据缓存**：带 `Content-Encoding`（gzip / br 等）的响应不写 `caches.default`，因为缓存命中路径不会跟客户端重新协商 `Accept-Encoding`
-- **起播探测请求**：直连 Range 的 HEAD 探测结果按 isolate 缓存 30 秒、上限 256 条（键含节点、线路、目标 URL），缓存未命中时并发到达的分段请求会共享同一次 HEAD（结果写回缓存前也不会各打一次），同一节点的数百个分段请求不再各付一次 HEAD
+- **起播探测请求**：无鉴权大流 Range 请求的 HEAD 探测（不携带 `Range` / `If-Range`）结果按 isolate 缓存最长 30 秒、上限 256 条（键含节点、线路、目标 URL），仅缓存 `3xx` 跳转与明确的 `200`/`204`/`206` 非跳转结论（不负缓存 `4xx`/`5xx`），并遵守源站 `Cache-Control` 的 `no-store` / `no-cache` / `private` / `max-age`；并发冷探测不跨请求共享 Promise，避免 Cloudflare Workers 跨请求 I/O 错误
 - **受管流式响应**：播放列表连续 12 秒、媒体分片连续 15 秒没等到上游新数据时会中止上游流并记录 `stream_idle_timeout`。包装流不自动预读，只在下游请求读取时启动上游读取与计时，读到一块后立即清除计时器；下游没有下一次读取需求时不计时。客户端取消会终结输出流并释放读取器和计时器。明确的整流/下载路由（如 `/Videos/{id}/stream.ts`、`/Items/{id}/Download`，或带 `Static=true` / `Download=true`）按主字节流透传，不因 `.ts` 后缀套用分片超时；明确的 HLS / DASH、`stream/...` 或 `universal/...` 分片路径优先，即使带上述参数仍按分片处理。完整媒体端点按路径结尾匹配，不将其子目录整体视为整流；其余 `.ts` / `.m4s` 路径仍按分片处理
 
 ### 3. 轻量级元数据预热

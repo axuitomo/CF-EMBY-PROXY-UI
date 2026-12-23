@@ -284,9 +284,11 @@ export function renderAdminLoginDocumentHtml(options = {}) {
           return;
         }
         const baseErrorMessage = payload?.error?.message || payload?.message || (response.status ? ("登录失败（HTTP " + response.status + "）") : "登录失败");
-        const remainingAttempts = Number.isFinite(Number(payload?.remain))
-          ? Math.max(0, Number(payload.remain))
-          : null;
+        const rawRemain = payload?.error?.details?.remain ?? payload?.remain;
+        const remainingAttempts =
+          rawRemain !== null && rawRemain !== undefined && rawRemain !== "" && Number.isFinite(Number(rawRemain))
+            ? Math.max(0, Number(rawRemain))
+            : null;
         const errorMessage = remainingAttempts === null
           ? baseErrorMessage
           : remainingAttempts > 0

@@ -33,21 +33,21 @@
 
 日志页和仪表盘上的彩色小标签（`getResourceCategoryBadge`）是按下面的顺序逐条判定的，**命中即停**，所以顺序本身就是含义：
 
-| 面板标签     | 判定条件（按优先级）                                                    |
-| ------------ | ----------------------------------------------------------------------- |
-| 请求报错     | 状态码落在错误区间，最高优先级，压过下面所有分类                        |
-| 视频流分片   | 分类为 `segment`，或路径含 `.ts` / `.m4s`                               |
-| 播放列表     | 分类为 `manifest`，或路径含 `.m3u8` / `.mpd`                            |
-| 视频数据     | 分类为 `stream`，或路径含 `.mp4` / `.mkv` / `/stream` / `download=true` |
-| 图片海报     | 分类为 `image`，或路径含 `/images/` / `/emby/covers/` / `.jpg` / `.png` |
-| 字幕文件     | 分类为 `subtitle`，或路径含 `.srt` / `.vtt` / `.ass`                    |
-| 连接预热     | 分类为 `prewarm`：后台预热任务自己发出的请求                            |
-| 长连接通讯   | 分类为 `websocket`，或路径含 `websocket`                                |
-| 播放状态同步 | 路径含 `/sessions/playing`                                              |
-| 播放信息获取 | 路径含 `/playbackinfo`                                                  |
-| 用户认证     | 路径含 `/users/authenticate`                                            |
-| 媒体元数据   | 路径含 `/items/` / `/shows/` / `/movies/` / `/users/`                   |
-| 常规 API     | 都没命中时的兜底                                                        |
+| 面板标签     | 判定条件（按优先级）                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------------------- |
+| 请求报错     | 状态码落在错误区间，最高优先级，压过下面所有分类                                                        |
+| 视频流分片   | 分类为 `segment`，或路径含 `.ts` / `.m4s`（含 `hls*`/`dash` 下的 `.mp4` / `.fmp4` / `.cmfv` / `.cmfa`） |
+| 播放列表     | 分类为 `manifest`，或路径含 `.m3u8` / `.mpd`                                                            |
+| 视频数据     | 分类为 `stream`，或路径含 `.mp4` / `.mkv` / `/stream` / `download=true`                                 |
+| 图片海报     | 分类为 `image`，或路径含 `/images/` / `/emby/covers/` / `.jpg` / `.png`                                 |
+| 字幕文件     | 分类为 `subtitle`，或路径含 `.srt` / `.vtt` / `.ass`                                                    |
+| 连接预热     | 分类为 `prewarm`：后台预热任务自己发出的请求                                                            |
+| 长连接通讯   | 分类为 `websocket`，或路径含 `websocket`                                                                |
+| 播放状态同步 | 路径含 `/sessions/playing`                                                                              |
+| 播放信息获取 | 路径含 `/playbackinfo`                                                                                  |
+| 用户认证     | 路径含 `/users/authenticate`                                                                            |
+| 媒体元数据   | 路径含 `/items/` / `/shows/` / `/movies/` / `/users/`                                                   |
+| 常规 API     | 都没命中时的兜底                                                                                        |
 
 分类决定了后续处理：`视频流分片` / `播放列表` / `视频数据` 走薄透传并下发 `no-store`；`图片海报` / `字幕文件` / 白名单播放列表可以进边缘缓存与预热；`常规 API` 才可能被重试、被缓存。
 
@@ -139,14 +139,14 @@
 
 ### 协议与跳转
 
-| 面板字样            | 代码名                  | 默认值    | 解释                                                                                                                                                                                                                      |
-| ------------------- | ----------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 协议策略档位        | `protocolStrategy`      | `compat`  | `compat`：关闭 HTTP/2、HTTP/3，全程 HTTP/1.1；`balanced`：启用 H2/H3，但在 UTC+8 的 20:00–24:00 晚高峰降级到 HTTP/1.1；`aggressive`：全程 H2/H3，不降级。存进去的值不是 `balanced` 或 `aggressive` 时一律按 `compat` 处理 |
-| 协议回退与 403 重试 | `protocolFallback`      | 开        | 上游 403 或协议级失败时换 HTTP 版本重试一次                                                                                                                                                                               |
-| 路由控制            | `routingDecisionMode`   | `legacy`  | 全局只有 `legacy` / `simplified` 两档，存的值不是 `simplified` 时按 `legacy` 处理。节点级多一个 `inherit`（跟随全局）                                                                                                     |
-| 额外重试轮次        | `upstreamRetryAttempts` | 0         | 首次失败后额外重试几次，范围 0–3。每次重试都多消耗一次子请求预算                                                                                                                                                          |
-| 上游握手超时        | `upstreamTimeoutMs`     | 8000 毫秒 | 等上游响应的上限，范围 0–180000                                                                                                                                                                                           |
-| 一键恢复推荐值      | —                       | —         | 把当前分区字段改回默认值，仍需点保存才生效                                                                                                                                                                                |
+| 面板字样            | 代码名                  | 默认值    | 解释                                                                                                                                                                                                                  |
+| ------------------- | ----------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 协议策略档位        | `protocolStrategy`      | `compat`  | 保留兼容配置（`compat` / `balanced` / `aggressive`，非后两者按 `compat` 归一化）。在 Cloudflare Workers 运行时内无法通过 `fetch()` 强制回源 HTTP/1.1；H2/H3 协商由 Cloudflare 边缘与源站决定，上游 `Alt-Svc` 统一剥离 |
+| 协议回退与 403 重试 | `protocolFallback`      | 开        | 上游 403 且满足安全条件时，剥离敏感认证头后重试一次（Cloudflare Workers 内无法切换回源 HTTP 版本）                                                                                                                    |
+| 路由控制            | `routingDecisionMode`   | `legacy`  | 全局只有 `legacy` / `simplified` 两档，存的值不是 `simplified` 时按 `legacy` 处理。节点级多一个 `inherit`（跟随全局）                                                                                                 |
+| 额外重试轮次        | `upstreamRetryAttempts` | 0         | 首次失败后额外重试几次，范围 0–3。每次重试都多消耗一次子请求预算                                                                                                                                                      |
+| 上游握手超时        | `upstreamTimeoutMs`     | 8000 毫秒 | 等上游响应的上限，范围 0–180000                                                                                                                                                                                       |
+| 一键恢复推荐值      | —                       | —         | 把当前分区字段改回默认值，仍需点保存才生效                                                                                                                                                                            |
 
 ### 直连与省流
 
@@ -169,7 +169,7 @@
 | PlaybackInfo 缓存时间 | `playbackInfoCacheTtlSec`         | 60 秒         | 0–60    | 缓存有效期                                                                                                                                                                   |
 | PlaybackInfo 默认模式 | `defaultPlaybackInfoMode`         | `passthrough` | —       | 节点没显式指定时用哪种模式（`rewrite` 改写 / `passthrough` 透传）                                                                                                            |
 | 视频回传进度控制      | `videoProgressForwardEnabled`     | 开            | —       | 客户端上报的播放进度经 Worker 转给上游                                                                                                                                       |
-| 视频回传进度控制间隔  | `videoProgressForwardIntervalSec` | 8 秒          | 0–60    | 同一会话两次上报的最小间隔                                                                                                                                                   |
+| 视频回传进度控制间隔  | `videoProgressForwardIntervalSec` | 15 秒         | 0–60    | 同一会话两次上报的最小间隔                                                                                                                                                   |
 
 ### 放置
 
@@ -332,21 +332,21 @@
 
 面板按钮对应的管理 API action：
 
-| 面板操作                        | action                                             |
-| ------------------------------- | -------------------------------------------------- |
-| 保存设置                        | `saveConfig`                                       |
-| 导入全局设置 / 完整备份         | `importSettings` / `importFull`                    |
-| 保存 / 导入 / 删除节点          | `save` / `import` / `delete`                       |
-| 单节点探测 / 节点列表           | `pingNode` / `list` / `getNode`                    |
-| 批量开关主视频流策略            | `saveMainVideoStreamPolicyShortcuts`               |
-| 刷新 / 保存 DNS                 | `listDnsRecords` / `saveDnsRecords`                |
-| 日志查询 / 初始化 / 清空        | `getLogs` / `initLogsDb` / `clearLogs`             |
-| schema 检查                     | `getD1SchemaStatus`                                |
-| 整理预览 / 执行                 | `previewTidyData` → `tidyKvData` 或 `tidyD1Data`   |
-| Worker 与 HTML 更新 / 只传 HTML | `updateWorkerAndAdminIndex` / `uploadAdminIndex`   |
-| Worker 放置                     | `saveWorkerPlacement` / `getWorkerPlacementStatus` |
-| 运行状态 / 仪表盘               | `getRuntimeStatus` / `getDashboardStats`           |
-| 测试通知 / 手动日报             | `testTelegram` / `sendDailyReport`                 |
-| 清空全站缓存                    | `purgeCache`                                       |
+| 面板操作                        | action                                                                |
+| ------------------------------- | --------------------------------------------------------------------- |
+| 保存设置                        | `saveConfig`                                                          |
+| 导入全局设置 / 完整备份         | `importSettings` / `importFull`                                       |
+| 保存 / 导入 / 删除节点          | `save` / `import` / `delete`                                          |
+| 单节点探测 / 节点列表           | `pingNode` / `list` / `getNode`                                       |
+| 批量开关主视频流策略            | `saveMainVideoStreamPolicyShortcuts`                                  |
+| 刷新 / 保存 DNS                 | `listDnsRecords` / `saveDnsRecords`                                   |
+| 日志查询 / 初始化 / 清空        | `getLogs` / `initLogsDb` / `clearLogs`                                |
+| schema 检查                     | `getD1SchemaStatus`                                                   |
+| 整理预览 / 执行                 | `previewTidyData` → `tidyKvData` 或 `tidyD1Data`                      |
+| Worker 与 HTML 更新 / 只传 HTML | `updateWorkerAndAdminIndex` / `uploadAdminIndex`                      |
+| Worker 放置                     | `saveWorkerPlacement` / `getWorkerPlacementStatus`                    |
+| 运行状态 / 仪表盘               | `getRuntimeStatus` / `getDashboardSnapshot` / `getDashboardCoreStats` |
+| 测试通知 / 手动日报             | `testTelegram` / `sendDailyReport`                                    |
+| 清空全站缓存                    | `purgeCache`                                                          |
 
 二次确认走 `X-Admin-Confirm` 请求头，缺了会直接 428 `CONFIRMATION_REQUIRED`。需要确认头的动作：`purgeCache`、`saveDnsRecords`、`clearLogs`、`exportConfig`、`exportSettings`（含密钥导出）、以及 D1 主键高危修复的 `repairD1Schema`。

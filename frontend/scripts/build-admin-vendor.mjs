@@ -391,9 +391,10 @@ async function ensurePinnedTarball(pin, { lock, offline, force }) {
     throw new Error(`npm 元数据里没有 ${pin.packageName}@${pin.version} 的 tarball`);
   const buffer = await downloadToBuffer(versionMetadata.dist.tarball);
   const integrity = `sha512-${await sha512Base64(buffer)}`;
-  if (recorded?.integrity && recorded.integrity !== integrity)
+  const expectedIntegrity = recorded?.integrity || versionMetadata.dist.integrity || "";
+  if (expectedIntegrity && expectedIntegrity !== integrity)
     throw new Error(
-      `上游 tarball 与 vendor.lock.json 不一致：${pin.packageName}@${pin.version}（锁 ${recorded.integrity}，实际 ${integrity}）`,
+      `上游 tarball 完整性校验失败：${pin.packageName}@${pin.version}（期望 ${expectedIntegrity}，实际 ${integrity}）`,
     );
   await fs.mkdir(path.dirname(tarballPath), { recursive: true });
   await fs.writeFile(tarballPath, buffer);
@@ -488,6 +489,7 @@ async function buildVendorArtifacts({ offline, force }) {
       note: pin.note,
       upstreamBytes,
       bytes: buffer.length,
+      sha256: createHash("sha256").update(buffer).digest("hex"),
       gzipBytes: gzipBytes(buffer),
       upstreamGzipBytes: await readUpstreamGzipBytes(packageDirectory, pin),
       ...(iconNames ? { iconNames, iconCount: iconNames.length } : {}),
@@ -551,6 +553,13 @@ async function verifyArtifacts() {
     }
     if (buffer.length !== asset.bytes)
       problems.push(`${pin.key} 产物大小与 manifest 不一致：${buffer.length} ≠ ${asset.bytes}`);
+    if (asset.sha256) {
+      const actualSha256 = createHash("sha256").update(buffer).digest("hex");
+      if (actualSha256 !== asset.sha256)
+        problems.push(
+          `${pin.key} 产物 sha256 与 manifest 不一致：${actualSha256} ≠ ${asset.sha256}`,
+        );
+    } else problems.push(`${pin.key} 的 manifest 缺少 sha256`);
     if (asset.treeShaken && buffer.length >= asset.upstreamBytes)
       problems.push(`${pin.key} 摇树后反而变大：${buffer.length} ≥ ${asset.upstreamBytes}`);
   }
@@ -587,7 +596,7 @@ async function verifyArtifacts() {
   }
 
   const staleFiles = (await fs.readdir(outputDirectory).catch(() => [])).filter(
-    (name) => name.endsWith(".js") && !expectedKeys.has(name),
+    (name) => name !== "manifest.json" && !expectedKeys.has(name),
   );
   for (const name of staleFiles) problems.push(`vendor/ 里有与当前 pins 无关的残留产物：${name}`);
 

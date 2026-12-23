@@ -1,5 +1,8 @@
 import { corsHeaders } from "../../../core/http.js";
 
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+
 export function getCorsHeadersForResponse(_env, request, originOverride = null) {
   const reqOrigin = request.headers.get("Origin");
   const reqHeaders =
@@ -10,7 +13,7 @@ export function getCorsHeadersForResponse(_env, request, originOverride = null) 
       originOverride || reqOrigin || corsHeaders["Access-Control-Allow-Origin"],
     "Access-Control-Allow-Methods": corsHeaders["Access-Control-Allow-Methods"],
     "Access-Control-Allow-Headers": reqHeaders,
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, ETag",
     "Access-Control-Max-Age": "86400",
   };
 }
@@ -59,7 +62,7 @@ export function isEmbyWebProxyPath(proxyPath = "") {
 
 export function encodeBase64UrlUtf8(value = "") {
   const text = String(value || "");
-  const bytes = new TextEncoder().encode(text);
+  const bytes = utf8Encoder.encode(text);
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -75,5 +78,5 @@ export function decodeBase64UrlUtf8(value = "") {
   const padded = normalized + (padding ? "=".repeat(4 - padding) : "");
   const binary = atob(padded);
   const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
+  return utf8Decoder.decode(bytes);
 }

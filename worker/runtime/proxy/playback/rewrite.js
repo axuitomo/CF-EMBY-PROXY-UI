@@ -1,3 +1,4 @@
+import { getUtf8ByteLength } from "../../../core/primitives.js";
 import { createPlaybackInfoRepresentation, isPlaybackInfoRepresentation } from "./contract.js";
 
 // 不变量：PlaybackInfoCacheStore 会共享表示层的 payload 对象（命中路径不再重新解析整包 body，
@@ -8,11 +9,13 @@ export function sanitizePlaybackInfoSerializedResponseHeaders(headers) {
   const sanitizedHeaders =
     headers instanceof Headers ? new Headers(headers) : new Headers(headers || {});
   [
+    "Content-Digest",
     "Content-Encoding",
     "Content-Length",
     "Content-MD5",
     "Digest",
     "ETag",
+    "Repr-Digest",
     "Transfer-Encoding",
   ].forEach((header) => sanitizedHeaders.delete(header));
   sanitizedHeaders.set("Content-Type", "application/json; charset=utf-8");
@@ -160,7 +163,7 @@ export function rewritePlaybackInfoRepresentation(representation, options = {}) 
     };
   }
   const bodyText = JSON.stringify(rewriteResult.payload);
-  const bodyBytes = new TextEncoder().encode(bodyText).byteLength;
+  const bodyBytes = getUtf8ByteLength(bodyText);
   const response = representation.response;
   try {
     Promise.resolve(response.body?.cancel?.()).catch(() => {});

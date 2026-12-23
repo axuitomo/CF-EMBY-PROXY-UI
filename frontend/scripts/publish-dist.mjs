@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, readdir, rm } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -16,17 +16,19 @@ const { values: cliOptions } = parseCliArgs({
   strict: true,
   allowPositionals: false,
 });
-const outDirectory = cliOptions.out
-  ? path.resolve(cliOptions.out)
-  : path.join(frontendDirectory, "dist");
+const defaultDistDirectory = path.join(frontendDirectory, "dist");
+const outDirectory = cliOptions.out ? path.resolve(cliOptions.out) : defaultDistDirectory;
 
 // 管理端仍是单文件交付：dist 里只有 index.html + vendor/（Worker 同源代理用的摇树产物）。
 // 模板没有 module script，走打包器只会原样搬运，所以这里直接覆盖输出目录，并清掉历史残留。
-if (
-  outDirectory === frontendDirectory ||
-  frontendDirectory.startsWith(`${outDirectory}${path.sep}`)
-) {
-  throw new Error(`[publish-dist] 拒绝写入 ${outDirectory}：会覆盖管理端源码目录`);
+const isFrontendSelfOrAncestor =
+  outDirectory === frontendDirectory || frontendDirectory.startsWith(`${outDirectory}${path.sep}`);
+const isInsideFrontend = outDirectory.startsWith(`${frontendDirectory}${path.sep}`);
+const isAllowedDistDir =
+  outDirectory === defaultDistDirectory ||
+  outDirectory.startsWith(`${defaultDistDirectory}${path.sep}`);
+if (isFrontendSelfOrAncestor || (isInsideFrontend && !isAllowedDistDir)) {
+  throw new Error(`[publish-dist] 拒绝写入 ${outDirectory}：会覆盖管理端源码或 vendor 目录`);
 }
 
 // 只清空目录内容、不删目录本身：Windows 上别的进程（wrangler dev 的 assets 监听）会把
@@ -52,7 +54,14 @@ if (vendorFiles.length === 0) {
     "[publish-dist] 缺少 frontend/vendor/ 产物，请先运行 node frontend/scripts/build-admin-vendor.mjs",
   );
 }
-await cp(vendorSourceDirectory, path.join(outDirectory, "vendor"), { recursive: true });
+const vendorOutDirectory = path.join(outDirectory, "vendor");
+await mkdir(vendorOutDirectory, { recursive: true });
+for (const fileName of vendorFiles) {
+  await copyFile(
+    path.join(vendorSourceDirectory, fileName),
+    path.join(vendorOutDirectory, fileName),
+  );
+}
 console.log(
   `[publish-dist] ${path.relative(frontendDirectory, outDirectory)}/vendor/ <- vendor/（${vendorFiles.length} 个文件）`,
 );
