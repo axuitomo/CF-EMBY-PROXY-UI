@@ -40,11 +40,11 @@ test(
     assert.equal(payload.information.teeBodyMiB, 16);
     assert.ok(
       payload.information.teeUnreadBranchMiB >= 4,
-      "unread tee branch keeps the body alive",
+      `unread tee branch keeps the body alive (got ${payload.information.teeUnreadBranchMiB.toFixed(2)} MiB)`,
     );
     assert.ok(
       payload.information.teeCancelledBranchMiB <= 4,
-      "cancelled tee branch frees the body",
+      `cancelled tee branch frees the body (got ${payload.information.teeCancelledBranchMiB.toFixed(2)} MiB)`,
     );
   },
 );

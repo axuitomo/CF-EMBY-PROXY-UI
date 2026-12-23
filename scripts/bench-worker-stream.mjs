@@ -198,43 +198,55 @@ let cachedGc = null;
 function runGarbageCollection() {
   if (typeof globalThis.gc === "function") {
     globalThis.gc();
+    globalThis.gc();
     return;
   }
   if (!cachedGc) {
     v8.setFlagsFromString("--expose_gc");
     cachedGc = vm.runInNewContext("gc");
   }
+  // Two passes let V8 finalize external ArrayBuffer backing stores released by cancelled streams.
+  cachedGc();
   cachedGc();
 }
 
+async function consumeResponseWithClone(config, cancelSecond) {
+  let sent = 0;
+  const response = new Response(
+    new ReadableStream({
+      pull(controller) {
+        // Allocate a fresh backing store per chunk so zero-copy tee() on Node 24 still measures 16 MiB.
+        controller.enqueue(new Uint8Array(config.pumpChunkBytes));
+        sent += 1;
+        if (sent === config.teeChunks) controller.close();
+      },
+    }),
+    { status: 200 },
+  );
+  const clone = response.clone();
+  const reader = response.body.getReader();
+  while (!(await reader.read()).done);
+  reader.releaseLock();
+  if (cancelSecond) {
+    await clone.body.cancel();
+    return null;
+  }
+  return clone;
+}
+
 async function measureTeeRetention(config) {
-  const chunk = new Uint8Array(config.pumpChunkBytes);
-  const bodyBytes = config.teeChunks * chunk.byteLength;
+  const bodyBytes = config.teeChunks * config.pumpChunkBytes;
   const retained = async (cancelSecond) => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     runGarbageCollection();
     const before = process.memoryUsage().arrayBuffers;
-    let sent = 0;
-    const response = new Response(
-      new ReadableStream({
-        pull(controller) {
-          controller.enqueue(chunk);
-          sent += 1;
-          if (sent === config.teeChunks) controller.close();
-        },
-      }),
-      { status: 200 },
-    );
-    const clone = response.clone();
-    const reader = response.body.getReader();
-    while (!(await reader.read()).done);
-    if (cancelSecond) await clone.body.cancel();
-    reader.releaseLock();
+    const clone = await consumeResponseWithClone(config, cancelSecond);
     await new Promise((resolve) => setTimeout(resolve, 20));
     runGarbageCollection();
     const after = process.memoryUsage().arrayBuffers;
     // Keep the unread branch strongly referenced past measurement so GC cannot collect it early.
-    if (!cancelSecond && clone.body === null) throw new Error("unexpected null clone body");
+    if (!cancelSecond && (!clone || clone.body === null))
+      throw new Error("unexpected null clone body");
     return Math.max(0, after - before);
   };
   return {
