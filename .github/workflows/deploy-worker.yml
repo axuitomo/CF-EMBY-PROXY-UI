@@ -1,25 +1,7 @@
 name: Deploy Worker
 
 on:
-  push:
-    branches:
-      - main
-      - master
-    paths:
-      - "worker/**"
-      - "worker.js"
-      - "scripts/build-worker.mjs"
-      - "scripts/worker-build-lib.mjs"
-      - "vite.worker.config.js"
-      - "frontend/**"
-      - "package.json"
-      - "package-lock.json"
-      - "wrangler.toml"
-      - ".github/workflows/deploy-worker.yml"
-      # 部署侧从 .nvmrc 取 Node 版本、从 .npmrc 取源与 engine-strict：改这两个文件
-      # 会改变部署环境，所以也要触发。
-      - ".nvmrc"
-      - ".npmrc"
+  # 默认仅手动触发部署，避免每次 push 自动部署到生产环境。
   workflow_dispatch:
 
 permissions:

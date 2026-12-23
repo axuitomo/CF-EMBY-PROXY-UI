@@ -2829,10 +2829,14 @@ test("deploy and CI workflows stay aligned on .nvmrc, npm scripts, and Worker st
   assert.match(wranglerConfig, /\[assets\][\s\S]*html_handling\s*=\s*"none"/);
 
   const deployWorkflow = parsedWorkflows.get("deploy-worker.yml");
+  assert.equal(
+    deployWorkflow?.on?.push,
+    undefined,
+    "deploy-worker.yml must stay manual-only without push auto-deploy",
+  );
   assert.ok(
-    Array.isArray(deployWorkflow?.on?.push?.paths) &&
-      deployWorkflow.on.push.paths.includes("frontend/**"),
-    'deploy-worker.yml must trigger on "frontend/**" changes',
+    deployWorkflow?.on && Object.hasOwn(deployWorkflow.on, "workflow_dispatch"),
+    "deploy-worker.yml must keep workflow_dispatch for manual deploys",
   );
   const deploySteps = deployWorkflow?.jobs?.deploy?.steps || [];
   const findStepIndex = (predicate) => deploySteps.findIndex(predicate);

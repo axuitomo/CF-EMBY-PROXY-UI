@@ -18,6 +18,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs as parseCliArgs } from "node:util";
+import v8 from "node:v8";
+import vm from "node:vm";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "..");
@@ -191,11 +193,26 @@ function measureHeaders(proxyService, config) {
   };
 }
 
+let cachedGc = null;
+
+function runGarbageCollection() {
+  if (typeof globalThis.gc === "function") {
+    globalThis.gc();
+    return;
+  }
+  if (!cachedGc) {
+    v8.setFlagsFromString("--expose_gc");
+    cachedGc = vm.runInNewContext("gc");
+  }
+  cachedGc();
+}
+
 async function measureTeeRetention(config) {
   const chunk = new Uint8Array(config.pumpChunkBytes);
   const bodyBytes = config.teeChunks * chunk.byteLength;
   const retained = async (cancelSecond) => {
     await new Promise((resolve) => setTimeout(resolve, 20));
+    runGarbageCollection();
     const before = process.memoryUsage().arrayBuffers;
     let sent = 0;
     const response = new Response(
@@ -212,9 +229,12 @@ async function measureTeeRetention(config) {
     const reader = response.body.getReader();
     while (!(await reader.read()).done);
     if (cancelSecond) await clone.body.cancel();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const after = process.memoryUsage().arrayBuffers;
     reader.releaseLock();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    runGarbageCollection();
+    const after = process.memoryUsage().arrayBuffers;
+    // Keep the unread branch strongly referenced past measurement so GC cannot collect it early.
+    if (!cancelSecond && clone.body === null) throw new Error("unexpected null clone body");
     return Math.max(0, after - before);
   };
   return {
