@@ -498,6 +498,7 @@ import {
   parseCookieHeader,
 } from "./proxy/transport/cookies.js";
 import {
+  MEDIA_REDIRECT_SAFE_HEADER_NAMES,
   matchPrivateMediaAuthHeaderName,
   normalizeWorkerCacheParamName,
   stripConnectionHopByHopHeaders,
@@ -15594,8 +15595,9 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
       const { requestMethod, requestTraits, protocolFallback } = execution;
       const { newHeaders, adminCustomHeaders, preparedBody, preparedBodyMode } = transport;
       const transportTemplate = transport?.transportTemplate || null;
-      // relay 目标由客户端指定，管理员配置的凭据不能发过去。
-      const isClientControlledTarget = execution?.playbackRelayTargetUrl instanceof URL;
+      // __playback-relay 用于快速添加外部线路：客户端凭据可随中继透传，管理员 node.headers 凭据已在
+      // buildProxyRequestState 中隔离；明确云存储预签名 URL 首跳仍剥离全部鉴权头与 Cookie。
+      const isPlaybackRelayTarget = execution?.playbackRelayTargetUrl instanceof URL;
       const baseHeaderEntries = Array.isArray(transportTemplate?.baseHeaderEntries)
         ? transportTemplate.baseHeaderEntries
         : [...newHeaders.entries()];
@@ -15657,13 +15659,10 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
           }
           targetHeaders.delete("Cookie");
         };
-        if (isClientControlledTarget) {
-          // relay 目标由客户端指定，一律剥离客户端与节点管理员的鉴权头和 Cookie。
-          stripAllClientAuthHeaders(headers);
-          if (!adminCustomHasOrigin) headers.delete("Origin");
-          if (!adminCustomHasReferer) headers.delete("Referer");
-        } else if (isExternalRedirect) {
-          // 上游触发的跨域跳转允许透传授权头与 Cookie；明确云存储预签名 URL 首跳立即剥离授权头、Cookie 与私有鉴权头，
+        const isExternalTarget = isExternalRedirect || isPlaybackRelayTarget;
+        if (isExternalTarget) {
+          // 上游触发的跨域跳转与 __playback-relay 均允许透传客户端授权头与 Cookie（后者已在
+          // buildProxyRequestState 隔离管理员鉴权头与 Cookie）；明确云存储预签名 URL 首跳立即剥离，
           // 通用限时签名 URL 首跳保留授权头以兼容前后端分离 Emby/Jellyfin，若遇 403 再由 protocolFallback 剥离重试。
           if (isPresignedStorageUrl(targetUrl)) stripAllClientAuthHeaders(headers);
           if (!adminCustomHasOrigin) headers.delete("Origin");
@@ -15672,7 +15671,7 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         const skipAuthOnFallbackRetry =
           isProtocolFallbackRetry && protocolFallback && shouldStripAuthOnProtocolFallback;
         if (skipAuthOnFallbackRetry) {
-          if (isExternalRedirect) stripAllClientAuthHeaders(headers);
+          if (isExternalTarget) stripAllClientAuthHeaders(headers);
           else stripSensitiveProxyAuthHeaders(headers);
         }
         if (
@@ -15744,7 +15743,7 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
             isRewritableM3u8Request ||
             isBinaryMediaStreamRequest) &&
           (effectiveMethod === "GET" || effectiveMethod === "HEAD") &&
-          !(skipAuthOnFallbackRetry && isExternalRedirect)
+          !(skipAuthOnFallbackRetry && isExternalTarget)
         )
           headers.set("Accept-Encoding", "identity");
         /** @type {WorkerRequestInit} */
@@ -16716,6 +16715,7 @@ function defineProxyHandlerDeliveryMethods(dependencies = {}, kernel = {}) {
           {
             effectiveRealClientIpMode: execution.effectiveRealClientIpMode,
             effectiveMediaAuthMode: execution.effectiveMediaAuthMode,
+            isPlaybackRelay: execution.playbackRelayTargetUrl instanceof URL,
           },
         );
         const playbackInfoCachedResponse = await kernel.tryServePlaybackInfoResponseCache(
@@ -21005,10 +21005,20 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
       DROP_REQUEST_HEADER_SET.forEach((h) => newHeaders.delete(h));
       const adminCustomHeaders = /* @__PURE__ */ new Set();
       let adminCustomCookie = null;
+      const isPlaybackRelay = options.isPlaybackRelay === true;
       if (node.headers && typeof node.headers === "object")
         for (const [hKey, hVal] of Object.entries(node.headers)) {
           const lowerKey = String(hKey).toLowerCase();
           if (DROP_REQUEST_HEADER_SET.has(lowerKey)) continue;
+          // __playback-relay 仅透传客户端凭据，跳过节点管理员配置的鉴权头与 Cookie，
+          // 避免被带往 __pb_target 或经 normalizeMediaAuthHeaders 合成/写入跳转 URL。
+          if (
+            isPlaybackRelay &&
+            (lowerKey === "cookie" ||
+              MEDIA_REDIRECT_SAFE_HEADER_NAMES.has(lowerKey) ||
+              matchPrivateMediaAuthHeaderName(lowerKey))
+          )
+            continue;
           if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(String(hKey))) continue;
           const safeVal = String(hVal ?? "");
           if (/[^\t\x20-\x7e\x80-\xff]/.test(safeVal)) continue;

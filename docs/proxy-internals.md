@@ -112,20 +112,20 @@ Worker 作为公网入口，外部只能看到 Cloudflare 边缘节点，而不�
 
 节点编辑面板中的“媒体认证头模式”建议按下面理解：
 
-- `auto`（默认推荐）：识别请求里已有的认证头家族；没有可识别 scheme 时，依次从 `X-Emby-Token` / `X-MediaBrowser-Token` / `Bearer` / 查询参数 `api_key`（或 `ApiKey`）提取 token，合成 `Authorization: MediaBrowser Token=...`（Emby 与 Jellyfin 都接受该 scheme），原 token 载体保留；已识别的 `Emby` scheme 会统一改写成 `MediaBrowser`，因为 Jellyfin 12 只接受后者，显式 `emby` 模式才保留 `Emby`
+- `auto`（默认推荐）：识别请求里已有的认证头家族；没有可识别 scheme 时，依次从 `X-Emby-Token` / `X-MediaBrowser-Token` / `Bearer` / 查询参数 `api_key`（或 `ApiKey`）提取 token，合成 `Authorization: MediaBrowser Token=...`（Emby 与 Jellyfin 都接受该 scheme）；其中 `X-Emby-Token` / `X-MediaBrowser-Token` 原载体保留，**`Authorization: Bearer ...` 会被改写为 `MediaBrowser Token=...`**（Emby 与 Jellyfin 原生均不接受 `Bearer`；若自建网关依赖 `Bearer` 请使用 `passthrough` 模式），而 `Authorization: Basic ...` 等非媒体/非 `Bearer` scheme 会原样保留不覆盖；已识别的 `Emby` scheme 会统一改写成 `MediaBrowser`，因为 Jellyfin 12 只接受后者，显式 `emby` 模式才保留 `Emby`
 - `emby`：强制改写为 `Emby` 家族，直连重定向查询参数用 `api_key`
-- `jellyfin`：强制改写为 `MediaBrowser` 家族，删除 `X-Emby-Authorization` 与 `X-MediaBrowser-Authorization`（保留原 `X-Emby-Token` / `X-MediaBrowser-Token`，Jellyfin 12 关闭 legacy 时会自动忽略），直连重定向查询参数用 `ApiKey`
+- `jellyfin`：强制改写为 `MediaBrowser` 家族，对合成/合并进 `Token="..."` 的值做 URI 编码（对齐 Jellyfin `AuthorizationContext` 的 `WebUtility.UrlDecode`），删除 `X-Emby-Authorization` 与 `X-MediaBrowser-Authorization`（保留原 `X-Emby-Token` / `X-MediaBrowser-Token`，Jellyfin 12 关闭 legacy 时会自动忽略），直连重定向查询参数用 `ApiKey`
 - `passthrough`：完全透传（保留原始认证头），不改写 `Authorization` / `X-Emby-Authorization` / `X-MediaBrowser-Authorization`，适合你已确认上游需要保留原始头部的场景
 
 > **Jellyfin 12 注意**：`EnableLegacyAuthorization` 默认关闭后，`X-Emby-Token`、`X-MediaBrowser-Token`、`X-Emby-Authorization`、`Emby` scheme 和 `api_key` 查询参数都会被上游忽略，只剩 `Authorization: MediaBrowser Token=...` 与 `ApiKey` 查询参数。`auto` 模式已自动补 `MediaBrowser` scheme；若客户端只把 token 放在 `api_key` / `ApiKey` 查询里、没有任何认证头，非 `passthrough` 模式的 Worker 会从查询参数提取 token 并补出 `Authorization` 头；若客户端发送的 `Authorization` / `X-Emby-Authorization` 只带设备信息、token 放在 `X-Emby-Token` 等头里，Worker 也会把 token 合并进 `Authorization`，这两种迁移场景都无需额外配置；`passthrough` 模式完全透传、不做改写。
 >
-> **直连回退与跳转鉴权兼容**：跳转允许暴露 APIKEY / token 与授权头。只要请求中可提取到 token（`Authorization` / `X-Emby-Authorization` 的 `Token=`、`X-Emby-Token` / `X-MediaBrowser-Token`、`Bearer` 或原始 URL 的 `api_key` / `ApiKey`，含 `passthrough` 模式），同源（含相对路径重写与 Worker 同源 URL）和跨域 `3xx` 均会自动补全查询鉴权（`auto` 同时补 `api_key` 与 `ApiKey`，`emby` 只补 `api_key`，`jellyfin` 只补 `ApiKey`），不再因同时携带私密 Cookie/头而返回 `409`；无 token 且依赖私密 Cookie 或非 Token 头的请求，在入口/跳转 `DIRECT` 分支会自动回退 Worker 代理跟跳（跳数用尽或流式上传体则透传 `3xx`）。Worker 跟随上游触发的跨域跳转时透传客户端授权头与 Cookie（仍隔离 `__playback-relay` 客户端可控目标）；遇到 S3 / R2 / OSS / GCS / COS / OBS / Azure SAS 等明确云存储预签名 URL 时，不改写查询参数且首跳立即剥离 `Authorization` / `X-Emby-Authorization` / `X-Emby-Token`、`Cookie` 与私有鉴权头；遇到通用限时签名 URL（`expires` / `expire` / `exp` / `deadline` 搭配 `token` / `sign` / `sig` / `signature` / `auth_key` / `md5` / `st`，以及 `auth_key`、`wssecret` + `wstime`）时，同样不改写查询参数，但首跳保留授权头以兼容前后端分离 Emby / Jellyfin，若严格签名存储返回 `403` 再由 `protocolFallback` 剥离授权头重试。
+> **直连回退与跳转鉴权兼容**：跳转允许暴露 APIKEY / token 与授权头。只要请求中可提取到 token（`Authorization` / `X-Emby-Authorization` 的 `Token=`、`X-Emby-Token` / `X-MediaBrowser-Token`、`Bearer` 或原始 URL 的 `api_key` / `ApiKey`，含 `passthrough` 模式）且 `Authorization` 不是 `Basic`/自定义 scheme，同源（含相对路径重写与 Worker 同源 URL）和跨域 `3xx` 均会自动补全查询鉴权（`auto` 同时补 `api_key` 与 `ApiKey`，`emby` 只补 `api_key`，`jellyfin` 只补 `ApiKey`），不再因同时携带私密 Cookie/头而返回 `409`；无 token、携带 `Basic`/自定义 `Authorization` scheme 或仅依赖私密 Cookie/非 Token 头的请求，在入口/跳转 `DIRECT` 分支会自动回退 Worker 代理跟跳（跳数用尽或流式上传体则透传 `3xx`）。Worker 跟随上游触发的跨域跳转或 `__playback-relay` 快速外链中继时均透传客户端授权头与 Cookie（`__playback-relay` 仍隔离节点管理员 `node.headers` 中配置的鉴权头与 Cookie）；遇到 S3 / R2 / OSS / GCS / COS / OBS / TOS / Azure SAS（含 `sv`+`sig`）等明确云存储预签名 URL 时，不改写查询参数且首跳立即剥离 `Authorization` / `X-Emby-Authorization` / `X-Emby-Token`、`Cookie` 与私有鉴权头（含精确头名 `CF-Access-Jwt-Assertion` / `X-JWT` / `X-HMAC` / `X-Sign` / `X-Auth-Sign`）；遇到通用限时签名 URL（`expires` / `expire` / `exp` / `deadline` 搭配 `token` / `sign` / `sig` / `signature` / `auth_key` / `md5` / `st`，以及 `auth_key`、`_upt`、`wssecret` + `wstime`）时，同样不改写查询参数，但首跳保留授权头以兼容前后端分离 Emby / Jellyfin，若严格签名存储返回 `403` 再由 `protocolFallback` 剥离授权头重试。
 >
 > **节点地址**：Jellyfin 12 移除了 `/emby` 与 `/mediabrowser` 路由前缀，节点 `target` 建议直接填站点根（如 `https://jellyfin.example`）。Worker 的节点探测和上游 `Location` 映射会容忍多出来的 `/emby` 根，普通代理请求、PlaybackInfo 改写与元数据预热仍严格按配置的 `target` 基路径回源。
 
 ### 播放中继（`__playback-relay`）
 
-`PlaybackInfo` 里的绝对外域媒体地址会改写为 `/__playback-relay/...?__pb_target=<base64url>`。中继只接受 `http:` / `https:`，转发 `Range` / `If-Range`，但不携带节点管理员配置的 Cookie、`Authorization`、`X-Api-Key` 等凭据；这些请求不写 metadata / PlaybackInfo 缓存。
+`__playback-relay` 用于快速添加外部线路而无需额外节点配置；`PlaybackInfo` 里的绝对外域媒体地址也会改写为 `/__playback-relay/...?__pb_target=<base64url>`。中继只接受 `http:` / `https:`，转发 `Range` / `If-Range` 以及客户端自带的鉴权头与 `Cookie`（支持直连 `3xx` 或 Worker 代理跟随，遇到明确云存储预签名 URL 首跳仍剥离全部鉴权头与 `Cookie`，遇到 `403` 仍由 `protocolFallback` 剥离重试）；为防止节点管理员私钥外泄，**节点 `node.headers` 中配置的管理员鉴权头与 `Cookie` 仍会被隔离**，且请求不写 metadata / PlaybackInfo 缓存、不参与多 target failover。
 
 清单（`.m3u8` / `.mpd`）的 relay 路径会额外编码目标 origin，清单内的相对分片、密钥和初始化片段可以继续走中继；对于 `#EXTM3U` 响应（含无 `.m3u8` 后缀但 `Content-Type` 为 MPEGURL 的清单，上限 2 MiB），Worker 还会重写节点代理下的根相对与同源绝对 URI（以及 `URI="..."` 属性），并在 `__playback-relay` 下将绝对 URI、根相对 URI、逃逸出 `/~<origin>` 的相对路径与无后缀清单内的相对 URI 一并改写回中继路径。`.m3u8` 不写入 `caches.default`，每次请求按入口与线路变体动态改写。清单 URL 查询参数中的鉴权不会自动继承到相对分片，分片需要自带鉴权，或由 CDN 通过 Cookie 等机制授权。
 
@@ -192,4 +192,4 @@ flowchart TD
   Drop --> Finish
 ```
 
-> 跳转分支按兼容策略运行：允许向同源与跨域跳转暴露 APIKEY / token（预签名存储 URL 不追加查询参数且跟跳时剥离 `Authorization`）；非 http(s) 或无法解析的 `Location` 一律删除；`__playback-relay` 仍隔离客户端与管理员凭据。详细分层见 [`architecture.md` 第 3 节](./architecture.md#3-请求生命周期)。
+> 跳转分支按兼容策略运行：允许向同源与跨域跳转暴露 APIKEY / token 与授权头（预签名存储 URL 不追加查询参数且跟跳时剥离 `Authorization`）；非 http(s) 或无法解析的 `Location` 一律删除；`__playback-relay` 透传客户端凭据，但仍隔离节点管理员 `node.headers` 中配置的鉴权头与 Cookie。详细分层见 [`architecture.md` 第 3 节](./architecture.md#3-请求生命周期)。

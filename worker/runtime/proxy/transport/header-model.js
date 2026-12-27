@@ -83,12 +83,24 @@ const PRIVATE_MEDIA_AUTH_COOKIE_KEYWORDS = [
 // 关键字全是小写、无正则元字符；一条预编译正则比逐个 includes 便宜，
 // 并且在未命中时是一次线性扫描而不是 13 次。
 const PRIVATE_MEDIA_AUTH_NAME_PATTERN = new RegExp(PRIVATE_MEDIA_AUTH_NAME_KEYWORDS.join("|"));
+// 精确无歧义的自定义私有鉴权头：避免把 sign/sig/jwt/hmac 等短词放进子串正则误伤 x-signal 等头，
+// 也避免把 x-nonce/x-timestamp 等每请求随机头塞进缓存身份分区导致命中率归零。
+const EXACT_PRIVATE_MEDIA_AUTH_HEADER_NAMES = new Set([
+  "cf-access-jwt-assertion",
+  "x-jwt",
+  "x-hmac",
+  "x-sign",
+  "x-auth-sign",
+]);
 
 // normalized 必须是已 trim + 小写的头名：热点循环自己归一化过一次，别在这里再来一遍
 export function matchPrivateMediaAuthHeaderName(normalized = "") {
   if (!normalized || MEDIA_REDIRECT_SAFE_HEADER_NAMES.has(normalized) || normalized === "cookie")
     return false;
-  return PRIVATE_MEDIA_AUTH_NAME_PATTERN.test(normalized);
+  return (
+    EXACT_PRIVATE_MEDIA_AUTH_HEADER_NAMES.has(normalized) ||
+    PRIVATE_MEDIA_AUTH_NAME_PATTERN.test(normalized)
+  );
 }
 
 export function isPotentialPrivateMediaAuthCookieName(name = "") {

@@ -158,6 +158,8 @@ const PRESIGNED_QUERY_PARAM_NAMES = new Set([
   "ossaccesskeyid",
   "x-obs-signature",
   "q-signature",
+  "x-tos-signature",
+  "x-tos-credential",
 ]);
 
 const EXPIRING_URL_PARAM_NAMES = new Set(["expires", "expire", "exp", "deadline"]);
@@ -193,13 +195,13 @@ export function isPresignedStorageUrl(targetUrl) {
   for (const key of PRESIGNED_QUERY_PARAM_NAMES) if (keys.has(key)) return true;
   if ((keys.has("awsaccesskeyid") || keys.has("googleaccessid")) && keys.has("signature"))
     return true;
-  return keys.has("sig") && keys.has("se");
+  return keys.has("sig") && (keys.has("se") || keys.has("sv"));
 }
 
 export function isExpiringSignedUrl(targetUrl) {
   const keys = collectNormalizedQueryKeySet(targetUrl);
   if (!keys) return false;
-  if (keys.has("auth_key")) return true;
+  if (keys.has("auth_key") || keys.has("_upt")) return true;
   if (keys.has("wssecret") && keys.has("wstime")) return true;
   let hasExpiryParam = false;
   let hasSignatureParam = false;
@@ -259,6 +261,12 @@ export function extractMediaRedirectAuth(headers, requestUrl = null) {
   return details;
 }
 
+function hasNonMediaNonBearerAuthScheme(value = "") {
+  const text = String(value || "").trim();
+  if (!text) return false;
+  return !getMediaAuthorizationScheme(text) && !/^Bearer\s+.+$/i.test(text);
+}
+
 function isRedirectableStandardMediaAuthorization(value = "") {
   const text = String(value || "").trim();
   if (!text) return true;
@@ -301,8 +309,13 @@ export function evaluateMediaClientRedirectAuthPolicy(headers, requestUrl = null
   const hasQueryAuth = hasToken || !!String(auth.deviceId || "").trim();
   const hasHeaderAuth = uniqueHeaderAuthHeaders.length > 0;
   const hasCookieAuth = uniqueCookieAuthHeaders.length > 0;
-  // 允许通过查询参数暴露 APIKEY/token：只要存在可用 token，即便同时携带私密头或 Cookie 也放行直连跳转。
-  const canDirect = hasToken || (!hasHeaderAuth && !hasCookieAuth);
+  const hasNonRedirectableAuthScheme = hasNonMediaNonBearerAuthScheme(
+    getLooseHeaderValue(headers, "Authorization"),
+  );
+  // 允许通过查询参数暴露 APIKEY/token：只要存在可用 token 且 Authorization 不是 Basic/自定义 scheme，
+  // 即便同时携带私密头或 Cookie 也放行直连跳转；Basic/自定义 scheme 无法靠查询参数替代，回退 Worker 代理。
+  const canDirect =
+    !hasNonRedirectableAuthScheme && (hasToken || (!hasHeaderAuth && !hasCookieAuth));
   return {
     canDirect,
     reason: canDirect ? "" : "direct_transport_incompatible",
@@ -350,10 +363,16 @@ export function appendMediaRedirectAuthToUrl(targetUrl, headersOrPolicy, mediaAu
   return safeUrl;
 }
 
-function buildMediaAuthorizationFromToken(scheme, token = "") {
+function formatMediaAuthorizationToken(token = "", encodeToken = false) {
   const safeToken = String(token || "")
     .trim()
     .replace(/["\\]/g, "");
+  if (!safeToken) return "";
+  return encodeToken ? encodeURIComponent(safeToken) : safeToken;
+}
+
+function buildMediaAuthorizationFromToken(scheme, token = "", options = {}) {
+  const safeToken = formatMediaAuthorizationToken(token, options.encodeToken === true);
   if (!safeToken) return "";
   return `${scheme === "emby" ? "Emby" : "MediaBrowser"} Token="${safeToken}"`;
 }
@@ -383,6 +402,7 @@ export function normalizeMediaAuthHeaders(headers, nodeMediaAuthMode = "auto", q
   const mediaAuthMode = normalizeNodeMediaAuthMode(nodeMediaAuthMode);
   if (mediaAuthMode === "passthrough") return headers;
   const standardAuthorization = headers.get("Authorization")?.trim() || "";
+  if (hasNonMediaNonBearerAuthScheme(standardAuthorization)) return headers;
   const legacyEmbyAuthorization = headers.get("X-Emby-Authorization")?.trim() || "";
   const mediaBrowserAuthorization = headers.get("X-MediaBrowser-Authorization")?.trim() || "";
   const standardScheme = getMediaAuthorizationScheme(standardAuthorization);
@@ -404,11 +424,13 @@ export function normalizeMediaAuthHeaders(headers, nodeMediaAuthMode = "auto", q
   const availableToken =
     getLooseHeaderValue(headers, "X-Emby-Token").trim() ||
     getLooseHeaderValue(headers, "X-MediaBrowser-Token").trim();
+  const encodeToken = mediaAuthMode === "jellyfin";
   if (!canonicalAuthorization) {
     const bearerMatch = /^Bearer\s+(.+)$/i.exec(standardAuthorization);
     canonicalAuthorization = buildMediaAuthorizationFromToken(
       synthesisScheme,
       availableToken || (bearerMatch ? bearerMatch[1] : "") || String(queryToken || "").trim(),
+      { encodeToken },
     );
   } else if (!parseMediaAuthorizationAttributes(canonicalAuthorization).token) {
     // 旧版客户端把 token 放在 X-Emby-Token / X-MediaBrowser-Token / 查询参数，Authorization 只带设备信息；
@@ -417,8 +439,8 @@ export function normalizeMediaAuthHeaders(headers, nodeMediaAuthMode = "auto", q
       availableToken ||
       parseMediaAuthorizationAttributes(legacyEmbyAuthorization).token ||
       String(queryToken || "").trim();
-    if (missingToken) {
-      const safeToken = missingToken.replace(/["\\]/g, "");
+    const safeToken = formatMediaAuthorizationToken(missingToken, encodeToken);
+    if (safeToken) {
       canonicalAuthorization = `${canonicalAuthorization.replace(/,\s*$/, "")}, Token="${safeToken}"`;
     }
   }

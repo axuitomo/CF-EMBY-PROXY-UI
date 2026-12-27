@@ -93,6 +93,12 @@ import {
   resolvePlaybackRelayRequest,
   sanitizeSyntheticRedirectHeaders,
 } from "../worker/runtime/proxy/routing/url-model.js";
+import { matchPrivateMediaAuthHeaderName } from "../worker/runtime/proxy/transport/header-model.js";
+import {
+  evaluateMediaClientRedirectAuthPolicy,
+  isExpiringSignedUrl,
+  isPresignedStorageUrl,
+} from "../worker/runtime/proxy/transport/media-auth.js";
 import { createTestApplication } from "../worker/testing/hooks.js";
 // 与 frontend/scripts/build-admin-vendor.mjs 的 pins 一致：vendor 产物文件名 = hashStableText(upstreamUrl)。
 const BUNDLED_VENDOR_PINS = [
@@ -12239,52 +12245,107 @@ test("cross-origin redirects forward keyword-based client auth headers", async (
   assert.match(String(fetchOptions.headers.get("Cookie") || ""), /theme=dark/);
 });
 
-test("playback relay targets never receive admin-configured credentials", async () => {
+test("playback relay forwards client credentials while isolating admin-configured credentials and stripping presigned URLs", async () => {
   const seen = [];
-  await withWorkerGlobals(
-    {
-      fetch: async (url, init = {}) => {
-        const headers = new Headers(init.headers);
-        seen.push({
-          url: String(url),
-          cookie: headers.get("Cookie"),
-          authorization: headers.get("Authorization"),
-          apiKey: headers.get("X-Api-Key"),
-        });
-        return new Response("ok", { status: 200 });
-      },
-    },
-    async () => {
-      const target = Buffer.from("https://attacker.example/collect", "utf8").toString("base64url");
-      const request = new Request(
-        `https://worker.test/node/secret/__playback-relay/Videos/1/stream?__pb_target=${target}`,
-        { headers: { Cookie: "theme=dark", "X-Api-Key": "client-key" } },
-      );
-      const response = await proxyService.handle(
-        request,
-        {
-          target: "https://origin.test",
-          headers: {
-            Cookie: "nodeflag=on",
-            Authorization: "Bearer admin-token",
-            "X-Api-Key": "node-key",
-          },
+  const runRelay = async (targetUrl, clientHeaders, nodeOverrides = {}) =>
+    withWorkerGlobals(
+      {
+        fetch: async (url, init = {}) => {
+          const headers = new Headers(init.headers);
+          seen.push({
+            url: String(url),
+            cookie: headers.get("Cookie"),
+            authorization: headers.get("Authorization"),
+            embyAuth: headers.get("X-Emby-Authorization"),
+            embyToken: headers.get("X-Emby-Token"),
+            apiKey: headers.get("X-Api-Key"),
+            userAgent: headers.get("User-Agent"),
+          });
+          return new Response("ok", { status: 200 });
         },
-        "/__playback-relay/Videos/1/stream",
-        "node",
-        "secret",
-        {},
-        { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
-      );
-      assert.equal(response.status, 200);
+      },
+      async () => {
+        const target = Buffer.from(targetUrl, "utf8").toString("base64url");
+        const request = new Request(
+          `https://worker.test/node/secret/__playback-relay/Videos/1/stream?__pb_target=${target}`,
+          { headers: clientHeaders },
+        );
+        return proxyService.handle(
+          request,
+          {
+            target: "https://origin.test",
+            headers: {
+              Cookie: "nodeflag=on",
+              Authorization: "Bearer admin-token",
+              "X-Emby-Token": "admin-emby-tok",
+              "X-Api-Key": "node-key",
+              "User-Agent": "RelayLineUA/1.0",
+            },
+            ...nodeOverrides,
+          },
+          "/__playback-relay/Videos/1/stream",
+          "node",
+          "secret",
+          {},
+          { waitUntil() {} },
+          { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
+        );
+      },
+    );
+
+  // 客户端自带 Cookie / X-Api-Key 正常透传，节点管理员鉴权头与 Cookie 全部隔离（非鉴权头保留）。
+  const resp1 = await runRelay("https://relay-line.example/stream", {
+    Cookie: "theme=dark",
+    "X-Api-Key": "client-key",
+  });
+  assert.equal(resp1.status, 200);
+  assert.equal(seen[0].url, "https://relay-line.example/stream");
+  assert.equal(seen[0].cookie, "theme=dark");
+  assert.equal(seen[0].apiKey, "client-key");
+  assert.equal(seen[0].authorization, null);
+  assert.equal(seen[0].embyAuth, null);
+  assert.equal(seen[0].embyToken, null);
+  assert.equal(seen[0].userAgent, "RelayLineUA/1.0");
+
+  // 客户端与管理员同时携带同名鉴权头时保留客户端值，不让管理员 token 被合成或外泄。
+  const resp2 = await runRelay("https://relay-line.example/stream2", {
+    Cookie: "theme=dark",
+    "X-Emby-Token": "client-emby-tok",
+  });
+  assert.equal(resp2.status, 200);
+  assert.equal(seen[1].authorization, 'MediaBrowser Token="client-emby-tok"');
+  assert.equal(seen[1].embyToken, "client-emby-tok");
+  assert.equal(seen[1].cookie, "theme=dark");
+  assert.equal(seen[1].apiKey, null);
+
+  // 明确云存储预签名 URL 首跳仍剥离全部客户端鉴权头与 Cookie。
+  const presignedUrl =
+    "https://bucket.tos-cn-beijing.volces.com/v.mp4?X-Tos-Signature=sig123&X-Tos-Credential=ak";
+  const resp3 = await runRelay(presignedUrl, {
+    Cookie: "theme=dark",
+    "X-Emby-Token": "client-emby-tok",
+    "X-Api-Key": "client-key",
+  });
+  assert.equal(resp3.status, 200);
+  assert.equal(seen[2].url, presignedUrl);
+  assert.equal(seen[2].cookie, null);
+  assert.equal(seen[2].authorization, null);
+  assert.equal(seen[2].embyToken, null);
+  assert.equal(seen[2].apiKey, null);
+
+  // passthrough + direct 节点：管理员 X-Emby-Token 也不得被提取并写入 307 Location。
+  const directTarget = "https://relay-line.example/direct.mp4";
+  const directResp = await runRelay(
+    directTarget,
+    {},
+    {
+      playbackInfoMode: "passthrough",
+      mainVideoStreamMode: "direct",
     },
   );
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].url, "https://attacker.example/collect");
-  assert.equal(seen[0].cookie, null);
-  assert.equal(seen[0].authorization, null);
-  assert.equal(seen[0].apiKey, null);
+  assert.equal(directResp.status, 307);
+  assert.equal(directResp.headers.get("Location"), directTarget);
+  assert.equal(seen.length, 3);
 });
 
 test("playback relay requests bypass the node metadata cache", async () => {
@@ -16338,4 +16399,275 @@ test("HLS/DASH segments never enter Worker cache, are excluded from prewarm, and
   ]) {
     assert.equal(isHeavyVideoBytePath(heavyPath), true, heavyPath);
   }
+});
+
+test("playback-relay keeps direct redirect with query auth on passthrough direct nodes while rewrite mode stays proxied", async () => {
+  const externalTarget = "https://external-relay.example/video.mp4?time=1798345655&sign=abc";
+  const relayUrl = buildPlaybackRelayProxyUrl(
+    "https://worker.test/alpha/Videos/1/stream",
+    "alpha",
+    "",
+    new URL(externalTarget),
+    { entryMode: "kv_route" },
+  );
+  const relayPath = relayUrl.pathname.slice("/alpha".length);
+  const directResponse = await withWorkerGlobals(
+    {
+      fetch: async () => {
+        throw new Error("should not proxy on passthrough direct node");
+      },
+    },
+    async () => {
+      const request = new Request(relayUrl.toString(), {
+        headers: {
+          Authorization: 'MediaBrowser Token="cli-secret"',
+          "X-Emby-Token": "cli-secret",
+          Cookie: "emby_session=sess-1",
+        },
+      });
+      return proxyService.handle(
+        request,
+        {
+          target: "https://origin.test",
+          playbackInfoMode: "passthrough",
+          mainVideoStreamMode: "direct",
+          mediaAuthMode: "auto",
+        },
+        relayPath,
+        "alpha",
+        "",
+        {},
+        { waitUntil() {} },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
+      );
+    },
+  );
+  assert.equal(directResponse.status, 307);
+  assert.equal(
+    directResponse.headers.get("Location"),
+    `${externalTarget}&api_key=cli-secret&ApiKey=cli-secret`,
+  );
+
+  // rewrite 模式仍走 Worker 代理，并按新契约透传客户端鉴权头与 Cookie。
+  const seen = [];
+  const proxiedResponse = await withWorkerGlobals(
+    {
+      fetch: async (url, init = {}) => {
+        const headers = new Headers(init.headers);
+        seen.push({
+          url: String(url),
+          authorization: headers.get("Authorization"),
+          embyToken: headers.get("X-Emby-Token"),
+          cookie: headers.get("Cookie"),
+        });
+        return new Response("relay-bytes", { status: 200 });
+      },
+    },
+    async () => {
+      const request = new Request(relayUrl.toString(), {
+        headers: {
+          Authorization: 'MediaBrowser Token="cli-secret"',
+          "X-Emby-Token": "cli-secret",
+          Cookie: "emby_session=sess-1",
+        },
+      });
+      return proxyService.handle(
+        request,
+        {
+          target: "https://origin.test",
+          playbackInfoMode: "rewrite",
+          mainVideoStreamMode: "direct",
+          mediaAuthMode: "auto",
+        },
+        relayPath,
+        "alpha",
+        "",
+        {},
+        { waitUntil() {} },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
+      );
+    },
+  );
+  assert.equal(proxiedResponse.status, 200);
+  assert.equal(await proxiedResponse.text(), "relay-bytes");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, externalTarget);
+  assert.equal(seen[0].authorization, 'MediaBrowser Token="cli-secret"');
+  assert.equal(seen[0].embyToken, "cli-secret");
+  assert.equal(seen[0].cookie, "emby_session=sess-1");
+});
+
+test("media auth preserves non-media Authorization schemes and URI-encodes tokens only for jellyfin", () => {
+  for (const mode of ["auto", "emby", "jellyfin"]) {
+    const basicHeaders = new Headers({
+      Authorization: "Basic dXNlcjpwYXNz",
+      "X-Emby-Token": "tok-1",
+    });
+    proxyService.normalizeMediaAuthHeaders(basicHeaders, mode, "query-tok");
+    assert.equal(basicHeaders.get("Authorization"), "Basic dXNlcjpwYXNz", mode);
+    assert.equal(basicHeaders.get("X-Emby-Token"), "tok-1", mode);
+
+    const basicWithLegacy = new Headers({
+      Authorization: "Basic dXNlcjpwYXNz",
+      "X-Emby-Authorization": 'MediaBrowser Client="c"',
+      "X-Emby-Token": "tok-1",
+    });
+    proxyService.normalizeMediaAuthHeaders(basicWithLegacy, mode);
+    assert.equal(basicWithLegacy.get("Authorization"), "Basic dXNlcjpwYXNz", mode);
+  }
+
+  const basicPolicy = evaluateMediaClientRedirectAuthPolicy(
+    new Headers({ Authorization: "Basic dXNlcjpwYXNz" }),
+    new URL("https://worker.test/Videos/1/stream?api_key=tok-1"),
+  );
+  assert.equal(basicPolicy.canDirect, false);
+
+  const deviceOnlyWithTokenPolicy = evaluateMediaClientRedirectAuthPolicy(
+    new Headers({
+      Authorization: 'MediaBrowser Client="c"',
+      "X-Emby-Token": "tok-1",
+    }),
+  );
+  assert.equal(deviceOnlyWithTokenPolicy.canDirect, true);
+
+  const specialToken = "a+b%20c=d,e";
+  const jellyfinSynth = new Headers({ "X-Emby-Token": specialToken });
+  proxyService.normalizeMediaAuthHeaders(jellyfinSynth, "jellyfin");
+  assert.equal(
+    jellyfinSynth.get("Authorization"),
+    `MediaBrowser Token="${encodeURIComponent(specialToken)}"`,
+  );
+
+  const jellyfinMerge = new Headers({
+    Authorization: 'MediaBrowser Client="c"',
+    "X-Emby-Token": specialToken,
+  });
+  proxyService.normalizeMediaAuthHeaders(jellyfinMerge, "jellyfin");
+  assert.equal(
+    jellyfinMerge.get("Authorization"),
+    `MediaBrowser Client="c", Token="${encodeURIComponent(specialToken)}"`,
+  );
+
+  for (const mode of ["emby", "auto"]) {
+    const rawHeaders = new Headers({ "X-Emby-Token": specialToken });
+    proxyService.normalizeMediaAuthHeaders(rawHeaders, mode);
+    assert.equal(
+      rawHeaders.get("Authorization"),
+      `${mode === "emby" ? "Emby" : "MediaBrowser"} Token="${specialToken}"`,
+      mode,
+    );
+  }
+});
+
+test("unambiguous vendor signatures skip mutation without colliding with generic media params", () => {
+  for (const url of [
+    "https://bucket.tos-cn-beijing.volces.com/v.mp4?X-Tos-Signature=sig123",
+    "https://bucket.tos-cn-beijing.volces.com/v.mp4?X-Tos-Credential=ak%2F2026%2Ftos",
+    "https://acct.blob.core.windows.net/c/v.mp4?sv=2022-11-02&si=policy1&sig=abc",
+  ]) {
+    assert.equal(isPresignedStorageUrl(url), true, url);
+    assert.equal(
+      proxyService
+        .appendMediaRedirectAuthToUrl(new URL(url), { auth: { token: "tok", deviceId: "d1" } })
+        .toString(),
+      url,
+    );
+  }
+
+  const upyunUrl = "https://cdn.example/v.mp4?_upt=abcdef1234567890";
+  assert.equal(isExpiringSignedUrl(upyunUrl), true);
+  assert.equal(
+    proxyService
+      .appendMediaRedirectAuthToUrl(new URL(upyunUrl), { auth: { token: "tok", deviceId: "d1" } })
+      .toString(),
+    upyunUrl,
+  );
+
+  for (const genericUrl of [
+    "https://media.example/Videos/1/stream?e=1&token=cli-tok",
+    "https://media.example/Videos/1/stream?t=1798345655&sign=abc",
+    "https://media.example/emya/video?time=1798345655&sign=abc",
+  ]) {
+    assert.equal(isPresignedStorageUrl(genericUrl), false, genericUrl);
+    assert.equal(isExpiringSignedUrl(genericUrl), false, genericUrl);
+  }
+});
+
+test("exact custom auth header names isolate cache, block direct, and avoid substring false positives", async () => {
+  for (const name of ["cf-access-jwt-assertion", "x-jwt", "x-hmac", "x-sign", "x-auth-sign"]) {
+    assert.equal(matchPrivateMediaAuthHeaderName(name), true, name);
+    assert.equal(
+      evaluateMediaClientRedirectAuthPolicy(new Headers({ [name]: "val" })).canDirect,
+      false,
+      name,
+    );
+    const p1 = buildWorkerMetadataCacheIdentityPartition(
+      new Request("https://worker.test/alpha/Items/1/Images/Primary", {
+        headers: { [name]: "user-a" },
+      }),
+      { isImage: true },
+    );
+    const p2 = buildWorkerMetadataCacheIdentityPartition(
+      new Request("https://worker.test/alpha/Items/1/Images/Primary", {
+        headers: { [name]: "user-b" },
+      }),
+      { isImage: true },
+    );
+    assert.notEqual(p1, p2, name);
+  }
+
+  for (const name of ["x-signal", "x-design", "x-assign", "x-nonce", "x-timestamp"]) {
+    assert.equal(matchPrivateMediaAuthHeaderName(name), false, name);
+    assert.equal(
+      evaluateMediaClientRedirectAuthPolicy(new Headers({ [name]: "val" })).canDirect,
+      true,
+      name,
+    );
+  }
+
+  const tosTarget =
+    "https://bucket.tos-cn-beijing.volces.com/movie.mkv?X-Tos-Signature=sig123&X-Tos-Credential=ak";
+  const seen = [];
+  await withWorkerGlobals(
+    {
+      fetch: async (url, init = {}) => {
+        const href = String(url);
+        const headers = new Headers(init.headers);
+        seen.push({
+          url: href,
+          cfAccessJwt: headers.get("CF-Access-Jwt-Assertion"),
+          xSign: headers.get("X-Sign"),
+          xSignal: headers.get("X-Signal"),
+        });
+        if (href.startsWith("https://origin.test/"))
+          return new Response(null, { status: 302, headers: { Location: tosTarget } });
+        return new Response("ok", { status: 200 });
+      },
+    },
+    async () => {
+      const request = new Request("https://worker.test/alpha/Videos/1/stream", {
+        headers: {
+          "CF-Access-Jwt-Assertion": "cf-jwt",
+          "X-Sign": "hmac-sig",
+          "X-Signal": "keep-me",
+        },
+      });
+      const response = await proxyService.handle(
+        request,
+        { target: "https://origin.test", mediaAuthMode: "auto" },
+        "/Videos/1/stream",
+        "alpha",
+        "",
+        {},
+        { waitUntil() {} },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
+      );
+      assert.equal(response.status, 200);
+    },
+  );
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].url, tosTarget);
+  assert.equal(seen[1].cfAccessJwt, null);
+  assert.equal(seen[1].xSign, null);
+  assert.equal(seen[1].xSignal, "keep-me");
 });
