@@ -237,7 +237,6 @@ test("frontend/src keeps the shipped admin information architecture", async () =
     "系统 UI",
     "代理与网络",
     "静态资源策略",
-    "安全防护",
     "日志设置",
     "监控告警",
     "账号设置",

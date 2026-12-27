@@ -13,9 +13,9 @@ const SECURITY_RESPONSE_HEADERS = Object.freeze({
 
 export const corsHeaders = Object.freeze({
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS, HEAD",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD",
   "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, X-Emby-Authorization, X-Emby-Token, X-Emby-Client, X-Emby-Device-Id, X-Emby-Device-Name, X-Emby-Client-Version, X-MediaBrowser-Authorization, X-MediaBrowser-Token",
+    "Content-Type, Authorization, X-Emby-Authorization, X-Emby-Token, X-Emby-Client, X-Emby-Device-Id, X-Emby-Device-Name, X-Emby-Client-Version, X-MediaBrowser-Token",
 });
 
 export const ADMIN_CORS_ALLOWED_METHODS = "GET, POST, OPTIONS, HEAD";

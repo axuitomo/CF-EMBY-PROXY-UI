@@ -8,7 +8,7 @@ import {
   RefreshCw,
   ShieldAlert,
   Waypoints,
-} from "lucide-vue-next";
+} from "@lucide/vue";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";

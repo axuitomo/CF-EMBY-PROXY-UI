@@ -8,7 +8,6 @@ export function normalizeWorkerCacheParamName(name = "") {
 export const MEDIA_REDIRECT_STANDARD_AUTH_HEADER_NAMES = new Set([
   "authorization",
   "x-emby-authorization",
-  "x-mediabrowser-authorization",
 ]);
 
 const MEDIA_REDIRECT_TOKEN_HEADER_NAMES = new Set(["x-emby-token", "x-mediabrowser-token"]);
@@ -111,7 +110,13 @@ export function stripConnectionHopByHopHeaders(headers, options = {}) {
   for (const rawToken of connectionHeader.split(",")) {
     const headerName = rawToken.trim().toLowerCase();
     if (!headerName || !HTTP_HEADER_TOKEN_PATTERN.test(headerName)) continue;
-    if (preserveUpgrade && (headerName === "connection" || headerName === "upgrade")) continue;
+    if (
+      preserveUpgrade &&
+      (headerName === "connection" ||
+        headerName === "upgrade" ||
+        headerName.startsWith("sec-websocket-"))
+    )
+      continue;
     try {
       headers.delete(headerName);
     } catch {}

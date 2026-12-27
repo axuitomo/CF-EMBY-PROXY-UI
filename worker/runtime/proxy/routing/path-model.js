@@ -3,19 +3,26 @@ import { corsHeaders } from "../../../core/http.js";
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
 
-export function getCorsHeadersForResponse(_env, request, originOverride = null) {
+export function getCorsHeadersForResponse(_env, request, originOverride = null, options = {}) {
   const reqOrigin = request.headers.get("Origin");
   const reqHeaders =
     request.headers.get("Access-Control-Request-Headers") ||
     corsHeaders["Access-Control-Allow-Headers"];
-  return {
-    "Access-Control-Allow-Origin":
-      originOverride || reqOrigin || corsHeaders["Access-Control-Allow-Origin"],
+  const allowedOrigin =
+    originOverride === ""
+      ? ""
+      : originOverride || reqOrigin || corsHeaders["Access-Control-Allow-Origin"];
+  const headers = {
     "Access-Control-Allow-Methods": corsHeaders["Access-Control-Allow-Methods"],
     "Access-Control-Allow-Headers": reqHeaders,
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, ETag",
+    "Access-Control-Expose-Headers":
+      "Content-Length, Content-Range, Accept-Ranges, ETag, Content-Disposition, Last-Modified, Retry-After, X-Emby-Error, X-Application-Error-Code, X-MediaBrowser-Error",
     "Access-Control-Max-Age": "86400",
   };
+  if (allowedOrigin) headers["Access-Control-Allow-Origin"] = allowedOrigin;
+  if (options?.allowCredentials === true && allowedOrigin && allowedOrigin !== "*")
+    headers["Access-Control-Allow-Credentials"] = "true";
+  return headers;
 }
 
 export function safeDecodeSegment(segment = "") {
@@ -33,6 +40,30 @@ export function sanitizeProxyPath(path) {
   if (!raw.startsWith("/")) raw = "/" + raw;
   raw = raw.replace(/^\/+/, "/");
   return raw;
+}
+
+function hasControlChar(text = "") {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function decodePathForClassification(path = "") {
+  const safePath = sanitizeProxyPath(path);
+  if (!safePath.includes("%")) return safePath;
+  return safePath
+    .split("/")
+    .map((segment) => {
+      if (!segment.includes("%")) return segment;
+      const decoded = safeDecodeSegment(segment);
+      if (decoded.includes("/") || decoded.includes("\\") || hasControlChar(decoded)) {
+        return segment;
+      }
+      return decoded;
+    })
+    .join("/");
 }
 
 export function isEmbyWebProxyPath(proxyPath = "") {

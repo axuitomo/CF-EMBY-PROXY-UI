@@ -18,6 +18,10 @@ const CONFIG_RETIRED_FIELD_KEYS = [
   "enableWangpanDirect",
   "wangpandirect",
   "tgDailyReportTime",
+  "geoAllowlist",
+  "geoBlocklist",
+  "ipBlacklist",
+  "rateLimitRpm",
 ];
 export const CONFIG_SOURCE_DIRECT_NODE_ALIAS_FIELDS = ["directSourceNodes", "nodeDirectList"];
 const CONFIG_RETIRED_ALIAS_SOURCE_FIELDS = ["sourceSameOriginProxy", "forceExternalProxy"];
@@ -75,10 +79,6 @@ export const CONFIG_SANITIZE_RULES = {
     "hedgeWakeJitterMs",
     "upstreamTimeoutMs",
     "upstreamRetryAttempts",
-    "geoAllowlist",
-    "geoBlocklist",
-    "ipBlacklist",
-    "rateLimitRpm",
     "cacheTtlImages",
     "corsOrigins",
     "logEnabled",
@@ -140,9 +140,6 @@ export const CONFIG_SANITIZE_RULES = {
     "indexUrl",
     "cfQuotaPlanOverride",
     "corsOrigins",
-    "geoAllowlist",
-    "geoBlocklist",
-    "ipBlacklist",
     "dnsDefaultFallbackCname",
     "defaultHostPrefixCnameTarget",
     "prewarmDepth",

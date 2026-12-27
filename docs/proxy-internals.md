@@ -34,7 +34,7 @@ Worker 作为公网入口，外部只能看到 Cloudflare 边缘节点，而不�
 - **控制面（Worker）**：鉴权、路由、UI 渲染、元数据处理、轻量级预热、轻量缓存键清洗
 - **数据面（Cloudflare 原生网关）**：视频主字节流、Range 断点续传、边缘缓存、Cache Rules 脱敏共享
 
-对应到实现上，项目已经移除了 Worker 里对视频流的“黑洞式 drain”和大对象缓存倾向。海报、字幕、白名单播放列表继续在 Worker 层用 `caches.default` 做轻缓存；而视频本体则尽量保持薄透传，更依赖 Cloudflare 底层转发与 Cache Rules 配置，尤其建议为视频路径启用 **Ignore query string** 来实现跨用户共享缓存。
+对应到实现上，项目已经移除了 Worker 里对视频流的“黑洞式 drain”和大对象缓存倾向。海报、字幕、白名单 `.mpd` 播放列表继续在 Worker 层用 `caches.default` 做轻缓存；**`.m3u8` 播放列表一律不写入 Worker 缓存、不参与预热**；而视频本体则尽量保持薄透传，更依赖 Cloudflare 底层转发与 Cache Rules 配置，尤其建议为视频路径启用 **Ignore query string** 来实现跨用户共享缓存。
 
 ## 缓存与性能设计
 
@@ -46,26 +46,26 @@ Worker 作为公网入口，外部只能看到 Cloudflare 边缘节点，而不�
 
 ### 2. 资源分类缓存策略
 
-- **图片 / 静态资源 / 字幕 / 白名单播放列表**：允许缓存或轻预热
-- **`.mp4` / `.mkv` / `.ts` / `.m4s` 等视频主流**：不在 Worker 内做黑洞预取，不调用 `caches.default.put()` 存大对象
-- **视频主流响应头**：Worker 对主字节流、`206`、播放列表和 smart-strm 响应一律下发 `Cache-Control: no-store`（`206` 的部分内容本就不能被共享缓存按偏移复用），缓存交给 Cache Rules 的“忽略源站并使用此 TTL”覆盖；如果你的规则选的是“遵循源站”，这些响应就不会被边缘缓存
+- **图片 / 静态资源 / 字幕 / 白名单 `.mpd` 播放列表**：允许缓存或轻预热；**`.m3u8` 一律不入 Worker 缓存、不预热**
+- **`.mp4` / `.mkv` / `.ts` / `.m4s` 等视频主流与 HLS/DASH 分片**：不在 Worker 内做黑洞预取，不调用 `caches.default.put()` 存大对象或分片（含 `.ts` / `.m4s` 及 `/hls*`、`/dash` 下的 `.mp4` / `.fmp4` / `.cmfv` / `.cmfa` / `.aac` / `.ac3` / `.ec3`）
+- **视频主流与分片响应头**：Worker 对主字节流、`206`、播放列表、HLS/DASH 分片和 smart-strm 响应一律下发 `Cache-Control: no-store`（`206` 的部分内容本就不能被共享缓存按偏移复用），不随源站 `max-age` 缓存；若在 Dashboard 的 Cache Rules 中选了“忽略源站并使用此 TTL”，请按需排除 HLS 分片路径，以免边缘规则覆盖 `no-store`
 - **音频字节流与视频同判定**：`/Audio/{id}/stream|universal|original|download|file` 和 mp3 / flac / aac 等扩展名按主字节流处理（直通、无 API 重试、`no-store`），不再落进 `isApiRequest`；`/Audio/{id}/Lyrics` 这类元数据仍走 API 分支
-- **回源逐跳头不下发**：请求与响应两侧均会动态解析 `Connection` 并剔除其中点名的逐跳字段；响应侧同时剔除 `connection` / `keep-alive` / `proxy-authenticate` / `proxy-authorization` / `proxy-connection` / `te` / `trailer` / `transfer-encoding`、非 `101` 的 `upgrade`、`alt-svc`（防源站直连 H3 绕过 Worker），以及 `Server`、`X-Powered-By`；`101` 握手响应保留 `Upgrade` 并将 `Connection` 归一化为 `Upgrade`
-- **Worker Cache Key**：会主动剥离 Token、设备号、客户端版本、播放会话等与媒体二进制无关的 Emby 状态参数
+- **回源逐跳头不下发**：请求与响应两侧均会动态解析 `Connection` 并剔除其中点名的逐跳字段；请求侧额外剔除 `proxy-authorization` / `proxy-connection` / `keep-alive` / `expect` 等头，响应侧同时剔除 `connection` / `keep-alive` / `proxy-authenticate` / `proxy-connection` / `te` / `trailer` / `transfer-encoding`、非 `101` 的 `upgrade`、`alt-svc`（防源站直连 H3 绕过 Worker），以及 `Server`、`X-Powered-By`；`101` 握手响应保留 `Upgrade` 并将 `Connection` 归一化为 `Upgrade`
+- **Worker Cache Key**：URL 上会剥离 Token、设备号、客户端版本、播放会话等参数，再通过 `__identity` 哈希分区隔离身份；其中图片按 token 归一化（同用户跨设备可共享），白名单 `.mpd` 播放列表保留完整身份与会话参数分区，避免串用 `PlaySessionId` / `DeviceId`（`.m3u8` 不入 Worker 缓存）
 - **Cloudflare `cf` 提示**：回源 `fetch` 不附加任何 `cf` 字段（没有 `cacheEverything` / `cacheTtl`），不覆盖 Dashboard 里的 Cache Rules
-- **编码响应不入元数据缓存**：带 `Content-Encoding`（gzip / br 等）的响应不写 `caches.default`，因为缓存命中路径不会跟客户端重新协商 `Accept-Encoding`
+- **编码响应不入元数据缓存**：白名单可缓存 `.mpd` 播放列表（含预热）与图片均固定回源 `Accept-Encoding: identity`，避免上游压缩后被跳过；`.m3u8` 在 `GET` 回源下同样固定 `Accept-Encoding: identity`（跨域 `403` 回退重试时保留客户端原始值），避免上游返回 `gzip`/`br` 后跳过播放列表 URI 改写，但仍不入缓存、不预热；转码或非白名单 `.mpd` 播放列表不入缓存，仍保留客户端 `Accept-Encoding`；若源站仍返回非 `identity` 的 `Content-Encoding`（gzip / br 等）或 `Vary: Accept-Encoding`，响应仍不会写 `caches.default`，因为缓存命中路径不会跟客户端重新协商 `Accept-Encoding`
 - **起播探测请求**：无鉴权大流 Range 请求的 HEAD 探测（不携带 `Range` / `If-Range`）结果按 isolate 缓存最长 30 秒、上限 256 条（键含节点、线路、目标 URL），仅缓存 `3xx` 跳转与明确的 `200`/`204`/`206` 非跳转结论（不负缓存 `4xx`/`5xx`），并遵守源站 `Cache-Control` 的 `no-store` / `no-cache` / `private` / `max-age`；并发冷探测不跨请求共享 Promise，避免 Cloudflare Workers 跨请求 I/O 错误
-- **受管流式响应**：播放列表连续 12 秒、媒体分片连续 15 秒没等到上游新数据时会中止上游流并记录 `stream_idle_timeout`。包装流不自动预读，只在下游请求读取时启动上游读取与计时，读到一块后立即清除计时器；下游没有下一次读取需求时不计时。客户端取消会终结输出流并释放读取器和计时器。明确的整流/下载路由（如 `/Videos/{id}/stream.ts`、`/Items/{id}/Download`，或带 `Static=true` / `Download=true`）按主字节流透传，不因 `.ts` 后缀套用分片超时；明确的 HLS / DASH、`stream/...` 或 `universal/...` 分片路径优先，即使带上述参数仍按分片处理。完整媒体端点按路径结尾匹配，不将其子目录整体视为整流；其余 `.ts` / `.m4s` 路径仍按分片处理
+- **受管流式响应**：播放列表连续 12 秒（含 `_HLS_msn` / `_HLS_part` 的 LL-HLS 阻塞刷新为 30 秒）、媒体分片连续 15 秒没等到上游新数据时会中止上游流并记录 `stream_idle_timeout`。包装流不自动预读，只在下游请求读取时启动上游读取与计时，读到一块后立即清除计时器；下游没有下一次读取需求时不计时。客户端取消会终结输出流并释放读取器和计时器。明确的整流/下载路由（如 `/Videos/{id}/stream.ts`、`/Items/{id}/Download`，或带 `Static=true` / `Download=true`）按主字节流透传，不因 `.ts` 后缀套用分片超时；明确的 HLS / DASH、`stream/...` 或 `universal/...` 分片路径（含 `/hls*` 与 `/dash` 下的 `.mp4` / `.fmp4` / `.cmfv` / `.cmfa` / `.aac` / `.ac3` / `.ec3`）优先，即使带上述参数仍按分片处理。完整媒体端点按路径结尾匹配，不将其子目录整体视为整流；其余 `.ts` / `.m4s` 路径仍按分片处理
 
 ### 3. 轻量级元数据预热
 
-- 预热目标：海报、白名单 `.m3u8` / `.mpd`、字幕等“导火索”资源
+- 预热目标：海报、白名单 `.mpd`、字幕等“导火索”资源（不含 `.m3u8`）
 - 预热方式：通过 `ctx.waitUntil` 异步拉取并写入 `caches.default`
 - 熔断策略：后台预热默认 `3 秒` 内拿不到响应就主动 `abort`，避免慢源站拖垮 Worker 后台连接池
 - 并发策略：相同缓存键会加入已有 single-flight，整个 isolate 同时最多保留 4 个不同预热任务
 - 字节预算：默认累计读取 4 MiB、可配置上限 8 MiB；响应声明大小或实际流式读取超过剩余预算时会主动取消
 - 禁区：一旦识别为视频主字节流后缀，立即停止预热，不额外消耗 Worker 内存与 CPU
-- 转码保护：包含 `Transcoding` 参数的 `m3u8`、或不在白名单路径内的播放列表，不会写入 Worker 缓存
+- `.m3u8` 与转码保护：所有 `.m3u8`（含点播与转码）一律不写入 Worker 缓存、不参与预热；包含 `Transcoding` 参数的 `.mpd`、或不在白名单路径内的 `.mpd`，同样不会写入 Worker 缓存
 
 ### 4. 上传与重试策略
 
@@ -99,10 +99,7 @@ Worker 作为公网入口，外部只能看到 Cloudflare 边缘节点，而不�
 
 支持以下控制方式：
 
-- Geo 白名单 / 黑名单模式
-- IP 黑名单
-- 单 IP 请求限速
-- CORS 限制
+- CORS 限制（地区/IP 防护与限速交由 Cloudflare 边缘 WAF / Rate Limiting 处理）
 
 ### 认证兼容修复
 
@@ -117,22 +114,20 @@ Worker 作为公网入口，外部只能看到 Cloudflare 边缘节点，而不�
 
 - `auto`（默认推荐）：识别请求里已有的认证头家族；没有可识别 scheme 时，依次从 `X-Emby-Token` / `X-MediaBrowser-Token` / `Bearer` / 查询参数 `api_key`（或 `ApiKey`）提取 token，合成 `Authorization: MediaBrowser Token=...`（Emby 与 Jellyfin 都接受该 scheme），原 token 载体保留；已识别的 `Emby` scheme 会统一改写成 `MediaBrowser`，因为 Jellyfin 12 只接受后者，显式 `emby` 模式才保留 `Emby`
 - `emby`：强制改写为 `Emby` 家族，直连重定向查询参数用 `api_key`
-- `jellyfin`：强制改写为 `MediaBrowser` 家族，直连重定向查询参数用 `ApiKey`
+- `jellyfin`：强制改写为 `MediaBrowser` 家族，删除 `X-Emby-Authorization` 与 `X-MediaBrowser-Authorization`（保留原 `X-Emby-Token` / `X-MediaBrowser-Token`，Jellyfin 12 关闭 legacy 时会自动忽略），直连重定向查询参数用 `ApiKey`
 - `passthrough`：完全透传（保留原始认证头），不改写 `Authorization` / `X-Emby-Authorization` / `X-MediaBrowser-Authorization`，适合你已确认上游需要保留原始头部的场景
 
 > **Jellyfin 12 注意**：`EnableLegacyAuthorization` 默认关闭后，`X-Emby-Token`、`X-MediaBrowser-Token`、`X-Emby-Authorization`、`Emby` scheme 和 `api_key` 查询参数都会被上游忽略，只剩 `Authorization: MediaBrowser Token=...` 与 `ApiKey` 查询参数。`auto` 模式已自动补 `MediaBrowser` scheme；若客户端只把 token 放在 `api_key` / `ApiKey` 查询里、没有任何认证头，非 `passthrough` 模式的 Worker 会从查询参数提取 token 并补出 `Authorization` 头；若客户端发送的 `Authorization` / `X-Emby-Authorization` 只带设备信息、token 放在 `X-Emby-Token` 等头里，Worker 也会把 token 合并进 `Authorization`，这两种迁移场景都无需额外配置；`passthrough` 模式完全透传、不做改写。
 >
-> **直连回退**：只要客户端 Cookie 名称命中 `emby / jellyfin / mediabrowser / session / auth / token / credential / signature / secret` 等关键字，就判定为 Cookie 鉴权并回退到 Worker 代理，避免媒体鉴权丢失；代价是这部分流量不走直连。跨域重定向一律剥离客户端 `Authorization` 与 Cookie，只保留管理员显式配置的请求头。
+> **直连回退与跳转鉴权兼容**：跳转允许暴露 APIKEY / token 与授权头。只要请求中可提取到 token（`Authorization` / `X-Emby-Authorization` 的 `Token=`、`X-Emby-Token` / `X-MediaBrowser-Token`、`Bearer` 或原始 URL 的 `api_key` / `ApiKey`，含 `passthrough` 模式），同源（含相对路径重写与 Worker 同源 URL）和跨域 `3xx` 均会自动补全查询鉴权（`auto` 同时补 `api_key` 与 `ApiKey`，`emby` 只补 `api_key`，`jellyfin` 只补 `ApiKey`），不再因同时携带私密 Cookie/头而返回 `409`；无 token 且依赖私密 Cookie 或非 Token 头的请求，在入口/跳转 `DIRECT` 分支会自动回退 Worker 代理跟跳（跳数用尽或流式上传体则透传 `3xx`）。Worker 跟随上游触发的跨域跳转时透传客户端授权头与 Cookie（仍隔离 `__playback-relay` 客户端可控目标）；遇到 S3 / R2 / OSS / GCS / COS / OBS / Azure SAS 等明确云存储预签名 URL 时，不改写查询参数且首跳立即剥离 `Authorization` / `X-Emby-Authorization` / `X-Emby-Token`、`Cookie` 与私有鉴权头；遇到通用限时签名 URL（`expires` / `expire` / `exp` / `deadline` 搭配 `token` / `sign` / `sig` / `signature` / `auth_key` / `md5` / `st`，以及 `auth_key`、`wssecret` + `wstime`）时，同样不改写查询参数，但首跳保留授权头以兼容前后端分离 Emby / Jellyfin，若严格签名存储返回 `403` 再由 `protocolFallback` 剥离授权头重试。
 >
 > **节点地址**：Jellyfin 12 移除了 `/emby` 与 `/mediabrowser` 路由前缀，节点 `target` 建议直接填站点根（如 `https://jellyfin.example`）。Worker 的节点探测和上游 `Location` 映射会容忍多出来的 `/emby` 根，普通代理请求、PlaybackInfo 改写与元数据预热仍严格按配置的 `target` 基路径回源。
->
-> **直连鉴权补全**：媒体直连重定向在客户端的媒体鉴权可随查询参数携带时（`Authorization` / `X-Emby-Authorization` 带 `Token=`、`X-Emby-Token` / `X-MediaBrowser-Token`，或 `api_key` / `ApiKey` 查询参数）才会把 token 补到跳转 URL（`auto` 同时补 `api_key` 与 `ApiKey`，`emby` 只补 `api_key`，`jellyfin` 只补 `ApiKey`）；携带私密鉴权 Cookie、非 Token `Authorization`（如 Basic）或 `X-Emby-Auth-Token` 等私密鉴权头的客户端不补。这类客户端遇到跨域跳转时，Worker 会在跳数用尽等中断点返回 409，而不是把无鉴权的节点 `Location` 透传给客户端。
 
 ### 播放中继（`__playback-relay`）
 
-`PlaybackInfo` 里的绝对外域媒体地址会改写为 `/__playback-relay/...?__pb_target=<base64url>`。中继只接受 `http:` / `https:`，转发 `Range` / `If-Range`，但不携带节点管理员配置的 Cookie、`Authorization`、`X-Api-Key` 等凭据；这些请求不写 metadata / PlaybackInfo 缓存，并计入 `rateLimitRpm`（即使被识别为播放关键请求）。
+`PlaybackInfo` 里的绝对外域媒体地址会改写为 `/__playback-relay/...?__pb_target=<base64url>`。中继只接受 `http:` / `https:`，转发 `Range` / `If-Range`，但不携带节点管理员配置的 Cookie、`Authorization`、`X-Api-Key` 等凭据；这些请求不写 metadata / PlaybackInfo 缓存。
 
-清单（`.m3u8` / `.mpd`）的 relay 路径会额外编码目标 origin，清单内的相对分片、密钥和初始化片段可以继续走中继；清单里的绝对地址由客户端直连。清单 URL 查询参数中的鉴权不会自动继承到相对分片，分片需要自带鉴权，或由 CDN 通过 Cookie 等机制授权。
+清单（`.m3u8` / `.mpd`）的 relay 路径会额外编码目标 origin，清单内的相对分片、密钥和初始化片段可以继续走中继；对于 `#EXTM3U` 响应（含无 `.m3u8` 后缀但 `Content-Type` 为 MPEGURL 的清单，上限 2 MiB），Worker 还会重写节点代理下的根相对与同源绝对 URI（以及 `URI="..."` 属性），并在 `__playback-relay` 下将绝对 URI、根相对 URI、逃逸出 `/~<origin>` 的相对路径与无后缀清单内的相对 URI 一并改写回中继路径。`.m3u8` 不写入 `caches.default`，每次请求按入口与线路变体动态改写。清单 URL 查询参数中的鉴权不会自动继承到相对分片，分片需要自带鉴权，或由 CDN 通过 Cookie 等机制授权。
 
 ### 上游真实 IP 透传控制
 
@@ -172,18 +167,19 @@ flowchart TD
   Proxy --> NodeRoute{"节点解析：host-prefix / 兼容路径 / /{节点名}/{密钥?}/{路径}"}
   NodeRoute --> Exists{"节点是否存在"}
   Exists -- 否 --> Err404["404 Not Found"]
-  Exists -- 是 --> Policy["访问策略：Geo / IP / 限速 / 节点密钥"]
+  Exists -- 是 --> Policy["访问策略：节点密钥"]
   Policy --> HeaderPatch["请求头清洗与 Emby / Jellyfin 鉴权补丁"]
   HeaderPatch --> Upstream["回源：failover / 探测 / 超时 / 重试"]
   Upstream --> Redirect{"重定向映射<br/>只跟随 301 / 302 / 303 / 307 / 308"}
 
   Redirect -- "同源" --> Follow["继续代理跳转"]
-  Redirect -- "跨域且鉴权不可携带" --> Fail409["409 中断<br/>不透传节点 Location"]
-  Redirect -- "外部直链" --> Direct["下发 Location"]
+  Redirect -- "无 token 且依赖头/Cookie" --> Fallback["优先回退代理跟跳<br/>跳数用尽则透传 3xx"]
+  Redirect -- "外部直链 / 有 token" --> Direct["补查询鉴权并下发 Location<br/>（预签名存储 URL 跳过）"]
   Redirect -- "非 http(s) / 无法解析" --> Drop["删除 Location"]
   Redirect -- "无重定向" --> Resp["处理响应头"]
 
   Follow --> Resp
+  Fallback --> Resp
   Resp --> Cache{"分类缓存策略"}
   Cache -- "静态资源" --> StaticCache["边缘缓存"]
   Cache -- "视频流" --> PassThrough["沿用源站 / 数据面缓存头"]
@@ -194,7 +190,6 @@ flowchart TD
   Rewrite --> Finish
   Direct --> Finish
   Drop --> Finish
-  Fail409 --> Finish
 ```
 
-> 重定向分支对应当前版本的 fail-closed 行为：跨域但客户端鉴权无法随跳转携带时返回 409，而不是透传无鉴权的节点 `Location`；非 http(s) 或无法解析的 `Location` 一律删除。详细分层见 [`architecture.md` 第 3 节](./architecture.md#3-请求生命周期)。
+> 跳转分支按兼容策略运行：允许向同源与跨域跳转暴露 APIKEY / token（预签名存储 URL 不追加查询参数且跟跳时剥离 `Authorization`）；非 http(s) 或无法解析的 `Location` 一律删除；`__playback-relay` 仍隔离客户端与管理员凭据。详细分层见 [`architecture.md` 第 3 节](./architecture.md#3-请求生命周期)。

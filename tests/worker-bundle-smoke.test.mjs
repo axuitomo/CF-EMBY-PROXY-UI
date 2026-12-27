@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Miniflare } from "miniflare";
+import { CorePaths, Miniflare } from "miniflare";
 
 import worker from "../worker.js";
 
@@ -16,28 +17,38 @@ test("generated Worker bundle exposes the Cloudflare module handlers", () => {
 });
 
 test("bundled worker.js serves ASSETS, rewrites vendor URLs, and handles scheduled() inside miniflare", async () => {
+  const workerBundleCode = await readFile(BUNDLED_WORKER_PATH, "utf8");
   const mf = new Miniflare({
-    modules: true,
-    scriptPath: BUNDLED_WORKER_PATH,
     unsafeTriggerHandlers: true,
-    compatibilityDate: "2026-03-13",
-    compatibilityFlags: ["enable_request_signal"],
-    kvNamespaces: ["ENI_KV"],
-    d1Databases: ["DB"],
-    assets: {
-      directory: FRONTEND_DIST_DIR,
-      binding: "ASSETS",
-      routerConfig: {
-        invoke_user_worker_ahead_of_assets: true,
-        has_user_worker: true,
+    workers: [
+      {
+        config: {
+          name: "cf-emby-proxy-ui-smoke",
+          compatibilityDate: "2026-03-13",
+          compatibilityFlags: ["enable_request_signal"],
+          manifest: {
+            mainModule: "worker.js",
+            modules: {
+              "worker.js": { type: "esm", contents: workerBundleCode },
+            },
+          },
+          env: {
+            ADMIN_PATH: { type: "text", value: "/admin" },
+            ADMIN_PASS: { type: "text", value: "miniflare-smoke-pass" },
+            JWT_SECRET: { type: "text", value: "miniflare-smoke-secret" },
+            ENI_KV: { type: "kv", id: "ENI_KV" },
+            DB: { type: "d1", id: "DB" },
+            ASSETS: { type: "assets" },
+          },
+          assets: {
+            directory: FRONTEND_DIST_DIR,
+            hasUserWorker: true,
+            htmlHandling: "none",
+            runWorkerFirst: true,
+          },
+        },
       },
-      assetConfig: { html_handling: "none" },
-    },
-    bindings: {
-      ADMIN_PATH: "/admin",
-      ADMIN_PASS: "miniflare-smoke-pass",
-      JWT_SECRET: "miniflare-smoke-secret",
-    },
+    ],
   });
 
   try {
@@ -86,18 +97,12 @@ test("bundled worker.js serves ASSETS, rewrites vendor URLs, and handles schedul
       headers: { Cookie: cookie },
     });
     const vendorBody = await vendorResponse.text();
-    if (process.platform === "win32" && vendorResponse.status === 502) {
-      // TODO(miniflare-win32): miniflare@4.20260730.0 encodes nested Windows paths as `vendor%5Cfile`
-      // in assets-kv.worker.js. Remove this branch once miniflare fixes nested static asset routing on win32.
-      assert.match(vendorBody, /Bundled vendor asset fetch failed \(HTTP 500\)/);
-    } else {
-      assert.equal(vendorResponse.status, 200);
-      assert.match(vendorResponse.headers.get("Content-Type") || "", /javascript/i);
-      assert.ok(vendorBody.length > 0, "Bundled vendor asset must be non-empty");
-    }
+    assert.equal(vendorResponse.status, 200);
+    assert.match(vendorResponse.headers.get("Content-Type") || "", /javascript/i);
+    assert.ok(vendorBody.length > 0, "Bundled vendor asset must be non-empty");
 
     const scheduledResponse = await mf.dispatchFetch(
-      "https://worker.test/cdn-cgi/handler/scheduled?cron=0%20*%20*%20*%20*&format=json",
+      `https://worker.test${CorePaths.SCHEDULED}?cron=0%20*%20*%20*%20*&format=json`,
     );
     assert.equal(scheduledResponse.status, 200);
     const scheduledPayload = await scheduledResponse.json();

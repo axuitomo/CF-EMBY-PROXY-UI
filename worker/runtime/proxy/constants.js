@@ -20,7 +20,6 @@ export function buildProbeRequestHeaders(userAgent = "") {
     Accept: "*/*",
     "Accept-Language": PROBE_ACCEPT_LANGUAGE,
     "Cache-Control": "no-store",
-    Pragma: "no-cache",
     "User-Agent": resolveProbeUserAgent(userAgent),
   };
 }
@@ -109,7 +108,8 @@ export function normalizeSqliteTypeAffinity(type = "") {
 export const IMAGE_FILE_EXTENSION_REGEX = /\.(?:jpg|jpeg|gif|png|svg|ico|webp)$/i;
 export const STATIC_ASSET_EXTENSION_REGEX = /\.(?:js|css|woff2?|ttf|otf|map|webmanifest)$/i;
 export const SUBTITLE_EXTENSION_REGEX = /\.(?:srt|ass|vtt|sub)$/i;
-export const EMBY_IMAGE_PATH_REGEX = /(?:\/Images\/|\/Icons\/|\/Branding\/|\/emby\/covers\/)/i;
+export const EMBY_IMAGE_PATH_REGEX =
+  /(?:\/Images\/|\/Icons\/|\/Branding\/(?!configuration\b|css(?:\.css)?\b)|\/emby\/covers\/)/i;
 export const STREAM_MANIFEST_EXTENSION_REGEX = /\.(?:m3u8|mpd)$/i;
 export const STREAM_SEGMENT_EXTENSION_REGEX = /\.(?:ts|m4s)$/i;
 export const STREAMING_MEDIA_EXTENSION_REGEX =
@@ -127,13 +127,15 @@ export const DROP_REQUEST_HEADER_SET = /* @__PURE__ */ new Set([
   "x-forwarded-host",
   "x-forwarded-proto",
   "forwarded",
+  // RFC 9110 §7.6.1 逐跳头与 §11.7.2 请求侧代理认证头；
+  // keep-alive / proxy-connection 为遗留非标逐跳头，expect（§10.1.1）剔除以避免 100-continue 卡顿或 417。
   "connection",
   "upgrade",
   "transfer-encoding",
   "te",
   "keep-alive",
+  "proxy-connection",
   "proxy-authorization",
-  "proxy-authenticate",
   "trailer",
   "expect",
 ]);
@@ -200,13 +202,13 @@ export const DROP_RESPONSE_HEADER_SET = /* @__PURE__ */ new Set([
   "x-powered-by",
   "server",
   // 逐跳头只对单条连接成立，透传等于让下游把上游的连接语义当成自己的。
+  // proxy-authenticate 为 RFC 9110 §11.7.1 响应侧代理质询头，keep-alive / proxy-connection 为遗留逐跳头。
   // alt-svc 声明的是源站直连端点，反代不能透传给客户端（RFC 7838 / RFC 9114）。
   // upgrade 不在这里：101 握手响应必须把 Upgrade 还给客户端。
   "alt-svc",
   "connection",
   "keep-alive",
   "proxy-authenticate",
-  "proxy-authorization",
   "proxy-connection",
   "te",
   "trailer",

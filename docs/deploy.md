@@ -147,7 +147,7 @@ README 的部署细节展开版：环境变量与绑定、三种部署方式的�
    - `CLOUDFLARE_ACCOUNT_ID`：你的 Cloudflare Account ID
    - `CLOUDFLARE_API_TOKEN`：使用 **Edit Cloudflare Workers** 模板创建的 API Token
 10. 将仓库中的 [deploy-worker.yml](../.github/workflows/deploy-worker.yml) 提交并推送到仓库
-11. 打开 GitHub 仓库的 **Actions -> Deploy Worker -> Run workflow** 手动触发部署；workflow 会使用 Node 24 执行 `npm ci`、`npm run check` 和 `npm run build:cdn`，随后由 Wrangler 按 `wrangler.toml` 构建 `worker.js`，并将 Worker 与 `frontend/dist` 一起部署到 Cloudflare Workers
+11. 打开 GitHub 仓库的 **Actions -> Deploy Worker -> Run workflow** 手动触发部署；workflow 会使用 Node 26 执行 `npm ci`、`npm run check` 和 `npm run build:cdn`，随后由 Wrangler 按 `wrangler.toml` 构建 `worker.js`，并将 Worker 与 `frontend/dist` 一起部署到 Cloudflare Workers
 12. 当前默认关闭了 `push` 自动部署，避免每次推送误触发生产发布；如需自动部署，可自行在 `.github/workflows/deploy-worker.yml` 的 `on:` 下加回 `push` 触发条件
 
 > 方式 C 不依赖 Cloudflare 的 Git 仓库集成，而是由 GitHub Actions 按仓库脚本构建管理端与 Worker，再读取 `wrangler.toml` 完成部署；如果你更希望把部署权限收敛在 GitHub Secrets 中，这种方式会更合适。

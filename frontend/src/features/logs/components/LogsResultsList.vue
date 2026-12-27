@@ -1,5 +1,5 @@
 <script setup>
-import { Eye, RotateCcw, SlidersHorizontal } from "lucide-vue-next";
+import { Eye, RotateCcw, SlidersHorizontal } from "@lucide/vue";
 import { computed, ref } from "vue";
 
 import { useUiPreferences } from "@/composables/useUiPreferences";

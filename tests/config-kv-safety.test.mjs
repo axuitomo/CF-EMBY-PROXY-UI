@@ -11,7 +11,11 @@ import {
   invalidateRuntimeConfigCache,
 } from "../worker/runtime/application-facades.js";
 import { LEGACY_MIGRATION_POLICY } from "../worker/runtime/config/legacy-migration.js";
-import { sanitizeRuntimeConfig, sanitizeRuntimeConfigHot } from "../worker/runtime/config/model.js";
+import {
+  migrateLegacyRuntimeConfig,
+  sanitizeRuntimeConfig,
+  sanitizeRuntimeConfigHot,
+} from "../worker/runtime/config/model.js";
 import { resolveDailyTelegramReportKinds } from "../worker/runtime/maintenance/report-model.js";
 import { createTestApplication } from "../worker/testing/hooks.js";
 
@@ -80,7 +84,7 @@ function createKv(initialValues = {}) {
 
 test("persistRuntimeConfig rejects writes when KV is not configured", async () => {
   await assert.rejects(
-    kernel.persistRuntimeConfig({ rateLimitRpm: 20 }, { env: {} }),
+    kernel.persistRuntimeConfig({ logFlushCountThreshold: 20 }, { env: {} }),
     (error) => error?.code === "KV_NOT_CONFIGURED" && error?.status === 503,
   );
 });
@@ -175,14 +179,14 @@ test("runtime config saves stop paying for legacy key deletes once they are gone
   // 这些 key 清空后不该继续占用往返次数：快照用一次读取判断存在性，
   // 遗留缓存用一次 list 判断，而不是固定发出 N 次 delete。
   // 快照 key 已彻底不存在（不是空数组）时，才不该再安排 delete。
-  const { kv } = createKv({ [kernel.CONFIG_KEY]: { rateLimitRpm: 20 } });
+  const { kv } = createKv({ [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20 } });
   invalidateRuntimeConfigCache();
 
   try {
     const plan = await kernel.buildRuntimeConfigMutationPlan(
       kv,
-      { rateLimitRpm: 20 },
-      { rateLimitRpm: 30 },
+      { logFlushCountThreshold: 20 },
+      { logFlushCountThreshold: 30 },
     );
     assert.deepEqual(
       plan.filter((mutation) => mutation.type === "delete").map((mutation) => mutation.key),
@@ -192,13 +196,13 @@ test("runtime config saves stop paying for legacy key deletes once they are gone
 
     // 空数组也算 key 存在：必须继续清理，否则残留一个空快照 key。
     const present = createKv({
-      [kernel.CONFIG_KEY]: { rateLimitRpm: 20 },
+      [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20 },
       [kernel.CONFIG_SNAPSHOTS_KEY]: [],
     });
     const presentPlan = await kernel.buildRuntimeConfigMutationPlan(
       present.kv,
-      { rateLimitRpm: 20 },
-      { rateLimitRpm: 30 },
+      { logFlushCountThreshold: 20 },
+      { logFlushCountThreshold: 30 },
     );
     assert.ok(
       presentPlan.some(
@@ -213,7 +217,7 @@ test("runtime config saves stop paying for legacy key deletes once they are gone
 
 test("runtime config saves still purge legacy keys that are actually present", async () => {
   const { kv, values } = createKv({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 20 },
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20 },
     [kernel.CONFIG_SNAPSHOTS_KEY]: [{ revision: "old.abc" }],
     "sys:cf_dash_cache": "legacy-1",
     "sys:cf_dash_cache:default:current": "legacy-2",
@@ -223,7 +227,7 @@ test("runtime config saves still purge legacy keys that are actually present", a
 
   try {
     await kernel.persistRuntimeConfig(
-      { rateLimitRpm: 30 },
+      { logFlushCountThreshold: 30 },
       { env, kv, ctx: null, forceKvCommit: true },
     );
     for (const key of [
@@ -415,12 +419,12 @@ test("KV tidy quota includes puts, deletes, rollback writes, and rollback delete
 
 test("config persistence removes legacy snapshots and snapshot actions are unavailable", async () => {
   const previousConfig = {
-    rateLimitRpm: 10,
+    logFlushCountThreshold: 10,
     cfApiToken: "previous-cf-secret",
     tgBotToken: "previous-tg-secret",
   };
   const currentConfig = {
-    rateLimitRpm: 20,
+    logFlushCountThreshold: 20,
     cfApiToken: "current-cf-secret",
     tgBotToken: "current-tg-secret",
   };
@@ -452,7 +456,7 @@ test("config persistence removes legacy snapshots and snapshot actions are unava
     assert.equal(adminActions.clearConfigSnapshots, undefined);
     assert.equal(adminActions.restoreConfigSnapshot, undefined);
     const restored = await kv.get(kernel.CONFIG_KEY, { type: "json" });
-    assert.equal(restored.rateLimitRpm, 20);
+    assert.equal(restored.logFlushCountThreshold, 20);
     assert.equal(restored.cfApiToken, "current-cf-secret");
     assert.equal(restored.tgBotToken, "current-tg-secret");
   } finally {
@@ -462,7 +466,7 @@ test("config persistence removes legacy snapshots and snapshot actions are unava
 
 test("redacted settings backup roundtrip preserves current secrets", async () => {
   const currentConfig = {
-    rateLimitRpm: 20,
+    logFlushCountThreshold: 20,
     cfApiToken: "current-cf-secret",
     tgBotToken: "current-tg-secret",
     tmdbApiReadToken: "current-tmdb-read-secret",
@@ -501,7 +505,7 @@ test("redacted settings backup roundtrip preserves current secrets", async () =>
 });
 
 test("full backup export rejects payloads that cannot fit the import request limit", async () => {
-  const { kv } = createKv({ [kernel.CONFIG_KEY]: { rateLimitRpm: 30 } });
+  const { kv } = createKv({ [kernel.CONFIG_KEY]: { logFlushCountThreshold: 30 } });
   const env = {
     ENI_KV: kv,
     __CONFIG_CACHE_NAMESPACE: "config-kv-safety-full-export-limit",
@@ -616,7 +620,7 @@ test("stale device settings saves preserve the server-managed admin index", asyn
   );
   const uploadKey = kernel.buildAdminIndexUploadKey(record.revision);
   const { kv } = createKv({
-    [kernel.CONFIG_KEY]: { indexUrl: record.sourceUrl, rateLimitRpm: 10 },
+    [kernel.CONFIG_KEY]: { indexUrl: record.sourceUrl, logFlushCountThreshold: 10 },
     [kernel.CONFIG_SNAPSHOTS_KEY]: [],
     [uploadKey]: record,
   });
@@ -631,9 +635,9 @@ test("stale device settings saves preserve the server-managed admin index", asyn
     await kernel.persistAdminIndexUpload(record, { env, kv, ctx: null });
     const response = await adminActions.saveConfig(
       {
-        config: { rateLimitRpm: 99 },
+        config: { logFlushCountThreshold: 99 },
       },
-      { env, kv, ctx: null, meta: { section: "security", source: "stale-device" } },
+      { env, kv, ctx: null, meta: { section: "proxy", source: "stale-device" } },
     );
     const payload = await response.json();
     const storedConfig = await kv.get(kernel.CONFIG_KEY, { type: "json" });
@@ -642,7 +646,7 @@ test("stale device settings saves preserve the server-managed admin index", asyn
     assert.equal(response.status, 200);
     assert.equal(payload.config.indexUrl, record.sourceUrl);
     assert.equal(storedConfig.indexUrl, record.sourceUrl);
-    assert.equal(storedConfig.rateLimitRpm, 99);
+    assert.equal(storedConfig.logFlushCountThreshold, 99);
     assert.equal(activeRecord.revision, record.revision);
   } finally {
     invalidateRuntimeConfigCache();
@@ -651,7 +655,7 @@ test("stale device settings saves preserve the server-managed admin index", asyn
 
 test("stale config revisions are rejected before settings persistence", async () => {
   const { kv } = createKv({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 20 },
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20 },
     [kernel.CONFIG_SNAPSHOTS_KEY]: [],
   });
   const env = {
@@ -664,23 +668,23 @@ test("stale config revisions are rejected before settings persistence", async ()
     await assert.rejects(
       adminActions.saveConfig(
         {
-          config: { rateLimitRpm: 30 },
+          config: { logFlushCountThreshold: 30 },
           expectedConfigRevision: "2026-01-01T00:00:00.000Z.stale",
         },
         { env, kv, ctx: null, meta: {} },
       ),
       (error) => error?.code === "CONFIG_REVISION_CONFLICT" && error?.status === 409,
     );
-    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).rateLimitRpm, 20);
+    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).logFlushCountThreshold, 20);
   } finally {
     invalidateRuntimeConfigCache();
   }
 });
 
 test("admin settings always use KV and ignore stale projection data", async () => {
-  const staleProjectionConfig = { rateLimitRpm: 999, cfApiToken: "stale-d1-secret" };
+  const staleProjectionConfig = { logFlushCountThreshold: 999, cfApiToken: "stale-d1-secret" };
   const { kv } = createKv({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 20, cfApiToken: "kv-secret" },
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20, cfApiToken: "kv-secret" },
     ["sys:theme:v2"]: {
       schemaVersion: 2,
       revision: "stale-d1-projection",
@@ -698,28 +702,28 @@ test("admin settings always use KV and ignore stale projection data", async () =
   try {
     const response = await adminActions.saveConfig(
       {
-        config: { rateLimitRpm: 30 },
+        config: { logFlushCountThreshold: 30 },
       },
-      { env, kv, db: null, ctx: null, meta: { section: "security", source: "ui" } },
+      { env, kv, db: null, ctx: null, meta: { section: "proxy", source: "ui" } },
     );
     const payload = await response.json();
 
     assert.equal(response.status, 200);
     assert.equal(payload.configAuthority, undefined);
-    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).rateLimitRpm, 30);
+    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).logFlushCountThreshold, 30);
     assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).cfApiToken, "kv-secret");
     assert.equal(await kv.get(kernel.CONFIG_SNAPSHOTS_KEY, { type: "json" }), null);
 
     const importResponse = await adminActions.importSettings(
       {
-        config: { rateLimitRpm: 40 },
+        config: { logFlushCountThreshold: 40 },
       },
       { env, kv, db: null, ctx: null, meta: { section: "settings", source: "settings_backup" } },
     );
     const importPayload = await importResponse.json();
     assert.equal(importResponse.status, 200);
     assert.equal(importPayload.configAuthority, undefined);
-    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).rateLimitRpm, 40);
+    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).logFlushCountThreshold, 40);
   } finally {
     invalidateRuntimeConfigCache();
   }
@@ -728,7 +732,7 @@ test("admin settings always use KV and ignore stale projection data", async () =
 test("settings reads derive the config revision when stored metadata is stale", async () => {
   const staleRevision = "2026-01-01T00:00:00.000Z.stale-meta-hash";
   const { kv } = createKv({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 20 },
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20 },
     [kernel.CONFIG_META_KEY]: {
       revision: staleRevision,
       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -750,14 +754,14 @@ test("settings reads derive the config revision when stored metadata is stale", 
 
     const response = await adminActions.saveConfig(
       {
-        config: { rateLimitRpm: 30 },
+        config: { logFlushCountThreshold: 30 },
         expectedConfigRevision: loaded.revisions.configRevision,
       },
       { env, kv, ctx: null, meta: {} },
     );
 
     assert.equal(response.status, 200);
-    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).rateLimitRpm, 30);
+    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).logFlushCountThreshold, 30);
   } finally {
     invalidateRuntimeConfigCache();
   }
@@ -765,7 +769,7 @@ test("settings reads derive the config revision when stored metadata is stale", 
 
 test("stale settings saves cannot commit an outdated config revision", async () => {
   const { kv } = createKv({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 20 },
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20 },
     [kernel.CONFIG_SNAPSHOTS_KEY]: [],
   });
   const env = {
@@ -781,7 +785,7 @@ test("stale settings saves cannot commit an outdated config revision", async () 
     const expectedConfigRevision = loaded.revisions.configRevision;
     await adminActions.saveConfig(
       {
-        config: { rateLimitRpm: 30 },
+        config: { logFlushCountThreshold: 30 },
         expectedConfigRevision,
       },
       { env, kv, ctx: null, meta: {} },
@@ -789,14 +793,14 @@ test("stale settings saves cannot commit an outdated config revision", async () 
     await assert.rejects(
       adminActions.saveConfig(
         {
-          config: { rateLimitRpm: 40 },
+          config: { logFlushCountThreshold: 40 },
           expectedConfigRevision,
         },
         { env, kv, ctx: null, meta: {} },
       ),
       (error) => error?.code === "CONFIG_REVISION_CONFLICT",
     );
-    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).rateLimitRpm, 30);
+    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).logFlushCountThreshold, 30);
   } finally {
     invalidateRuntimeConfigCache();
   }
@@ -806,7 +810,7 @@ test("a skin save retried with a fresh revision keeps the concurrent change", as
   // 管理端皮肤按钮原来拿着旧 configRevision 直接保存，一旦别处刚改过配置就报“配置版本已变化”。
   // 修复后的路径是：冲突 -> 重新取 bootstrap 的配置与版本号 -> 再写一次。
   const { kv } = createKv({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 20, adminUiSkin: "classic" },
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20, adminUiSkin: "classic" },
   });
   const env = {
     ENI_KV: kv,
@@ -820,7 +824,7 @@ test("a skin save retried with a fresh revision keeps the concurrent change", as
     ).json();
     // 另一处先改了一版，皮肤保存手里的版本号就作废了。
     const concurrentSave = await adminActions.saveConfig(
-      { config: { ...stale.config, rateLimitRpm: 42 } },
+      { config: { ...stale.config, logFlushCountThreshold: 42 } },
       { env, kv, ctx: null, meta: {} },
     );
     assert.equal(concurrentSave.status, 200);
@@ -857,8 +861,8 @@ test("a skin save retried with a fresh revision keeps the concurrent change", as
 
     const stored = await kv.get(kernel.CONFIG_KEY, { type: "json" });
     assert.equal(stored.adminUiSkin, "claude");
-    // 重试必须基于重新读到的配置，否则会把别人刚改的 rateLimitRpm 覆盖回去。
-    assert.equal(stored.rateLimitRpm, 42);
+    // 重试必须基于重新读到的配置，否则会把别人刚改的 logFlushCountThreshold 覆盖回去。
+    assert.equal(stored.logFlushCountThreshold, 42);
   } finally {
     invalidateRuntimeConfigCache();
   }
@@ -867,7 +871,7 @@ test("a skin save retried with a fresh revision keeps the concurrent change", as
 // 2026-11-04 事故的复现底料：一份「除密钥外都是真值」的配置。
 // 事故当次是 bootstrap 没返回时点了皮肤开关，payload 只有 adminUiSkin，服务端把其余字段补成默认值。
 const MASS_RESET_GUARD_CONFIG = {
-  rateLimitRpm: 20,
+  logFlushCountThreshold: 20,
   logEnabled: false,
   logRetentionDays: 14,
   cfAccountId: "acc-1",
@@ -962,13 +966,13 @@ test("a small settings save is not treated as a mass reset", async () => {
   await withMassResetGuardConfig("config-mass-reset-small-save", async ({ env, kv }) => {
     const response = await adminActions.saveConfig(
       {
-        config: { ...MASS_RESET_GUARD_CONFIG, rateLimitRpm: 99, logEnabled: true },
+        config: { ...MASS_RESET_GUARD_CONFIG, logFlushCountThreshold: 99, logEnabled: true },
       },
       { env, kv, ctx: null, meta: { section: "proxy", source: "ui" } },
     );
     assert.equal(response.status, 200);
     const stored = await kv.get(kernel.CONFIG_KEY, { type: "json" });
-    assert.equal(stored.rateLimitRpm, 99);
+    assert.equal(stored.logFlushCountThreshold, 99);
     assert.equal(stored.logEnabled, true);
     assert.equal(stored.cfZoneId, "zone-1");
   });
@@ -990,27 +994,32 @@ test("settings import keeps working as an explicit full replacement", async () =
 test("a save leaves the previous config recoverable, and restoring is reversible", async () => {
   await withMassResetGuardConfig("config-prev-snapshot", async ({ env, kv }) => {
     const saved = await adminActions.saveConfig(
-      { config: { ...MASS_RESET_GUARD_CONFIG, rateLimitRpm: 30 } },
+      { config: { ...MASS_RESET_GUARD_CONFIG, logFlushCountThreshold: 30 } },
       { env, kv, ctx: null, meta: { section: "proxy", source: "ui" } },
     );
     assert.equal(saved.status, 200);
     // 覆盖前的那一份进了快照：这是「整份被写坏」之后唯一的本地退路。
     const snapshot = await kv.get(kernel.CONFIG_PREV_KEY, { type: "json" });
-    assert.equal(snapshot.rateLimitRpm, 20);
+    assert.equal(snapshot.logFlushCountThreshold, 20);
     assert.equal(snapshot.cfZoneId, "zone-1");
 
     const restored = await (
       await adminActions.restorePreviousConfig({}, { env, kv, ctx: null })
     ).json();
-    assert.equal(restored.config.rateLimitRpm, 20);
-    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).rateLimitRpm, 20);
+    assert.equal(restored.config.logFlushCountThreshold, 20);
+    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).logFlushCountThreshold, 20);
     // 恢复也写快照，所以恢复之后还能切回恢复前的状态。
-    assert.equal((await kv.get(kernel.CONFIG_PREV_KEY, { type: "json" })).rateLimitRpm, 30);
+    assert.equal(
+      (await kv.get(kernel.CONFIG_PREV_KEY, { type: "json" })).logFlushCountThreshold,
+      30,
+    );
   });
 });
 
 test("restoring without a snapshot fails closed", async () => {
-  const { kv } = createKv({ [kernel.CONFIG_KEY]: { rateLimitRpm: 20, cfZoneId: "zone-1" } });
+  const { kv } = createKv({
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20, cfZoneId: "zone-1" },
+  });
   const env = { ENI_KV: kv, __CONFIG_CACHE_NAMESPACE: "config-prev-missing" };
   invalidateRuntimeConfigCache();
   try {
@@ -1018,7 +1027,7 @@ test("restoring without a snapshot fails closed", async () => {
     assert.equal(response.status, 404);
     assert.equal((await response.json())?.error?.code, "CONFIG_PREV_SNAPSHOT_MISSING");
     // 没有快照时不能动现有配置。
-    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).rateLimitRpm, 20);
+    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).logFlushCountThreshold, 20);
   } finally {
     invalidateRuntimeConfigCache();
   }
@@ -1126,7 +1135,7 @@ test("KV tidy removes orphaned local HTML records and preserves referenced versi
 
 test("full import does not block a competing config save behind an unsettled promise", async () => {
   const currentConfig = {
-    rateLimitRpm: 10,
+    logFlushCountThreshold: 10,
     cfApiToken: "current-cf-secret",
     tgBotToken: "current-tg-secret",
   };
@@ -1154,7 +1163,7 @@ test("full import does not block a competing config save behind an unsettled pro
   try {
     const importPromise = adminActions.importFull(
       {
-        config: { ...currentConfig, rateLimitRpm: 20 },
+        config: { ...currentConfig, logFlushCountThreshold: 20 },
         nodes: [
           {
             name: "alpha",
@@ -1170,11 +1179,11 @@ test("full import does not block a competing config save behind an unsettled pro
     await kernel.persistRuntimeConfig(
       {
         ...currentConfig,
-        rateLimitRpm: 30,
+        logFlushCountThreshold: 30,
       },
       { env, kv, ctx: null },
     );
-    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).rateLimitRpm, 30);
+    assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).logFlushCountThreshold, 30);
 
     releaseNodeMutation.resolve();
     await assert.rejects(importPromise, /node_mutation_failed/);
@@ -1190,7 +1199,7 @@ test("full import does not block a competing config save behind an unsettled pro
 });
 
 test("full import does not block a competing node save behind an unsettled promise", async () => {
-  const currentConfig = { rateLimitRpm: 10 };
+  const currentConfig = { logFlushCountThreshold: 10 };
   const { kv } = createKv({
     [kernel.CONFIG_KEY]: currentConfig,
     [`${kernel.PREFIX}alpha`]: {
@@ -1220,7 +1229,7 @@ test("full import does not block a competing node save behind an unsettled promi
   try {
     const importPromise = adminActions.importFull(
       {
-        config: { rateLimitRpm: 20 },
+        config: { logFlushCountThreshold: 20 },
         nodes: [
           {
             name: "alpha",
@@ -1255,7 +1264,7 @@ test("full import does not block a competing node save behind an unsettled promi
     await assert.rejects(importPromise, /import_node_index_rebuild_failed/);
 
     const finalConfig = await kv.get(kernel.CONFIG_KEY, { type: "json" });
-    assert.equal(finalConfig.rateLimitRpm, 10);
+    assert.equal(finalConfig.logFlushCountThreshold, 10);
   } finally {
     releaseIndexRebuild.resolve();
     kernel.rebuildNodeIndexesFromKv = originalRebuildNodeIndexesFromKv;
@@ -1299,12 +1308,12 @@ test("config and DNS restoration still restores raw KV when DNS compensation fai
   };
   snapshotOperations.restoreCapturedRuntimeConfigState = async () => {
     rawStateRestored = true;
-    return { rateLimitRpm: 10 };
+    return { logFlushCountThreshold: 10 };
   };
 
   await assert.rejects(
     snapshotOperations.restoreCapturedRuntimeConfigAndDnsState(
-      { config: { rateLimitRpm: 10 } },
+      { config: { logFlushCountThreshold: 10 } },
       {},
     ),
     (error) =>
@@ -1317,7 +1326,7 @@ test("config and DNS restoration still restores raw KV when DNS compensation fai
 
 test("full import rejects malformed config and nodes shapes instead of rewriting defaults", async () => {
   const currentConfig = {
-    rateLimitRpm: 42,
+    logFlushCountThreshold: 42,
     upstreamTimeoutMs: 12345,
     cfApiToken: "current-cf-secret",
   };
@@ -1331,7 +1340,7 @@ test("full import rejects malformed config and nodes shapes instead of rewriting
       assert.equal(response.status, 400);
       assert.equal((await response.json()).error.code, "INVALID_BACKUP_CONFIG");
       const stored = await kv.get(kernel.CONFIG_KEY, { type: "json" });
-      assert.equal(stored.rateLimitRpm, currentConfig.rateLimitRpm);
+      assert.equal(stored.logFlushCountThreshold, currentConfig.logFlushCountThreshold);
       assert.equal(stored.upstreamTimeoutMs, currentConfig.upstreamTimeoutMs);
     }
 
@@ -1371,7 +1380,7 @@ test("node import rejects a missing nodes array before iterating it", async () =
 });
 
 test("full import treats an empty config object as no config", async () => {
-  const currentConfig = { rateLimitRpm: 42, upstreamTimeoutMs: 12345 };
+  const currentConfig = { logFlushCountThreshold: 42, upstreamTimeoutMs: 12345 };
   const { kv } = createKv({ [kernel.CONFIG_KEY]: currentConfig });
   const env = { ENI_KV: kv, __CONFIG_CACHE_NAMESPACE: "config-kv-safety-empty-config" };
   invalidateRuntimeConfigCache();
@@ -1380,7 +1389,7 @@ test("full import treats an empty config object as no config", async () => {
     const response = await adminActions.importFull({ config: {} }, { env, ctx: null, kv });
     assert.equal(response.status, 200);
     const stored = await kv.get(kernel.CONFIG_KEY, { type: "json" });
-    assert.equal(stored.rateLimitRpm, currentConfig.rateLimitRpm);
+    assert.equal(stored.logFlushCountThreshold, currentConfig.logFlushCountThreshold);
     assert.equal(stored.upstreamTimeoutMs, currentConfig.upstreamTimeoutMs);
   } finally {
     invalidateRuntimeConfigCache();
@@ -1388,7 +1397,7 @@ test("full import treats an empty config object as no config", async () => {
 });
 
 test("full import rejects an oversized node before writing anything", async () => {
-  const { kv } = createKv({ [kernel.CONFIG_KEY]: { rateLimitRpm: 10 } });
+  const { kv } = createKv({ [kernel.CONFIG_KEY]: { logFlushCountThreshold: 10 } });
   const env = { ENI_KV: kv, __CONFIG_CACHE_NAMESPACE: "config-kv-safety-full-import-limits" };
   const oversized = {
     name: "huge",
@@ -1416,7 +1425,7 @@ test("full import rejects an oversized node before writing anything", async () =
 });
 
 test("full import reports skipped nodes instead of silently dropping them", async () => {
-  const { kv } = createKv({ [kernel.CONFIG_KEY]: { rateLimitRpm: 10 } });
+  const { kv } = createKv({ [kernel.CONFIG_KEY]: { logFlushCountThreshold: 10 } });
   const env = { ENI_KV: kv, __CONFIG_CACHE_NAMESPACE: "config-kv-safety-full-import-skipped" };
   invalidateRuntimeConfigCache();
   try {
@@ -1443,7 +1452,7 @@ test("full import reports skipped nodes instead of silently dropping them", asyn
 });
 
 test("node export works without the full backup size gate", async () => {
-  const { kv } = createKv({ [kernel.CONFIG_KEY]: { rateLimitRpm: 10 } });
+  const { kv } = createKv({ [kernel.CONFIG_KEY]: { logFlushCountThreshold: 10 } });
   const env = { ENI_KV: kv, __CONFIG_CACHE_NAMESPACE: "config-kv-safety-node-export" };
   const originalLoadAllNodeEntitiesFromKvStrict = kernel.loadAllNodeEntitiesFromKvStrict;
   // 完整备份会因为 12 MiB 回导上限被拒，但节点本身必须还能导出。
@@ -1492,7 +1501,7 @@ test("full backup roundtrip restores the uploaded admin HTML record", async () =
     "index.html",
   );
   const sourceKv = createKv({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 30, indexUrl: indexRecord.sourceUrl },
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 30, indexUrl: indexRecord.sourceUrl },
     [kernel.buildAdminIndexUploadKey(indexRecord.revision)]: indexRecord,
     [`${kernel.PREFIX}alpha`]: { target: "https://origin.test", entryMode: "kv_route" },
   });
@@ -1550,7 +1559,7 @@ test("full import without the referenced admin HTML fails closed", async () => {
   invalidateRuntimeConfigCache();
   try {
     const response = await adminActions.importFull(
-      { config: { rateLimitRpm: 20, indexUrl: indexRecord.sourceUrl } },
+      { config: { logFlushCountThreshold: 20, indexUrl: indexRecord.sourceUrl } },
       { env, ctx: null, kv },
     );
     assert.equal(response.status, 400);
@@ -1568,7 +1577,7 @@ test("restorePreviousConfig synchronizes active admin HTML keys and clears stale
     "index-v1.html",
   );
   const { kv, values } = createKv({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 10 },
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 10 },
   });
   const env = {
     ENI_KV: kv,
@@ -1579,8 +1588,8 @@ test("restorePreviousConfig synchronizes active admin HTML keys and clears stale
   try {
     await kernel.persistAdminIndexUpload(firstUpload, { env, kv });
     const saveAfterUpload = await adminActions.saveConfig(
-      { config: { rateLimitRpm: 77 } },
-      { env, ctx: null, kv, meta: { section: "security" } },
+      { config: { logFlushCountThreshold: 77 } },
+      { env, ctx: null, kv, meta: { section: "proxy" } },
     );
     assert.equal(saveAfterUpload.status, 200);
     assert.equal(
@@ -1604,7 +1613,10 @@ test("restorePreviousConfig synchronizes active admin HTML keys and clears stale
     );
 
     // Reverting to a snapshot whose indexUrl was empty deletes both active index keys.
-    await kv.put(kernel.CONFIG_PREV_KEY, JSON.stringify({ rateLimitRpm: 10, indexUrl: "" }));
+    await kv.put(
+      kernel.CONFIG_PREV_KEY,
+      JSON.stringify({ logFlushCountThreshold: 10, indexUrl: "" }),
+    );
     const restoreCleared = await adminActions.restorePreviousConfig({}, { env, ctx: null, kv });
     assert.equal(restoreCleared.status, 200);
     assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).indexUrl, "");
@@ -1622,7 +1634,7 @@ test("saveConfig and uploadAdminIndex serialize inside KV mutex to prevent TOCTO
   );
   const { kv } = createKv({
     [kernel.CONFIG_KEY]: {
-      rateLimitRpm: 20,
+      logFlushCountThreshold: 20,
       cfApiToken: "initial-cf-secret",
       tgBotToken: "initial-tg-secret",
     },
@@ -1647,7 +1659,7 @@ test("saveConfig and uploadAdminIndex serialize inside KV mutex to prevent TOCTO
 
   try {
     const firstSavePromise = adminActions.saveConfig(
-      { config: { rateLimitRpm: 45, cfApiToken: "rotated-cf-secret" } },
+      { config: { logFlushCountThreshold: 45, cfApiToken: "rotated-cf-secret" } },
       { env, ctx: null, kv, meta: { section: "account" } },
     );
     await saveWriteStarted.promise;
@@ -1663,7 +1675,7 @@ test("saveConfig and uploadAdminIndex serialize inside KV mutex to prevent TOCTO
     assert.equal(uploadRes.status, 200);
 
     const finalConfig = await kv.get(kernel.CONFIG_KEY, { type: "json" });
-    assert.equal(finalConfig.rateLimitRpm, 45);
+    assert.equal(finalConfig.logFlushCountThreshold, 45);
     assert.equal(finalConfig.cfApiToken, "rotated-cf-secret");
     assert.equal(finalConfig.tgBotToken, "initial-tg-secret");
     assert.equal(finalConfig.indexUrl, upload.sourceUrl);
@@ -1674,7 +1686,7 @@ test("saveConfig and uploadAdminIndex serialize inside KV mutex to prevent TOCTO
 
 test("node save avoids duplicate KV gets and batch import deduplicates repeated names", async () => {
   const { kv, values } = createKv({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 20 },
+    [kernel.CONFIG_KEY]: { logFlushCountThreshold: 20 },
     [`${kernel.PREFIX}existing`]: {
       name: "existing",
       target: "https://old-existing.test",
@@ -1738,7 +1750,7 @@ test("hot reads skip legacy migration writes and defer V19 cleanup to KV tidy", 
   assert.equal(LEGACY_MIGRATION_POLICY.hotPathLegacyMigration, false);
   const { kv, kernel: ops } = createKv({
     [kernel.CONFIG_KEY]: {
-      rateLimitRpm: 50,
+      logFlushCountThreshold: 50,
       enableH2: true,
       tgDailyReportTime: "07:15",
     },
@@ -1757,7 +1769,7 @@ test("hot reads skip legacy migration writes and defer V19 cleanup to KV tidy", 
 
   try {
     const hotConfig = await getRuntimeConfig(env);
-    assert.equal(hotConfig.rateLimitRpm, 50);
+    assert.equal(hotConfig.logFlushCountThreshold, 50);
     assert.equal(hotConfig.protocolStrategy, "compat");
     assert.deepEqual(hotConfig.tgDailyReportClockTimes, ["09:00"]);
 
@@ -1977,7 +1989,7 @@ test("settings and admin bootstrap load nodes and revision metadata in parallel"
       const pendingMeta = createDeferred();
       // 每个 action 用独立 kv，避免上一轮把 NodesListCache 预热进 WeakMap 后跳过索引读取。
       const { kv } = createKv({
-        [kernel.CONFIG_KEY]: { rateLimitRpm: 10 },
+        [kernel.CONFIG_KEY]: { logFlushCountThreshold: 10 },
         [kernel.NODES_SUMMARY_INDEX_KEY]: [],
       });
       const baseGet = kv.get;
@@ -2011,4 +2023,21 @@ test("settings and admin bootstrap load nodes and revision metadata in parallel"
   } finally {
     invalidateRuntimeConfigCache();
   }
+});
+
+test("retired security settings are stripped by legacy migration and sanitizer", () => {
+  const legacy = {
+    geoAllowlist: "CN,HK",
+    geoBlocklist: "US",
+    ipBlacklist: "198.51.100.1",
+    rateLimitRpm: 120,
+    corsOrigins: "https://client.test",
+  };
+  const migrated = migrateLegacyRuntimeConfig(legacy);
+  assert.equal(migrated.deletedLegacyFieldCount, 4);
+  for (const key of ["geoAllowlist", "geoBlocklist", "ipBlacklist", "rateLimitRpm"]) {
+    assert.ok(migrated.legacyKeysPresent.includes(key), key);
+    assert.equal(Object.prototype.hasOwnProperty.call(migrated.cleanedConfig, key), false, key);
+  }
+  assert.equal(migrated.cleanedConfig.corsOrigins, "https://client.test");
 });

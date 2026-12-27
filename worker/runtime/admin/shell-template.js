@@ -110,13 +110,12 @@ const ADMIN_SETTINGS_VISUAL_SECTIONS = Object.freeze([
   "系统 UI",
   "代理与网络",
   "静态资源策略",
-  "安全防护",
   "日志设置",
   "监控告警",
   "账号设置",
   "备份与恢复",
 ]);
-const ADMIN_SETTINGS_SAVE_GROUPS = Object.freeze(["ui", "proxy", "security", "logs", "account"]);
+const ADMIN_SETTINGS_SAVE_GROUPS = Object.freeze(["ui", "proxy", "logs", "account"]);
 
 export function buildAdminUiContract() {
   return {

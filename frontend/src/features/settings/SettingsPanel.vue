@@ -10,7 +10,7 @@ import {
   Server,
   ShieldAlert,
   SlidersHorizontal,
-} from "lucide-vue-next";
+} from "@lucide/vue";
 import { computed, onMounted, reactive, watch } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";
@@ -981,10 +981,6 @@ function createEmptyForm() {
     pingCacheMinutes: "10",
     upstreamTimeoutMs: "8000",
     upstreamRetryAttempts: "0",
-    geoAllowlist: "",
-    geoBlocklist: "",
-    ipBlacklist: "",
-    rateLimitRpm: "0",
     cacheTtlImages: "30",
     corsOrigins: "",
     jwtExpiryDays: "30",
@@ -1095,10 +1091,6 @@ function buildFormFromConfig(rawConfig = {}) {
     pingCacheMinutes: formatIntegerInput(currentConfig.pingCacheMinutes, 10),
     upstreamTimeoutMs: formatIntegerInput(currentConfig.upstreamTimeoutMs, 8000),
     upstreamRetryAttempts: formatIntegerInput(currentConfig.upstreamRetryAttempts, 0),
-    geoAllowlist: joinTextList(parseRegionCodeList(currentConfig.geoAllowlist)),
-    geoBlocklist: joinTextList(parseRegionCodeList(currentConfig.geoBlocklist)),
-    ipBlacklist: joinTextList(parseLooseTextList(currentConfig.ipBlacklist)),
-    rateLimitRpm: formatIntegerInput(currentConfig.rateLimitRpm, 0),
     cacheTtlImages: formatIntegerInput(currentConfig.cacheTtlImages, 30),
     corsOrigins: joinTextList(parseLooseTextList(currentConfig.corsOrigins)),
     jwtExpiryDays: formatIntegerInput(currentConfig.jwtExpiryDays, 30),
@@ -1228,10 +1220,6 @@ function buildConfigPayload(currentConfig = {}, currentForm = {}) {
       fallbackConfig.upstreamRetryAttempts,
       0,
     ),
-    geoAllowlist: joinCommaSeparatedList(parseRegionCodeList(currentForm.geoAllowlist)),
-    geoBlocklist: joinCommaSeparatedList(parseRegionCodeList(currentForm.geoBlocklist)),
-    ipBlacklist: joinCommaSeparatedList(parseLooseTextList(currentForm.ipBlacklist)),
-    rateLimitRpm: parseIntegerValue(currentForm.rateLimitRpm, fallbackConfig.rateLimitRpm, 0),
     cacheTtlImages: parseIntegerValue(
       currentForm.cacheTtlImages,
       fallbackConfig.cacheTtlImages,
@@ -1432,20 +1420,6 @@ function parseLooseTextList(value = "") {
   return parseTextList(value);
 }
 
-function parseRegionCodeList(value = "") {
-  return [
-    ...new Set(
-      parseLooseTextList(value)
-        .map((entry) =>
-          String(entry || "")
-            .trim()
-            .toUpperCase(),
-        )
-        .filter(Boolean),
-    ),
-  ];
-}
-
 function joinCommaSeparatedList(values = []) {
   return parseLooseTextList(values).join(",");
 }
@@ -1485,10 +1459,6 @@ function buildComparableFormState(value = {}) {
     pingCacheMinutes: String(value.pingCacheMinutes || "").trim(),
     upstreamTimeoutMs: String(value.upstreamTimeoutMs || "").trim(),
     upstreamRetryAttempts: String(value.upstreamRetryAttempts || "").trim(),
-    geoAllowlist: parseRegionCodeList(value.geoAllowlist),
-    geoBlocklist: parseRegionCodeList(value.geoBlocklist),
-    ipBlacklist: parseLooseTextList(value.ipBlacklist),
-    rateLimitRpm: String(value.rateLimitRpm || "").trim(),
     cacheTtlImages: String(value.cacheTtlImages || "").trim(),
     corsOrigins: parseLooseTextList(value.corsOrigins),
     jwtExpiryDays: String(value.jwtExpiryDays || "").trim(),
@@ -2312,8 +2282,7 @@ function resolveStatusLabel() {
       <p
         class="mt-4 rounded-2xl border border-white/8 bg-slate-950/50 px-4 py-3 text-sm leading-6 text-slate-300"
       >
-        这一组继续沿用 Worker 的 `saveConfig` 字段语义，覆盖登录态有效期、按 IP
-        限流、图片缓存，以及地理区域、来源域和黑名单等访问控制规则。
+        这一组继续沿用 Worker 的 `saveConfig` 字段语义，覆盖登录态有效期、图片缓存与来源域等配置。
       </p>
 
       <div class="mt-5 grid gap-4 md:grid-cols-2">
@@ -2321,12 +2290,6 @@ function resolveStatusLabel() {
           <span class="field-label">登录态有效期 (天)</span>
           <input v-model="form.jwtExpiryDays" type="number" min="1" class="field-input" />
           <span class="field-hint">对应 `jwtExpiryDays`，默认 30 天。</span>
-        </label>
-
-        <label class="field-shell">
-          <span class="field-label">每分钟限流 (RPM)</span>
-          <input v-model="form.rateLimitRpm" type="number" min="0" class="field-input" />
-          <span class="field-hint">对应 `rateLimitRpm`，填 0 表示关闭按 IP 的限流。</span>
         </label>
 
         <label class="field-shell">
@@ -2350,39 +2313,6 @@ function resolveStatusLabel() {
             placeholder="https://app.example.com"
           />
           <span class="field-hint">每行一个来源，保存时会写回逗号分隔的 `corsOrigins`。</span>
-        </div>
-
-        <div class="field-shell">
-          <span class="field-label">地域白名单</span>
-          <textarea
-            v-model="form.geoAllowlist"
-            rows="4"
-            class="field-input field-textarea"
-            placeholder="CN&#10;HK"
-          />
-          <span class="field-hint">对应 `geoAllowlist`，建议填写 ISO 国家代码，每行一个。</span>
-        </div>
-
-        <div class="field-shell">
-          <span class="field-label">地域黑名单</span>
-          <textarea
-            v-model="form.geoBlocklist"
-            rows="4"
-            class="field-input field-textarea"
-            placeholder="US&#10;SG"
-          />
-          <span class="field-hint">对应 `geoBlocklist`，保存时会自动转成大写并去重。</span>
-        </div>
-
-        <div class="field-shell md:col-span-2">
-          <span class="field-label">IP 黑名单</span>
-          <textarea
-            v-model="form.ipBlacklist"
-            rows="4"
-            class="field-input field-textarea"
-            placeholder="203.0.113.10&#10;2001:db8::1"
-          />
-          <span class="field-hint">对应 `ipBlacklist`，支持 IPv4 / IPv6，每行一个地址。</span>
         </div>
       </div>
     </article>

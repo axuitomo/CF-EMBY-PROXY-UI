@@ -10,7 +10,7 @@ import {
   TriangleAlert,
   Upload,
   X,
-} from "lucide-vue-next";
+} from "@lucide/vue";
 import { computed, ref } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";

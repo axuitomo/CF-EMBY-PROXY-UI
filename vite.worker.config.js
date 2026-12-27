@@ -88,7 +88,7 @@ export default defineConfig({
     outDir: path.join(repositoryRoot, ".worker-dist"),
     emptyOutDir: true,
     copyPublicDir: false,
-    minify: "esbuild",
+    minify: "oxc",
     sourcemap: false,
     chunkSizeWarningLimit: 1500,
     rolldownOptions: {

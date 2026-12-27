@@ -4,6 +4,28 @@
 
 当前版本号由 `worker/core/build-info.js` 的 `APP_VERSION` 决定，`npm run check` 会校验本文件包含对应版本小节。
 
+## V20.7（2026-12-27）
+
+### 播放列表改写、缓存与流控
+
+- **新增 `m3u8` 播放列表代理改写**：新增 `worker/runtime/proxy/playback/m3u8-rewrite.js`（`maybeRewriteM3u8Response`，单文件上限 2 MiB），对 `GET` `200` 且未压缩的 `.m3u8` 响应（含 `isM3u8HttpMediaType` 识别的 MIME 类型）改写绝对/根相对 URI 及越界相对 URI 回代理路径或 `__playback-relay`，保留 `#EXT-X-DEFINE` 变量模板，并在改写后剥离 `Content-Length`、`Content-Encoding`、`ETag`、`Content-Digest` / `Repr-Digest` / `Digest` / `Content-MD5` 与 `Transfer-Encoding`；`rewritePlaybackInfoPayload` 同步改写 `MediaStreams[].DeliveryUrl`。
+- **`.m3u8` 与分片不入 Worker 缓存、不预热**：移除 `.m3u8` 白名单路径，仅保留白名单 `.mpd` 参与轻缓存与预热（预热与回源均固定 `Accept-Encoding: identity`）；`GET` `.m3u8` 回源固定 `Accept-Encoding: identity` 以避免上游压缩跳过 URI 改写（跨域 `403` 回退重试时保留客户端原始值），`isM3u8HttpMediaType` 与分片响应统一写入 `no-store`，`Vary` 含 `Accept-Encoding` 的响应跳过 `caches.default` 存储；预热请求不再写入 `X-Metadata-Prewarm`。
+- **LL-HLS 刷新超时与音频分片识别**：命中 `_HLS_msn` / `_HLS_part` 的清单刷新请求使用 `ProxyLlHlsPlaylistIdleTimeoutMs`（`30s`）；`/hls*` 与 `/dash` 下的 `.aac` / `.ac3` / `.ec3` 归类为分片，`isHeavyVideoBytePath` 同步覆盖 `.fmp4` / `.cmfv` / `.cmfa` 与上述音频分片；二进制媒体流请求固定 `Accept-Encoding: identity`（跨域 `403` 回退重试时保留客户端原始值）。
+
+### 代理协议、CORS 与重定向鉴权
+
+- **路径分类与协议头对齐**：新增 `decodePathForClassification` 在分类前安全还原单段百分号编码（跳过 `/`、`\` 与控制字符）；`EMBY_IMAGE_PATH_REGEX` 排除 `/Branding/configuration` 与 `/Branding/css`；`isWsUpgrade` 要求 `Connection` 包含 `upgrade` 且保留 `sec-websocket-*`；`guardApiResponseMime` 跳过全部 `3xx` 响应；`DROP_REQUEST_HEADER_SET` 补充 `proxy-connection` 并移出 `proxy-authenticate`，`DROP_RESPONSE_HEADER_SET` 移出 `proxy-authorization`；`buildProbeRequestHeaders` 移除 `Pragma: no-cache`。
+- **CORS 白名单与暴露头**：`corsHeaders` 补充 `PATCH`、移除 `X-MediaBrowser-Authorization`，`Access-Control-Expose-Headers` 扩展 `Content-Disposition`、`Last-Modified`、`Retry-After`、`X-Emby-Error`、`X-Application-Error-Code`、`X-MediaBrowser-Error`；显式配置 `corsOrigins` 时仅对命中 `Origin` 的请求回显 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials: true`（不再默认回退白名单首项）。
+- **重定向鉴权与媒体鉴权收敛**：新增 `isPresignedStorageUrl` / `isExpiringSignedUrl`，上游触发的跨域跳转对预签名存储 URL 立即剥离授权头、Cookie 与私有鉴权头（通用限时签名 URL 首跳保留并在 `403` 回退重试时剥离）；`__playback-relay` 目标仍剥离客户端与管理员凭据；无 token 且依赖头/Cookie 鉴权时不再返回 `409`，自动回退 Worker 代理跟跳；`passthrough` 模式兜底从原始 URL 读取查询 token/deviceId，`QUERY_MEDIA_AUTH_TOKEN_KEYS` 收敛为 `api_key` / `ApiKey`，`jellyfin` 鉴权模式删除 `X-Emby-Authorization`。
+
+### 设置精简
+
+- **移除内置「安全防护」分区**：下线 `geoAllowlist`、`geoBlocklist`、`ipBlacklist` 与 `rateLimitRpm`（移入 `CONFIG_RETIRED_FIELD_KEYS`），移除 `evaluateFirewall`、`applyRateLimit` 与 `RateLimitCache`，同步更新 `shell-template.js`、`SettingsPanel.vue` 及 `docs/architecture.md`、`docs/panel.md`、`docs/screenshots.md`（设置页由 9 个分区收敛为 8 个，独立保存组由 5 个收敛为 4 个）。
+
+### 工具链、CI 与测试
+
+- **运行环境与依赖升级**：`.nvmrc` / `frontend/.nvmrc` 升至 `26.15.1`（`engines` 下限保持 `>=24.15.0`）；升级 `wrangler`（`^4.177.0`）、`miniflare`（`^5.20261217.1`）、`vite`（`^8.4.6`）、`vue`、`@lucide/vue`、`@playwright/test`、`oxlint` 等依赖并删除旧 `overrides`；`vite.worker.config.js` 压缩器从弃用的 `esbuild` 切至 `oxc`；`frontend/tsconfig.enhancements.json` 显式补齐 `module: "ESNext"` 与 `types: []`；`.github/workflows/` 全部动作统一升至 `node24`（`actions/checkout@v7`、`actions/setup-node@v7`、`actions/cache@v6`、`actions/upload-artifact@v7`、`cloudflare/wrangler-action@v4`、`aormsby/Fork-Sync-With-Upstream-action@v3.4.2` 并移除强制 Node 24 垫片），CI `check` 任务增加 `24.15.0` / `26.15.1` 双版本矩阵，`deploy-worker.yml` 改为仅手动触发，CI 依赖审计报告调整为 `moderate+`；移除 `worker-bundle-smoke.test.mjs` 中已修复的 `miniflare@4` Windows `vendor%5Cfile` 兜底分支；`bench-worker-stream.mjs` 适配 Node 24 零拷贝 `tee()` 探针。
+
 ## V20.6（2026-12-23）
 
 ### 代理、Range 与 HTTP 协议加固

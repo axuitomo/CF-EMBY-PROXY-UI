@@ -10,7 +10,7 @@ import {
   ShieldAlert,
   Trash2,
   Waypoints,
-} from "lucide-vue-next";
+} from "@lucide/vue";
 import { computed, reactive, ref, watch } from "vue";
 
 import SectionCard from "@/components/SectionCard.vue";

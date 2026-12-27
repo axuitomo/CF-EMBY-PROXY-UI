@@ -20,6 +20,16 @@ export function isHtmlHttpMediaType(value = "") {
   return mediaType === "text/html" || mediaType === "application/xhtml+xml";
 }
 
+export function isM3u8HttpMediaType(value = "") {
+  const mediaType = normalizeHttpMediaType(value);
+  return (
+    mediaType === "application/vnd.apple.mpegurl" ||
+    mediaType === "application/x-mpegurl" ||
+    mediaType === "audio/mpegurl" ||
+    mediaType === "audio/x-mpegurl"
+  );
+}
+
 export function acceptsExplicitHtmlDocument(acceptHeader = "", representationType = "text/html") {
   const normalizedRepresentationType = normalizeHttpMediaType(representationType);
   if (!isHtmlHttpMediaType(normalizedRepresentationType)) return false;

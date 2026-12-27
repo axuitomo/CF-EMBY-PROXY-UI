@@ -139,6 +139,19 @@ export function rewritePlaybackInfoPayload(payload, options = {}) {
     applyField("TranscodingSubProtocol", "", { onlyIfPresent: true });
     applyField("TranscodingContainer", "", { onlyIfPresent: true });
     applyField("TranscodingType", "", { onlyIfPresent: true });
+    if (Array.isArray(nextMediaSource.MediaStreams)) {
+      let streamsChanged = false;
+      const nextStreams = nextMediaSource.MediaStreams.map((stream) => {
+        if (!stream || typeof stream !== "object" || Array.isArray(stream)) return stream;
+        const rawDeliveryUrl = String(stream.DeliveryUrl || "").trim();
+        if (!rawDeliveryUrl) return stream;
+        const rewrittenDeliveryUrl = buildProxyUrl(rawDeliveryUrl);
+        if (!rewrittenDeliveryUrl || rewrittenDeliveryUrl === stream.DeliveryUrl) return stream;
+        streamsChanged = true;
+        return { ...stream, DeliveryUrl: rewrittenDeliveryUrl };
+      });
+      if (streamsChanged) applyField("MediaStreams", nextStreams);
+    }
     return nextMediaSource;
   });
   if (!changed) return { payload, rewriteState: "not_needed" };

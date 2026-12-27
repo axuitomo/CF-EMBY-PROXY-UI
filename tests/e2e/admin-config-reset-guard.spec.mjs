@@ -12,7 +12,7 @@ const SAVED_CONFIG = {
   cfZoneId: "zone-e2e",
   tgChatId: "4242",
   logEnabled: false,
-  rateLimitRpm: 20,
+  pingCacheMinutes: 20,
 };
 
 function isSaveConfigRequest(request) {

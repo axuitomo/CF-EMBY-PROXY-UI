@@ -4,7 +4,7 @@ import {
   STREAM_SEGMENT_EXTENSION_REGEX,
   VIDEO_STREAM_ROUTE_REGEX,
 } from "../constants.js";
-import { sanitizeProxyPath } from "./path-model.js";
+import { decodePathForClassification } from "./path-model.js";
 
 export function isSmartStrmMediaProxyPath(proxyPath = "") {
   return /(?:^|\/)smartstrm(?:$|[/?])/i.test(String(proxyPath || ""));
@@ -29,7 +29,7 @@ export function isPlaybackInfoPath(proxyPath = "") {
 }
 
 export function isPlaybackCriticalProxyPath(proxyPath = "") {
-  const normalizedPath = sanitizeProxyPath(proxyPath);
+  const normalizedPath = decodePathForClassification(proxyPath);
   if (isPlaybackInfoPath(normalizedPath)) return true;
   if (isSmartStrmMediaProxyPath(normalizedPath)) return true;
   if (

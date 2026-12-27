@@ -40,7 +40,7 @@ npm.cmd run --workspace frontend build
 
 依赖只安装一次：在仓库根目录执行 `npm.cmd ci`。`frontend` 是 npm workspace，它的依赖和根依赖一起提升到根 `node_modules/`，仓库里不应出现 `frontend/node_modules/` 里的依赖；不要在 `frontend/` 内单独 `npm install`，那会重新生成一套嵌套依赖树。Vite 的缓存默认按最近的 `package.json` 落在 `frontend/node_modules/.vite`（`.vite-temp` 同理），会凭空造出这个目录，所以 `frontend/vite.config.js` 用 `cacheDir` 把它固定到根 `node_modules/.vite`；看到 `frontend/node_modules` 就说明有人在那里装过依赖，或者 `cacheDir` 被改掉了。
 
-仓库根目录的 `.nvmrc`（`24.15.0`，与 `engines` 下限一致）和 `.npmrc`（`engine-strict=true`，`registry` 只指向官方源）决定 Node/npm 的行为：Node 版本不符时 `npm ci` 直接失败，而不是装出一套没验证过的依赖；锁文件里不允许出现镜像地址，否则 GitHub Actions 的安装会依赖镜像可达性。本机想用镜像时临时加 `--registry`，不要写回 `.npmrc`。
+仓库根目录的 `.nvmrc`（`26.15.1`，Node 26 LTS 版本；`engines` 下限保持 `>=24.15.0`）和 `.npmrc`（`engine-strict=true`，`registry` 只指向官方源）决定 Node/npm 的行为：Node 版本不符时 `npm ci` 直接失败，而不是装出一套没验证过的依赖；锁文件里不允许出现镜像地址，否则 GitHub Actions 的安装会依赖镜像可达性。本机想用镜像时临时加 `--registry`，不要写回 `.npmrc`。
 
 从仓库根目录运行：
 
@@ -103,7 +103,7 @@ node --test tests/*.test.mjs
 - `tests/config-kv-safety.test.mjs`：KV 写入回滚、revision、遗留设置快照清理、密钥脱敏、导入、HTML 激活和整理计划。
 - `tests/d1-schema.test.mjs`：当前 D1 schema 初始化、兼容检查、索引和整理。
 - `tests/frontend-runtime-enhancements.test.mjs`：管理端增强脚本、设置保存、仪表盘、DNS、备份、CDN 资源和开发服务器约束。
-- `tests/admin-contract-parity.test.mjs`：管理端跨层契约——前端调用的 action 必须能在 Worker registry 解析、boot 协议符号在壳层/loader/兜底壳三处一致、`frontend/src` 参考源仍只调用可解析的 action 并保持 5 个主视图与 8 个设置分区，以及真实 `frontend/dist/index.html` 能通过 Worker 的壳层校验（含 2 MiB 上限与资产策略）。
+- `tests/admin-contract-parity.test.mjs`：管理端跨层契约——前端调用的 action 必须能在 Worker registry 解析、boot 协议符号在壳层/loader/兜底壳三处一致、`frontend/src` 参考源仍只调用可解析的 action 并保持 5 个主视图与 7 个设置分区，以及真实 `frontend/dist/index.html` 能通过 Worker 的壳层校验（含 2 MiB 上限与资产策略）。
 - `tests/worker-bundle-smoke.test.mjs`：生成 Worker bundle 的入口和 Cloudflare handler 形状。
 - `tests/tech-stack-pins.test.mjs`：管理端 3 个 CDN 生产依赖的版本锁定，模板、组合产物与 `dist` 必须一致，且 `docs/tech-stack.md` 记录同步。
 - `tests/version-consistency.test.mjs`：`APP_VERSION` 与 README / AGENTS / CHANGELOG 四处版本标记一致，且 `AGENTS.md` 不夹带发布摘要标题。

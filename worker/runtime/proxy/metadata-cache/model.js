@@ -51,10 +51,9 @@ const WORKER_METADATA_CONDITIONAL_HEADER_NAMES = Object.freeze([
   "If-None-Match",
   "If-Modified-Since",
 ]);
+// .m3u8 一律不入 Worker 缓存、不预热（动态/会话相关参数易串用，且改写开销大于收益）；仅保留白名单 .mpd。
 const WORKER_METADATA_MANIFEST_ALLOWED_PATHS = [
-  /^\/Videos\/[^/]+\/(?:main|master|stream)\.m3u8$/i,
   /^\/Videos\/[^/]+\/(?:manifest|main|master|stream)\.mpd$/i,
-  /^\/Audio\/[^/]+\/(?:main|master|stream)\.m3u8$/i,
 ];
 const WORKER_METADATA_MANIFEST_ALLOWED_PARAMS = new Set([
   "mediasourceid",
@@ -396,6 +395,7 @@ function isWhitelistedMetadataManifestUrl(url) {
   try {
     const normalizedUrl = url instanceof URL ? new URL(url.toString()) : new URL(String(url || ""));
     const normalizedPath = normalizeMetadataCachePath(normalizedUrl.pathname || "");
+    if (/\.m3u8$/i.test(normalizedPath)) return false;
     if (!STREAM_MANIFEST_EXTENSION_REGEX.test(normalizedPath)) return false;
     if (isTranscodingManifestUrl(normalizedUrl)) return false;
     if (!WORKER_METADATA_MANIFEST_ALLOWED_PATHS.some((rule) => rule.test(normalizedPath)))
@@ -429,7 +429,11 @@ export function shouldWorkerCacheMetadataUrl(url) {
 export function isHeavyVideoBytePath(pathname = "") {
   const lowerPath = String(pathname || "").toLowerCase();
   if (!lowerPath) return false;
-  if (/\.(?:mp4|m4v|mkv|mov|avi|wmv|flv|ts|m4s)(?:$|[?#])/.test(lowerPath)) return true;
+  if (
+    /\.(?:mp4|m4v|mkv|mov|avi|wmv|flv|ts|m4s|fmp4|cmfv|cmfa)(?:$|[?#])/.test(lowerPath) ||
+    /\/(?:hls\d*|dash)\/[^?#]*\.(?:aac|ac3|ec3)(?:$|[?#])/.test(lowerPath)
+  )
+    return true;
   if (STREAM_MANIFEST_EXTENSION_REGEX.test(lowerPath) || SUBTITLE_EXTENSION_REGEX.test(lowerPath))
     return false;
   return (

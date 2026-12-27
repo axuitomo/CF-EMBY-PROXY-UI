@@ -67,16 +67,19 @@ test("allowScripts 与锁文件里的安装脚本完全对应", async () => {
   assert.deepEqual(allowed, locked.sort());
 });
 
-// overrides.workerd 的作用是让 miniflare 和 wrangler 共用 wrangler 要的那一份运行时。
-// 上面那条测试盯不到这里：workerd 被 override 钉死，miniflare 升级时锁文件里的版本不变，
-// 放行清单照样对得上，跑起来的却可能是旧 workerd。所以直接跟 wrangler 的声明对齐。
-test("overrides.workerd 与 wrangler 要求的运行时版本一致", async () => {
-  const manifest = JSON.parse(await readRepositoryFile("package.json"));
+// 锁文件里只应存在一份 workerd，并且与 wrangler 声明的运行时版本一致；否则单测的 miniflare
+// 与 e2e 的 wrangler dev 会跑在不同版本的 workerd 上。
+test("锁文件内只有一份 workerd 且与 wrangler 要求的运行时版本一致", async () => {
   const lockfile = JSON.parse(await readRepositoryFile("package-lock.json"));
-  assert.equal(
-    manifest.overrides?.workerd,
-    lockfile.packages["node_modules/wrangler"]?.dependencies?.workerd,
-  );
+  const expectedWorkerd = lockfile.packages["node_modules/wrangler"]?.dependencies?.workerd;
+  assert.ok(expectedWorkerd, "wrangler 缺少 workerd 依赖声明");
+  const installedWorkerd = Object.entries(lockfile.packages)
+    .filter(
+      ([entryPath]) =>
+        entryPath === "node_modules/workerd" || entryPath.endsWith("/node_modules/workerd"),
+    )
+    .map(([, meta]) => meta.version);
+  assert.deepEqual(installedWorkerd, [expectedWorkerd]);
 });
 
 // 参考源（frontend/src）的依赖故意不跟线上 pin 对齐，理由见 docs/tech-stack.md「仓库依赖的
@@ -86,7 +89,7 @@ test("overrides.workerd 与 wrangler 要求的运行时版本一致", async () =
 const REFERENCE_DEP_MINORS = {
   vue: "3.5",
   "chart.js": "4.6",
-  "lucide-vue-next": "1.0",
+  "@lucide/vue": "1.96",
   // Tailwind 例外：构建期预编译器必须和线上 pin 同版本，否则预编译产物和旧 JIT 产物不是同一套
   // 工具生成。所以这里跟着线上 pin 走 4.2，而不是参考源原来的 4.3。
   tailwindcss: "4.2",
@@ -119,12 +122,12 @@ function readWranglerCompatibility(tomlText) {
 }
 
 test("wrangler.e2e.toml 与 wrangler.toml 的兼容性设置和 worker-configuration.d.ts 对齐", async () => {
-  const [prodToml, e2eToml, workerConfigDts, pkgText, oxfmtrcText, oxlintrcText] =
+  const [prodToml, e2eToml, workerConfigDts, lockText, oxfmtrcText, oxlintrcText] =
     await Promise.all([
       readRepositoryFile("wrangler.toml"),
       readRepositoryFile("wrangler.e2e.toml"),
       readRepositoryFile("worker-configuration.d.ts"),
-      readRepositoryFile("package.json"),
+      readRepositoryFile("package-lock.json"),
       readRepositoryFile(".oxfmtrc.json"),
       readRepositoryFile(".oxlintrc.json"),
     ]);
@@ -134,14 +137,17 @@ test("wrangler.e2e.toml 与 wrangler.toml 的兼容性设置和 worker-configura
   assert.ok(prodCompat.date.length > 0);
   assert.deepEqual(e2eCompat, prodCompat);
 
-  const manifest = JSON.parse(pkgText);
+  const lockfile = JSON.parse(lockText);
+  const expectedWorkerd = String(
+    lockfile.packages["node_modules/wrangler"]?.dependencies?.workerd || "",
+  );
   const oxfmtrc = JSON.parse(oxfmtrcText);
   const oxlintrc = JSON.parse(oxlintrcText);
   const runtimeHeader = workerConfigDts.split(/\r?\n/, 3).join("\n");
   assert.match(
     runtimeHeader,
     new RegExp(
-      `Runtime types generated with workerd@${String(manifest.overrides?.workerd || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} ${prodCompat.date}(?: ${prodCompat.flags.join(" ")})?`,
+      `Runtime types generated with workerd@${expectedWorkerd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} ${prodCompat.date}(?: ${prodCompat.flags.join(" ")})?`,
     ),
   );
   assert.ok((oxfmtrc.ignorePatterns || []).includes("worker-configuration.d.ts"));

@@ -83,7 +83,7 @@ function assertEnhancementCssRule(selectorText, expectedDecls, mediaParams = "")
 // 面板水合后 runtimeConfig 有 70+ 个字段；写操作闸门按字段数判断「是否已拿到服务端配置」，
 // 所以这些假 app 也要给到量级的字段，否则等于在测「未水合」态。
 function hydratedConfig(overrides = {}) {
-  const config = { rateLimitRpm: 20, adminUiSkin: "classic" };
+  const config = { pingCacheMinutes: 20, adminUiSkin: "classic" };
   for (let index = 0; index < 24; index += 1) config["fillerField" + index] = index;
   return { ...config, ...overrides };
 }
@@ -248,7 +248,7 @@ test("config save enhancement adds an idempotency token", async () => {
   patchSafetyContractMethods(app);
 
   await app.apiCall("getSettingsBootstrap");
-  await app.apiCall("saveConfig", { config: { rateLimitRpm: 20 } });
+  await app.apiCall("saveConfig", { config: { pingCacheMinutes: 20 } });
 
   assert.match(requests[1].payload.mutationId, /^cfg-/);
   assert.equal(messages.length, 0);
@@ -357,21 +357,12 @@ test("settings form revision follows the latest adminRevisions", async () => {
   const syncForm = loadTemplateMethod(template, SYNC_FORM_SIGNATURE, SYNC_FORM_NEXT);
   const app = createSyncFormApp();
 
-  syncForm.call(app, { rateLimitRpm: 20 });
+  syncForm.call(app, { pingCacheMinutes: 20 });
 
   // 保存用的是 settingsFormBaseRevision，它必须来自刚下发的 revision，
   // 否则下一次保存会拿旧基线做乐观锁校验，误报 CONFIG_REVISION_CONFLICT。
   assert.equal(app.settingsFormBaseRevision, "rev-fresh");
-  for (const section of [
-    "ui",
-    "dns",
-    "proxy",
-    "cache",
-    "security",
-    "logs",
-    "monitoring",
-    "account",
-  ])
+  for (const section of ["ui", "dns", "proxy", "cache", "logs", "monitoring", "account"])
     assert.ok(app.appliedSections.includes(section), `应刷新 ${section} 分区`);
 });
 
@@ -415,7 +406,7 @@ test("settings save refreshes the form without re-fetching settings", async () =
     },
   };
 
-  await finalize.call(app, { rateLimitRpm: 20 }, { successMessage: "ok" });
+  await finalize.call(app, { pingCacheMinutes: 20 }, { successMessage: "ok" });
 
   const names = calls.map(([name]) => name);
   assert.deepEqual(names, [
@@ -1001,7 +992,7 @@ test("ui skin honors the server bootstrap value and saves the choice back to con
   assert.equal(requests.length, 1);
   assert.equal(requests[0].action, "saveConfig");
   assert.equal(requests[0].payload.config.adminUiSkin, "claude");
-  assert.equal(requests[0].payload.config.rateLimitRpm, 20);
+  assert.equal(requests[0].payload.config.pingCacheMinutes, 20);
   assert.equal(requests[0].payload.expectedConfigRevision, "2026-01-01T00:00:00.000Z.abc123");
   assert.equal(app.adminRevisions.configRevision, "next");
   assert.equal(app.runtimeConfig.adminUiSkin, "claude");
@@ -1018,7 +1009,7 @@ test("ui skin save refreshes the config revision and retries once after a confli
       calls.push({ action, payload });
       if (action === "getSettingsBootstrap") {
         return {
-          config: { rateLimitRpm: 20, adminUiSkin: "classic" },
+          config: { pingCacheMinutes: 20, adminUiSkin: "classic" },
           revisions: { configRevision: "2026-01-01T00:00:00.000Z.current" },
         };
       }
@@ -1050,7 +1041,7 @@ test("ui skin save refreshes the config revision and retries once after a confli
   assert.equal(calls[1].payload.forceRefresh, true);
   assert.equal(calls[2].payload.expectedConfigRevision, "2026-01-01T00:00:00.000Z.current");
   assert.equal(calls[2].payload.config.adminUiSkin, "claude");
-  assert.equal(calls[2].payload.config.rateLimitRpm, 20);
+  assert.equal(calls[2].payload.config.pingCacheMinutes, 20);
   assert.equal(app.adminRevisions.configRevision, "2026-01-01T00:00:01.000Z.current");
   assert.equal(app.runtimeConfig.adminUiSkin, "claude");
   assert.deepEqual(messages, [], "重试成功后不应该再报保存失败");
@@ -1110,7 +1101,7 @@ test("forced settings bootstrap bypasses the short settings cache", async () => 
     adminBootstrapCache: {
       cachedAt: 1,
       data: {
-        config: { rateLimitRpm: 20 },
+        config: { pingCacheMinutes: 20 },
         nodes: [],
         runtimeStatus: {},
         hostDomain: "example.test",
@@ -1121,7 +1112,10 @@ test("forced settings bootstrap bypasses the short settings cache", async () => 
     showMessage() {},
     async apiCallImpl(action, payload) {
       calls.push({ action, payload });
-      return { config: { rateLimitRpm: 20 }, revisions: { configRevision: `r${calls.length}` } };
+      return {
+        config: { pingCacheMinutes: 20 },
+        revisions: { configRevision: `r${calls.length}` },
+      };
     },
   };
   app.apiCall = function apiCall(action, payload) {
@@ -2783,13 +2777,19 @@ test("formal admin runtime sources contain no unsupported scheduled settings or 
 
 test("deploy and CI workflows stay aligned on .nvmrc, npm scripts, and Worker static assets", async () => {
   const workflowDirUrl = new URL("../.github/workflows/", import.meta.url);
-  const [wranglerConfig, rootPackageJsonText, workflowEntries] = await Promise.all([
+  const [wranglerConfig, rootPackageJsonText, nvmrcText, workflowEntries] = await Promise.all([
     readFile(new URL("../wrangler.toml", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
+    readFile(new URL("../.nvmrc", import.meta.url), "utf8"),
     readdir(workflowDirUrl),
   ]);
 
-  const rootScripts = JSON.parse(rootPackageJsonText).scripts || {};
+  const rootPackageJson = JSON.parse(rootPackageJsonText);
+  const rootScripts = rootPackageJson.scripts || {};
+  const nvmrcVersion = nvmrcText.trim();
+  const minNodeVersion = String(rootPackageJson.engines?.node || "")
+    .replace(/^[>=<^~\s]+/, "")
+    .trim();
   const workflowFiles = workflowEntries.filter((name) => /\.ya?ml$/i.test(name)).sort();
   assert.ok(workflowFiles.includes("ci.yml"));
   assert.ok(workflowFiles.includes("deploy-worker.yml"));
@@ -2805,10 +2805,32 @@ test("deploy and CI workflows stay aligned on .nvmrc, npm scripts, and Worker st
       const steps = Array.isArray(job?.steps) ? job.steps : [];
       for (const step of steps) {
         if (typeof step?.uses === "string" && step.uses.startsWith("actions/setup-node@")) {
-          assert.equal(
-            step.with?.["node-version-file"],
-            ".nvmrc",
-            `${fileName} job ${jobId} must pin Node version via .nvmrc`,
+          if (step.with?.["node-version"] === "${{ matrix.node-version }}") {
+            const matrixVersions = Array.isArray(job?.strategy?.matrix?.["node-version"])
+              ? job.strategy.matrix["node-version"].map((value) => String(value).trim())
+              : [];
+            assert.ok(
+              matrixVersions.includes(nvmrcVersion),
+              `${fileName} job ${jobId} node matrix must include .nvmrc (${nvmrcVersion})`,
+            );
+            assert.ok(
+              matrixVersions.includes(minNodeVersion),
+              `${fileName} job ${jobId} node matrix must include engines floor (${minNodeVersion})`,
+            );
+          } else {
+            assert.equal(
+              step.with?.["node-version-file"],
+              ".nvmrc",
+              `${fileName} job ${jobId} must pin Node version via .nvmrc`,
+            );
+          }
+        }
+        if (typeof step?.uses === "string") {
+          assert.ok(
+            !step.uses.startsWith("actions/cache@v4") &&
+              !step.uses.startsWith("actions/upload-artifact@v4") &&
+              !step.uses.startsWith("aormsby/Fork-Sync-With-Upstream-action@v3.4.1"),
+            `${fileName} job ${jobId} still pins a Node 20 action (${step.uses})`,
           );
         }
         if (typeof step?.run === "string") {
@@ -2849,7 +2871,7 @@ test("deploy and CI workflows stay aligned on .nvmrc, npm scripts, and Worker st
   const buildCdnIndex = findStepIndex((step) => hasRunLine(step, "npm run build:cdn"));
   const deployActionIndex = findStepIndex(
     (step) =>
-      typeof step?.uses === "string" && step.uses.startsWith("cloudflare/wrangler-action@v3"),
+      typeof step?.uses === "string" && step.uses.startsWith("cloudflare/wrangler-action@v4"),
   );
   assert.ok(ciIndex >= 0 && checkIndex > ciIndex && buildCdnIndex > checkIndex);
   assert.ok(deployActionIndex > buildCdnIndex);

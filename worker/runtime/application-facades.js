@@ -404,7 +404,11 @@ import {
   SUBTITLE_EXTENSION_REGEX,
 } from "./proxy/constants.js";
 import { guardApiResponseMime as guardApiResponseMimeRepresentation } from "./proxy/http/api-mime-guard.js";
-import { isJsonHttpMediaType, normalizeHttpMediaType } from "./proxy/http/media-types.js";
+import {
+  isJsonHttpMediaType,
+  isM3u8HttpMediaType,
+  normalizeHttpMediaType,
+} from "./proxy/http/media-types.js";
 import { buildProxyErrorState } from "./proxy/http/proxy-error-response.js";
 import {
   buildCanonicalWorkerMetadataCacheKey,
@@ -428,6 +432,7 @@ import {
   isPlaybackInfoRepresentation,
   parsePlaybackInfoRootObject,
 } from "./proxy/playback/contract.js";
+import { maybeRewriteM3u8Response } from "./proxy/playback/m3u8-rewrite.js";
 import {
   decodePlaybackInfoJsonValue,
   normalizePlaybackInfoObjectArray,
@@ -447,6 +452,7 @@ import {
 } from "./proxy/routing/path-classification.js";
 import {
   decodeBase64UrlUtf8,
+  decodePathForClassification,
   encodeBase64UrlUtf8,
   getCorsHeadersForResponse,
   isEmbyWebProxyPath,
@@ -455,7 +461,6 @@ import {
 } from "./proxy/routing/path-model.js";
 import {
   isClientFollowableRedirectStatus,
-  isExternalClientRedirectLocation,
   isNodeVideoStreamDirectEnabled,
   normalizeRedirectMethod,
   reconcileNamedNodeSelection,
@@ -466,6 +471,7 @@ import {
 import {
   buildAbsoluteProxyUrl,
   buildFastSegmentUpstreamUrlText,
+  buildM3u8RewriteOptions,
   buildPlaybackRelayProxyUrl,
   buildProbeUrlCandidates,
   buildProxyPrefix,
@@ -501,6 +507,7 @@ import {
   buildMutableHeadersFromLoose,
   evaluateMediaClientRedirectAuthPolicy,
   extractQueryMediaAuthToken,
+  isPresignedStorageUrl,
   MEDIA_REDIRECT_AUTH_QUERY_KEYS,
   MEDIA_REDIRECT_DEVICE_QUERY_KEYS,
   MEDIA_ROUTING_CAPABILITY_MATRIX,
@@ -577,7 +584,6 @@ function createExecutionBindingCacheState() {
     TmdbLookupCache: /* @__PURE__ */ new Map(),
     MedbItemsCountsCache: /* @__PURE__ */ new Map(),
     DashboardMonthlyTrafficCache: /* @__PURE__ */ new Map(),
-    RateLimitCache: /* @__PURE__ */ new Map(),
     TmdbCredentialOverrideWarned: false,
   };
   envExecutionStateInstances.add(state);
@@ -645,7 +651,6 @@ var cacheState = {
 var runtimeState = {
   LogQueue: [],
   LogDedupe: /* @__PURE__ */ new Map(),
-  RateLimitCache: defaultExecutionState.RateLimitCache,
   LogFlushInFlightUntil: 0,
   LogClearEpochMs: 0,
   LogLastFlushAt: 0,
@@ -686,61 +691,23 @@ function warnInitHealthOnce(env, resolvedPaths = null) {
   }
   return health;
 }
-function normalizeIpForLookup(rawIp = "") {
-  const trimmed = String(rawIp || "").trim();
-  if (!trimmed) return "";
-  if (trimmed.includes(":")) {
-    try {
-      const normalized = new URL(`http://[${trimmed}]/`).hostname;
-      if (normalized.startsWith("[") && normalized.endsWith("]"))
-        return normalized.slice(1, -1).toLowerCase();
-    } catch {}
-  }
-  return trimmed.toLowerCase();
-}
 function buildProxyAccessRuleProfile(currentConfig = {}) {
   const configKey = currentConfig && typeof currentConfig === "object" ? currentConfig : null;
   const corsOriginsRaw = String(currentConfig?.corsOrigins || "");
-  const ipBlacklistRaw = String(currentConfig?.ipBlacklist || "");
-  const geoAllowlistRaw = String(currentConfig?.geoAllowlist || "");
-  const geoBlocklistRaw = String(currentConfig?.geoBlocklist || "");
   const cachedProfile = configKey ? cacheState.ProxyAccessRuleProfileCache.get(configKey) : null;
-  if (
-    cachedProfile &&
-    cachedProfile.corsOriginsRaw === corsOriginsRaw &&
-    cachedProfile.ipBlacklistRaw === ipBlacklistRaw &&
-    cachedProfile.geoAllowlistRaw === geoAllowlistRaw &&
-    cachedProfile.geoBlocklistRaw === geoBlocklistRaw
-  )
-    return cachedProfile;
-  const normalizeList = (rawValue, uppercase = false) => {
-    const values = [];
-    const valueSet = /* @__PURE__ */ new Set();
-    for (const rawItem of rawValue.split(",")) {
-      const trimmedItem = rawItem.trim();
-      const item = uppercase ? trimmedItem.toUpperCase() : trimmedItem;
-      if (!item || valueSet.has(item)) continue;
-      valueSet.add(item);
-      values.push(item);
-    }
-    return {
-      values,
-      valueSet,
-    };
-  };
-  const corsOrigins = normalizeList(corsOriginsRaw);
+  if (cachedProfile && cachedProfile.corsOriginsRaw === corsOriginsRaw) return cachedProfile;
+  const corsOrigins = [];
+  const corsOriginSet = /* @__PURE__ */ new Set();
+  for (const rawItem of corsOriginsRaw.split(",")) {
+    const item = rawItem.trim();
+    if (!item || corsOriginSet.has(item)) continue;
+    corsOriginSet.add(item);
+    corsOrigins.push(item);
+  }
   const profile = {
     corsOriginsRaw,
-    ipBlacklistRaw,
-    geoAllowlistRaw,
-    geoBlocklistRaw,
-    corsOrigins: corsOrigins.values,
-    corsOriginSet: corsOrigins.valueSet,
-    ipBlacklist: new Set(
-      normalizeList(ipBlacklistRaw).values.map(normalizeIpForLookup).filter(Boolean),
-    ),
-    geoAllowlist: normalizeList(geoAllowlistRaw, true).valueSet,
-    geoBlocklist: normalizeList(geoBlocklistRaw, true).valueSet,
+    corsOrigins,
+    corsOriginSet,
   };
   if (configKey) cacheState.ProxyAccessRuleProfileCache.set(configKey, profile);
   return profile;
@@ -15253,25 +15220,6 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
     },
     async resolveEarlyResponse(execution) {
       if (execution.requestMethod === "OPTIONS") return kernel.buildOptionsResponse(execution);
-      const blockedResponse = kernel.evaluateFirewall(
-        execution.currentConfig,
-        execution.clientIp,
-        execution.country,
-        execution.finalOrigin,
-        execution.requestMethod,
-      );
-      if (blockedResponse) return blockedResponse;
-      const rateLimitResponse = kernel.applyRateLimit(
-        execution.currentConfig,
-        execution.clientIp,
-        execution.requestTraits,
-        execution.startTime,
-        execution.finalOrigin,
-        execution.envState || execution.env,
-        execution.playbackRelayTargetUrl instanceof URL,
-        execution.requestMethod,
-      );
-      if (rateLimitResponse) return rateLimitResponse;
       return await kernel.tryServeMetadataCache(execution);
     },
     shouldGuardClientDirectForRequest(requestTraits = {}, decision = {}) {
@@ -15293,7 +15241,7 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         return decision;
       const redirectAuthPolicy =
         transport?.clientRedirectAuthPolicy ||
-        evaluateMediaClientRedirectAuthPolicy(transport?.newHeaders);
+        evaluateMediaClientRedirectAuthPolicy(transport?.newHeaders, execution?.requestUrl);
       if (transport && typeof transport === "object")
         transport.clientRedirectAuthPolicy = redirectAuthPolicy;
       execution.directRedirectAuthReason = redirectAuthPolicy.reason || "";
@@ -15568,7 +15516,10 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
       if (!(activeTargetBase instanceof URL)) return null;
       const redirectAuthPolicy =
         transport?.clientRedirectAuthPolicy ||
-        evaluateMediaClientRedirectAuthPolicy(transport?.newHeaders || execution.request.headers);
+        evaluateMediaClientRedirectAuthPolicy(
+          transport?.newHeaders || execution.request.headers,
+          execution?.requestUrl,
+        );
       if (transport && typeof transport === "object")
         transport.clientRedirectAuthPolicy = redirectAuthPolicy;
       if (
@@ -15587,9 +15538,10 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         if (probedRedirectResponse) return probedRedirectResponse;
       }
       if (redirectAuthPolicy.canDirect !== true) {
+        // 无可用 token 且依赖头/Cookie 鉴权时不再返回 409，自动回退 Worker 代理链路。
         execution.directRedirectAuthReason =
           redirectAuthPolicy.reason || "direct_transport_incompatible";
-        throw kernel.createDirectTransportIncompatibleError(execution);
+        return null;
       }
       const authedRedirectUrl = appendMediaRedirectAuthToUrl(
         kernel.resolveEntryDirectTargetUrl(execution, activeTargetBase),
@@ -15691,19 +15643,9 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
           else if (transportRefererOrigin !== targetOrigin)
             headers.set("Referer", `${targetOrigin}${transportRefererPathAndSearch}`);
         }
-        if (isExternalRedirect || isClientControlledTarget) {
-          // 跨域重定向默认剥离客户端鉴权；relay 目标由客户端指定，管理员配置的凭据也不能带过去。
-          const adminPreservedHeaderEntries = [];
-          if (!isClientControlledTarget && adminCustomHeaders instanceof Set)
-            for (const adminHeaderName of adminCustomHeaders) {
-              if (adminHeaderName === "cookie") continue;
-              const adminHeaderValue = newHeaders.get(adminHeaderName);
-              if (adminHeaderValue === null) continue;
-              adminPreservedHeaderEntries.push([adminHeaderName, adminHeaderValue]);
-            }
-          stripSensitiveProxyAuthHeaders(headers);
-          // 固定清单之外的私有鉴权头（X-Api-Key、X-Auth-Token、X-Session-Id 等）同样不能出域。
-          for (const headerName of Array.from(headers.keys())) {
+        const stripAllClientAuthHeaders = (targetHeaders) => {
+          stripSensitiveProxyAuthHeaders(targetHeaders);
+          for (const headerName of Array.from(targetHeaders.keys())) {
             if (
               matchPrivateMediaAuthHeaderName(
                 String(headerName || "")
@@ -15711,19 +15653,28 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
                   .toLowerCase(),
               )
             )
-              headers.delete(headerName);
+              targetHeaders.delete(headerName);
           }
-          headers.delete("Cookie");
-          if (!isClientControlledTarget && transportTemplate?.adminCookie)
-            headers.set("Cookie", transportTemplate.adminCookie);
-          if (!isClientControlledTarget)
-            for (const [adminHeaderName, adminHeaderValue] of adminPreservedHeaderEntries)
-              headers.set(adminHeaderName, adminHeaderValue);
+          targetHeaders.delete("Cookie");
+        };
+        if (isClientControlledTarget) {
+          // relay 目标由客户端指定，一律剥离客户端与节点管理员的鉴权头和 Cookie。
+          stripAllClientAuthHeaders(headers);
+          if (!adminCustomHasOrigin) headers.delete("Origin");
+          if (!adminCustomHasReferer) headers.delete("Referer");
+        } else if (isExternalRedirect) {
+          // 上游触发的跨域跳转允许透传授权头与 Cookie；明确云存储预签名 URL 首跳立即剥离授权头、Cookie 与私有鉴权头，
+          // 通用限时签名 URL 首跳保留授权头以兼容前后端分离 Emby/Jellyfin，若遇 403 再由 protocolFallback 剥离重试。
+          if (isPresignedStorageUrl(targetUrl)) stripAllClientAuthHeaders(headers);
           if (!adminCustomHasOrigin) headers.delete("Origin");
           if (!adminCustomHasReferer) headers.delete("Referer");
         }
-        if (isProtocolFallbackRetry && protocolFallback && shouldStripAuthOnProtocolFallback)
-          stripSensitiveProxyAuthHeaders(headers);
+        const skipAuthOnFallbackRetry =
+          isProtocolFallbackRetry && protocolFallback && shouldStripAuthOnProtocolFallback;
+        if (skipAuthOnFallbackRetry) {
+          if (isExternalRedirect) stripAllClientAuthHeaders(headers);
+          else stripSensitiveProxyAuthHeaders(headers);
+        }
         if (
           (requestTraits.isBigStream ||
             requestTraits.isSmartStrmMedia ||
@@ -15748,7 +15699,8 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
         if (options.stripRangeValidator === true) headers.delete("If-Range");
         if (effectiveMethod === "GET" || effectiveMethod === "HEAD") {
           headers.delete("Content-Length");
-          // RFC 9110 §15.4: POST 等方法经 301/302/303 降级为 GET/HEAD 后不得残留原请求体描述头。
+          // RFC 9110 §15.4 / §8 及摘要头（RFC 9530 Content-Digest/Repr-Digest、已废止 RFC 3230 Digest / RFC 1864 Content-MD5）:
+          // POST 等方法经 301/302/303 降级为 GET/HEAD 后不得残留原请求体描述头。
           if (effectiveMethod !== requestMethod) {
             for (const contentHeader of [
               "Content-Type",
@@ -15764,15 +15716,35 @@ function defineProxyCacheDeliveryMethods(dependencies = {}, kernel = {}) {
           }
         }
         // 图片本体已压缩，固定 identity 避免上游二次压缩导致 caches.default 跳过写入；
-        // 二进制媒体 Range 请求同样固定 identity，避免错误代理压缩响应破坏字节偏移。
-        const isBinaryRangeRequest =
-          !!requestTraits.rangeHeader &&
-          (requestTraits.isBigStream === true ||
-            requestTraits.isSmartStrmMedia === true ||
-            requestTraits.isSegment === true);
+        // 二进制媒体流固定 identity，避免错误代理压缩响应破坏字节偏移或 Content-Length。
+        // .m3u8 在 GET 下固定 identity，避免上游返回 gzip/br 时跳过播放列表 URI 改写（仍不入缓存/不预热）。
+        // 跨域跳转 403 回退重试时保留客户端原始 Accept-Encoding，兼容校验该头的 CDN/WAF。
+        const isBinaryMediaStreamRequest =
+          requestTraits.isBigStream === true ||
+          requestTraits.isSmartStrmMedia === true ||
+          (!!requestTraits.rangeHeader && requestTraits.isSegment === true);
+        const isCacheableManifestRequest =
+          requestTraits.isManifest === true &&
+          requestTraits.isMetadataCacheable === true &&
+          !isExternalRedirect &&
+          shouldWorkerCacheMetadataUrl(targetUrl);
+        const isRewritableM3u8Request =
+          effectiveMethod === "GET" &&
+          /\.m3u8$/i.test(decodePathForClassification(targetUrl.pathname || "")) &&
+          requestTraits.isImage !== true &&
+          requestTraits.isSubtitle !== true &&
+          requestTraits.isStaticFile !== true &&
+          requestTraits.isSegment !== true &&
+          requestTraits.isBigStream !== true &&
+          requestTraits.isWsUpgrade !== true &&
+          requestTraits.isPlaybackInfoRequest !== true;
         if (
-          (requestTraits.isImage === true || isBinaryRangeRequest) &&
-          (effectiveMethod === "GET" || effectiveMethod === "HEAD")
+          (requestTraits.isImage === true ||
+            isCacheableManifestRequest ||
+            isRewritableM3u8Request ||
+            isBinaryMediaStreamRequest) &&
+          (effectiveMethod === "GET" || effectiveMethod === "HEAD") &&
+          !(skipAuthOnFallbackRetry && isExternalRedirect)
         )
           headers.set("Accept-Encoding", "identity");
         /** @type {WorkerRequestInit} */
@@ -15877,7 +15849,6 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
       let protocolFallbackRetryFailed = upstream.protocolFallbackRetryFailed === true;
       let proxiedExternalRedirect = false;
       let directRedirectUrl = null;
-      let skipExternalRedirectAuth = false;
       // 跟随预算：跳数用尽后把最后的 3xx 交给客户端，避免在 Worker 内无限跟随。
       const maxRedirectHops = 8;
       let redirectHop = 0;
@@ -15967,20 +15938,16 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
           nextUrl,
           redirectDecision,
         );
+        const nextMethod =
+          redirectDecision.nextMethod ||
+          normalizeRedirectMethod(currentRedirectStatus, redirectMethod);
+        const nextBodyMode =
+          nextMethod === "GET" || nextMethod === "HEAD" ? "none" : redirectDecision.nextBodyMode;
+        const nextBody = nextBodyMode === "none" ? null : redirectBody;
         if (redirectDecision.action === "DIRECT") {
           const redirectAuthPolicy =
             transport.clientRedirectAuthPolicy ||
-            evaluateMediaClientRedirectAuthPolicy(transport.newHeaders);
-          if (redirectAuthPolicy.canDirect !== true) {
-            execution.directRedirectAuthReason =
-              redirectAuthPolicy.reason || "direct_transport_incompatible";
-            kernel.finalizeRedirectTrace(redirectTrace, {
-              terminalMode: "direct_incompatible",
-              finalStatus: 409,
-              finalHost: nextUrl.hostname || "",
-            });
-            throw kernel.createDirectTransportIncompatibleError(execution, { redirectTrace });
-          }
+            evaluateMediaClientRedirectAuthPolicy(transport.newHeaders, execution.requestUrl);
           const rawDirectRedirectUrl =
             kernel.buildClientVisibleRedirectUrl(
               nextUrl,
@@ -15994,33 +15961,34 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
                 entryMode: execution.entryMode,
               },
             ) || nextUrl;
-          directRedirectUrl =
-            redirectDecision.preserveWorkerProxy === true
-              ? rawDirectRedirectUrl
-              : appendMediaRedirectAuthToUrl(
-                  rawDirectRedirectUrl,
-                  transport.clientRedirectAuthPolicy || transport.newHeaders,
-                  execution.effectiveMediaAuthMode,
-                );
-          kernel.finalizeRedirectTrace(redirectTrace, {
-            terminalMode: "client_redirect",
-            finalStatus: currentRedirectStatus,
-            finalHost: directRedirectUrl.hostname || nextUrl.hostname || "",
-          });
-          break;
+          // 有 token 或流式上传体无法重放时直接交给客户端跳转；仅无 token 且依赖头/Cookie 鉴权时优先回退 Worker 代理跟跳。
+          if (redirectAuthPolicy.canDirect === true || nextBodyMode === "stream") {
+            directRedirectUrl =
+              redirectDecision.preserveWorkerProxy === true
+                ? rawDirectRedirectUrl
+                : appendMediaRedirectAuthToUrl(
+                    rawDirectRedirectUrl,
+                    redirectAuthPolicy,
+                    execution.effectiveMediaAuthMode,
+                  );
+            kernel.finalizeRedirectTrace(redirectTrace, {
+              terminalMode: "client_redirect",
+              finalStatus: currentRedirectStatus,
+              finalHost: directRedirectUrl.hostname || nextUrl.hostname || "",
+            });
+            break;
+          }
+          execution.directRedirectAuthReason =
+            redirectAuthPolicy.reason || "direct_transport_incompatible";
         }
-        const nextMethod = redirectDecision.nextMethod;
-        const nextBodyMode = redirectDecision.nextBodyMode;
-        const nextBody = nextBodyMode === "none" ? null : redirectBody;
-        // 跨域媒体跳转：头鉴权无法跟随，把可随查询携带的 token 补到 CDN 地址，避免 Worker 跟随成未鉴权请求。
+        // 跨域跟跳或同源但无授权头（如 passthrough 纯查询鉴权）时补全查询 token；预签名存储 URL 自动跳过。
+        const hasSameOriginAuthHeader =
+          !!transport.newHeaders?.get?.("Authorization")?.trim() ||
+          !!transport.newHeaders?.get?.("X-Emby-Authorization")?.trim() ||
+          !!transport.newHeaders?.get?.("X-Emby-Token")?.trim() ||
+          !!transport.newHeaders?.get?.("X-MediaBrowser-Token")?.trim();
         const redirectFetchUrl =
-          !redirectDecision.isSameOriginRedirect &&
-          (execution.requestTraits?.isBigStream === true ||
-            execution.requestTraits?.isManifest === true ||
-            execution.requestTraits?.isSegment === true ||
-            execution.requestTraits?.isSmartStrmMedia === true ||
-            execution.requestTraits?.isImage === true ||
-            execution.requestTraits?.isSubtitle === true)
+          !redirectDecision.isSameOriginRedirect || !hasSameOriginAuthHeader
             ? appendMediaRedirectAuthToUrl(
                 nextUrl,
                 transport.clientRedirectAuthPolicy ||
@@ -16063,9 +16031,7 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
           });
         } catch (error) {
           if (execution.requestTraits?.isImage && !redirectDecision.isSameOriginRedirect) {
-            // 永久跳转（301/308）指向外域静态地址时不再附带用户 token；302/307 仍沿用既有直连补全契约。
             const fallbackStatus = currentRedirectStatus || 301;
-            if (fallbackStatus === 301 || fallbackStatus === 308) skipExternalRedirectAuth = true;
             directRedirectUrl =
               kernel.buildClientVisibleRedirectUrl(
                 nextUrl,
@@ -16125,7 +16091,6 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
             redirectUpstream.releaseFetchController?.();
           } catch {}
           const fallbackStatus = currentRedirectStatus || 301;
-          if (fallbackStatus === 301 || fallbackStatus === 308) skipExternalRedirectAuth = true;
           directRedirectUrl =
             kernel.buildClientVisibleRedirectUrl(
               nextUrl,
@@ -16185,7 +16150,6 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
         releaseFetchController,
         proxiedExternalRedirect,
         directRedirectUrl,
-        skipExternalRedirectAuth,
         protocolFallbackRetry,
         protocolFallbackRetryFailed,
         redirectTrace,
@@ -16337,27 +16301,10 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
         {
           linkVariant: execution.linkVariant,
           entryMode: execution.entryMode,
-          externalRedirectAuth:
-            finalUpstreamState.skipExternalRedirectAuth === true ? null : externalRedirectAuth,
+          externalRedirectAuth,
           workerOrigin: execution.requestUrl instanceof URL ? execution.requestUrl.origin : "",
         },
       );
-      if (
-        externalRedirectAuth &&
-        externalRedirectAuth.canDirect !== true &&
-        !finalUpstreamState.directRedirectUrl &&
-        isClientFollowableRedirectStatus(Number(finalUpstreamState.response.status)) &&
-        isExternalClientRedirectLocation(
-          modifiedHeaders.get("Location"),
-          execution.requestUrl instanceof URL ? execution.requestUrl.origin : "",
-        )
-      ) {
-        // 直连不可用时，跳数用尽等中断点也不能把无鉴权的跨域 Location 甩给客户端，
-        // 与 DIRECT 分支的 409 策略保持一致。
-        throw kernel.createDirectTransportIncompatibleError(execution, {
-          redirectTrace: finalUpstreamState.redirectTrace || execution.redirectTrace,
-        });
-      }
       const shouldManageProxyBody = kernel.shouldManageProxyResponseBody(
         execution,
         finalUpstreamState,
@@ -16535,6 +16482,43 @@ function defineProxyUpstreamDeliveryMethods(dependencies = {}, kernel = {}) {
         };
         return new Response(null, upgradeInit);
       }
+      const m3u8RewriteResult = await maybeRewriteM3u8Response(
+        execution,
+        finalUpstreamState.response,
+        modifiedHeaders,
+        buildM3u8RewriteOptions({
+          targetBases: finalUpstreamState.activeTargetBase
+            ? [finalUpstreamState.activeTargetBase]
+            : [],
+          responseBaseUrl: finalUpstreamState.finalUrl || finalUpstreamState.activeTargetBase,
+          requestUrl: execution.requestUrl,
+          rawRequestUrl: execution.rawRequestUrl,
+          rawProxyPath: execution.rawProxyPath,
+          nodeName: execution.nodeName,
+          nodeKey: execution.nodeKey,
+          linkVariant: execution.linkVariant,
+          entryMode: execution.entryMode,
+          isPlaybackRelay: execution.playbackRelayTargetUrl instanceof URL,
+          relayExternalAbsoluteUrls:
+            execution.playbackRelayTargetUrl instanceof URL ||
+            execution.forceWorkerProxy === true ||
+            execution.effectivePlaybackInfoMode === "rewrite",
+        }),
+      );
+      if (m3u8RewriteResult.rewritten) {
+        try {
+          finalUpstreamState.releaseFetchController?.();
+        } catch {}
+        execution.requestLifecycle?.dispose?.();
+        if (shouldManageProxyBody && successLogPayload) {
+          kernel.recordAccessLog(execution, successLogPayload);
+        }
+        return new Response(m3u8RewriteResult.responseBody, {
+          status: clientVisibleStatus,
+          statusText: finalStatusText,
+          headers: modifiedHeaders,
+        });
+      }
       let responseBody;
       if (shouldManageProxyBody)
         responseBody = kernel.buildManagedProxyResponseBody(
@@ -16683,10 +16667,12 @@ function defineProxyHandlerDeliveryMethods(dependencies = {}, kernel = {}) {
     async handle(request, node, path, name, key, env, ctx, options = {}) {
       if (isEmbyWebProxyPath(path)) {
         const runtimeConfig = isPlainObject(options.runtimeConfig) ? options.runtimeConfig : {};
+        const allowCredentials = buildProxyAccessRuleProfile(runtimeConfig).corsOrigins.length > 0;
         const dynamicCors = getCorsHeadersForResponse(
           env,
           request,
           kernel.resolveCorsOrigin(runtimeConfig, request),
+          { allowCredentials },
         );
         return buildEmbyWebProxyDisabledResponse(request.method, dynamicCors);
       }
@@ -17390,6 +17376,7 @@ function resolveMetadataCacheIfStorable(cacheKey, response, requestTraits, optio
   const cache = getDefaultCacheHandle();
   if (!cache || !cacheKey || !response) return null;
   if (options.proxiedExternalRedirect === true) return null;
+  if (requestTraits?.isSegment === true) return null;
   if (requestTraits?.isManifest && !shouldWorkerCacheMetadataUrl(options.sourceUrl)) return null;
   // 带 Content-Encoding 的响应只能按编码字节原样落盘，而命中路径不会跟客户端重新
   // 协商 Accept-Encoding，宁可少缓存一次也不下发解不开的 body。
@@ -17397,6 +17384,8 @@ function resolveMetadataCacheIfStorable(cacheKey, response, requestTraits, optio
     .trim()
     .toLowerCase();
   if (contentEncoding && contentEncoding !== "identity") return null;
+  const varyHeader = String(response.headers.get("Vary") || "").toLowerCase();
+  if (varyHeader.split(",").some((part) => part.trim() === "accept-encoding")) return null;
   return cache;
 }
 function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
@@ -17709,7 +17698,8 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
                 });
                 if (
                   EMBY_IMAGE_PATH_REGEX.test(target.proxyPath) ||
-                  IMAGE_FILE_EXTENSION_REGEX.test(target.proxyPath)
+                  IMAGE_FILE_EXTENSION_REGEX.test(target.proxyPath) ||
+                  /\.mpd$/i.test(target.proxyPath)
                 )
                   prewarmOptions.headers.set("Accept-Encoding", "identity");
                 prewarmOptions.cache = "no-store";
@@ -17717,7 +17707,6 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
                 prewarmHeaders.delete("Range");
                 prewarmHeaders.delete("If-Modified-Since");
                 prewarmHeaders.delete("If-None-Match");
-                prewarmHeaders.set("X-Metadata-Prewarm", "1");
                 prewarmOptions.headers = prewarmHeaders;
                 const controller = new AbortController();
                 prewarmOptions.signal = controller.signal;
@@ -17775,7 +17764,7 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
     },
     shouldRetryWithProtocolFallback(response, state = {}) {
       if (response.status !== 403) return false;
-      if (state.isRetry !== false) return false;
+      if (state.protocolFallbackRetry === true) return false;
       if (state.protocolFallback !== true) return false;
       if (state.allowAutomaticRetry !== true) return false;
       if (state.preparedBodyMode === "stream") return false;
@@ -17837,7 +17826,10 @@ function defineProxyMetadataResponseMethods(dependencies = {}, kernel = {}) {
       };
     },
     resolveResponseStreamIdleTimeoutMs(requestTraits) {
-      if (requestTraits?.isManifest === true) return Config.Defaults.ProxyPlaylistIdleTimeoutMs;
+      if (requestTraits?.isManifest === true)
+        return requestTraits.isLlHlsReload === true
+          ? Config.Defaults.ProxyLlHlsPlaylistIdleTimeoutMs
+          : Config.Defaults.ProxyPlaylistIdleTimeoutMs;
       if (requestTraits?.isSegment === true) return Config.Defaults.ProxyStreamIdleTimeoutMs;
       return 0;
     },
@@ -18762,9 +18754,12 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
       const inboundIp = request.headers.get("cf-connecting-ip") || "unknown";
       const logInboundColo = resolveRequestColoCode(request);
       const clientIp = inboundIp;
-      const country = request.cf?.country || "UNKNOWN";
       const finalOrigin = kernel.resolveCorsOrigin(currentConfig, request);
-      const dynamicCors = getCorsHeadersForResponse(env, request, finalOrigin);
+      const corsAllowCredentials =
+        buildProxyAccessRuleProfile(currentConfig).corsOrigins.length > 0;
+      const dynamicCors = getCorsHeadersForResponse(env, request, finalOrigin, {
+        allowCredentials: corsAllowCredentials,
+      });
       const linkVariant = normalizeProxyLinkVariant(options.linkVariant);
       const playbackRelay = resolvePlaybackRelayRequest(rawProxyPath, rawRequestUrl);
       if (playbackRelay?.error)
@@ -18996,8 +18991,8 @@ function definePlaybackExecutionCacheMethods(dependencies = {}, kernel = {}) {
         clientIp,
         inboundIp,
         logInboundColo,
-        country,
         finalOrigin,
+        corsAllowCredentials,
         dynamicCors,
         routeContextDiagnostics,
         requestTraits,
@@ -19475,7 +19470,11 @@ function definePlaybackProgressRelayMethods(_dependencies = {}, kernel = {}) {
       }
     },
     buildPlaybackProgressThrottleResponse(execution) {
-      const responseHeaders = kernel.buildEdgeResponseHeaders(execution.finalOrigin);
+      const responseHeaders = kernel.buildEdgeResponseHeaders(
+        execution.finalOrigin,
+        {},
+        { allowCredentials: execution.corsAllowCredentials === true },
+      );
       const throttleLogCategory = kernel.classifyProxyLogCategory(execution.requestTraits);
       if (
         kernel.shouldRecordAccessLog(execution, {
@@ -19650,17 +19649,17 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
       const reqOrigin = request.headers.get("Origin");
       const accessRules = buildProxyAccessRuleProfile(currentConfig);
       if (accessRules.corsOrigins.length > 0)
-        return reqOrigin && accessRules.corsOriginSet.has(reqOrigin)
-          ? reqOrigin
-          : accessRules.corsOrigins[0];
+        return reqOrigin && accessRules.corsOriginSet.has(reqOrigin) ? reqOrigin : "";
       return reqOrigin || "*";
     },
-    buildEdgeResponseHeaders(finalOrigin, extra = {}) {
+    buildEdgeResponseHeaders(finalOrigin, extra = {}, options = {}) {
       const headers = new Headers({
-        "Access-Control-Allow-Origin": finalOrigin,
         "Cache-Control": "no-store",
         ...extra,
       });
+      if (finalOrigin) headers.set("Access-Control-Allow-Origin", finalOrigin);
+      if (options?.allowCredentials === true && finalOrigin && finalOrigin !== "*")
+        headers.set("Access-Control-Allow-Credentials", "true");
       if (finalOrigin !== "*") mergeVaryHeader(headers, "Origin");
       applySecurityHeaders(headers);
       return headers;
@@ -19669,11 +19668,16 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
       const requestMethod = request.method;
       const rangeHeader = request.headers.get("Range");
       const ifRangeHeader = request.headers.get("If-Range");
+      const classificationPath = decodePathForClassification(proxyPath);
       const isImage =
-        EMBY_IMAGE_PATH_REGEX.test(proxyPath) || IMAGE_FILE_EXTENSION_REGEX.test(proxyPath);
-      const isStaticFile = STATIC_ASSET_EXTENSION_REGEX.test(proxyPath);
-      const isSubtitle = SUBTITLE_EXTENSION_REGEX.test(proxyPath);
-      const isManifest = STREAM_MANIFEST_EXTENSION_REGEX.test(proxyPath);
+        EMBY_IMAGE_PATH_REGEX.test(classificationPath) ||
+        IMAGE_FILE_EXTENSION_REGEX.test(classificationPath);
+      const isStaticFile = STATIC_ASSET_EXTENSION_REGEX.test(classificationPath);
+      const isSubtitle = SUBTITLE_EXTENSION_REGEX.test(classificationPath);
+      const isManifest = STREAM_MANIFEST_EXTENSION_REGEX.test(classificationPath);
+      const isLlHlsReload =
+        isManifest &&
+        (requestUrl.searchParams.has("_HLS_msn") || requestUrl.searchParams.has("_HLS_part"));
       const hasQueryFlagTrue = (targetKey) => {
         for (const [paramKey, paramValue] of requestUrl.searchParams.entries()) {
           if (paramKey.toLowerCase() === targetKey && paramValue.toLowerCase() === "true")
@@ -19681,36 +19685,45 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
         }
         return false;
       };
-      const hasSegmentExtension = STREAM_SEGMENT_EXTENSION_REGEX.test(proxyPath);
+      const hasSegmentExtension = STREAM_SEGMENT_EXTENSION_REGEX.test(classificationPath);
       const isFmp4SegmentPath =
-        /\.(?:mp4|fmp4|cmfv|cmfa)$/i.test(proxyPath) && /\/(?:hls\d*|dash)\//i.test(proxyPath);
+        /\.(?:mp4|fmp4|cmfv|cmfa|aac|ac3|ec3)$/i.test(classificationPath) &&
+        /\/(?:hls\d*|dash)\//i.test(classificationPath);
       const isExplicitSegmentPath =
         isFmp4SegmentPath ||
         (hasSegmentExtension &&
-          /\/(?:hls\d*|dash|stream(?:\.[^/]+)?|universal(?:\.[^/]+)?)\//i.test(proxyPath));
+          /\/(?:hls\d*|dash|stream(?:\.[^/]+)?|universal(?:\.[^/]+)?)\//i.test(classificationPath));
       const isWholeMediaStreamRoute =
         !isExplicitSegmentPath &&
-        (/\/videos\/[^/]+\/(?:stream|original|download|file)(?:\.[^/]+)?\/?$/i.test(proxyPath) ||
+        (/\/videos\/[^/]+\/(?:stream|original|download|file)(?:\.[^/]+)?\/?$/i.test(
+          classificationPath,
+        ) ||
           /\/audio\/[^/]+\/(?:stream|original|download|file|universal)(?:\.[^/]+)?\/?$/i.test(
-            proxyPath,
+            classificationPath,
           ) ||
-          /\/items\/[^/]+\/download(?:\/[^/]+)?\/?$/i.test(proxyPath) ||
-          /\/api\/stream\/[^/]+\/?$/i.test(proxyPath) ||
-          /\/emya\/video\/?$/i.test(proxyPath) ||
+          /\/items\/[^/]+\/download(?:\/[^/]+)?\/?$/i.test(classificationPath) ||
+          /\/api\/stream\/[^/]+\/?$/i.test(classificationPath) ||
+          /\/emya\/video\/?$/i.test(classificationPath) ||
           hasQueryFlagTrue("static") ||
           hasQueryFlagTrue("download"));
       const isSegment = (hasSegmentExtension || isFmp4SegmentPath) && !isWholeMediaStreamRoute;
-      const isSmartStrmMedia = isSmartStrmMediaProxyPath(proxyPath);
+      const isSmartStrmMedia = isSmartStrmMediaProxyPath(classificationPath);
+      const hasConnectionUpgrade = String(request.headers.get("Connection") || "")
+        .toLowerCase()
+        .split(",")
+        .some((part) => part.trim() === "upgrade");
       const isWsUpgrade =
-        requestMethod === "GET" && request.headers.get("Upgrade")?.toLowerCase() === "websocket";
-      const isPlaybackInfoRequest = isPlaybackInfoPath(proxyPath);
-      const isPlaybackProgressRequest = isPlaybackSessionProgressPath(proxyPath);
-      const isPlaybackStoppedRequest = isPlaybackSessionStoppedPath(proxyPath);
-      const isPlaybackStartedRequest = isPlaybackSessionStartedPath(proxyPath);
+        requestMethod === "GET" &&
+        hasConnectionUpgrade &&
+        request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+      const isPlaybackInfoRequest = isPlaybackInfoPath(classificationPath);
+      const isPlaybackProgressRequest = isPlaybackSessionProgressPath(classificationPath);
+      const isPlaybackStoppedRequest = isPlaybackSessionStoppedPath(classificationPath);
+      const isPlaybackStartedRequest = isPlaybackSessionStartedPath(classificationPath);
       const isPlaybackSessionControlRequest =
         isPlaybackProgressRequest || isPlaybackStoppedRequest || isPlaybackStartedRequest;
       const looksLikeMediaStreamRoute =
-        STREAMING_MEDIA_EXTENSION_REGEX.test(proxyPath) || isWholeMediaStreamRoute;
+        STREAMING_MEDIA_EXTENSION_REGEX.test(classificationPath) || isWholeMediaStreamRoute;
       const isSafeMethod = requestMethod === "GET" || requestMethod === "HEAD";
       const isBigStream =
         looksLikeMediaStreamRoute && !isManifest && !isSegment && !isSubtitle && !isImage;
@@ -19762,6 +19775,7 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
         isStaticFile,
         isSubtitle,
         isManifest,
+        isLlHlsReload,
         isSegment,
         isSmartStrmMedia,
         isWsUpgrade,
@@ -19962,64 +19976,6 @@ function defineProxyRoutingDecisionMethods(dependencies = {}, kernel = {}) {
           redirectStatus: context.currentStatus || context.policy?.currentStatus,
         },
       );
-    },
-    evaluateFirewall(currentConfig, clientIp, country, finalOrigin, requestMethod = "GET") {
-      const accessRules = buildProxyAccessRuleProfile(currentConfig);
-      const isHead = requestMethod === "HEAD";
-      if (accessRules.ipBlacklist.has(normalizeIpForLookup(clientIp)))
-        return new Response(isHead ? null : "Forbidden by IP Firewall", {
-          status: 403,
-          headers: kernel.buildEdgeResponseHeaders(finalOrigin),
-        });
-      if (
-        (accessRules.geoAllowlist.size > 0 && !accessRules.geoAllowlist.has(country)) ||
-        (accessRules.geoBlocklist.size > 0 && accessRules.geoBlocklist.has(country))
-      )
-        return new Response(isHead ? null : "Forbidden by Geo Firewall", {
-          status: 403,
-          headers: kernel.buildEdgeResponseHeaders(finalOrigin),
-        });
-      return null;
-    },
-    applyRateLimit(
-      currentConfig,
-      clientIp,
-      requestTraits,
-      startTime,
-      finalOrigin,
-      scope = null,
-      forceRateLimit = false,
-      requestMethod = "GET",
-    ) {
-      const rpmLimit = parseInt(currentConfig.rateLimitRpm) || 0;
-      if (
-        !(
-          rpmLimit > 0 &&
-          (requestTraits.isPlaybackCriticalRequest !== true ||
-            requestTraits.isPlaybackInfoRequest === true ||
-            forceRateLimit === true)
-        )
-      )
-        return null;
-      const rateLimitCache = getExecutionBindingCacheState(scope).RateLimitCache;
-      let rlData = rateLimitCache.get(clientIp);
-      if (!rlData || startTime > rlData.resetAt)
-        rlData = {
-          count: 0,
-          resetAt: startTime + 6e4,
-        };
-      rlData.count += 1;
-      setBoundedMapEntry(rateLimitCache, clientIp, rlData, Config.Defaults.RateLimitCacheMax);
-      if (rlData.count > rpmLimit) {
-        const retryAfterSec = Math.max(1, Math.ceil((rlData.resetAt - startTime) / 1e3));
-        return new Response(requestMethod === "HEAD" ? null : "Rate Limit Exceeded", {
-          status: 429,
-          headers: kernel.buildEdgeResponseHeaders(finalOrigin, {
-            "Retry-After": String(retryAfterSec),
-          }),
-        });
-      }
-      return null;
     },
     parseTargetRecords(node, finalOrigin, options = {}) {
       const cachedTargetRecords = Array.isArray(options.cachedTargetRecords)
@@ -21043,7 +20999,9 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
       options = {},
     ) {
       const newHeaders = buildMutableHeadersFromLoose(request.headers);
-      stripConnectionHopByHopHeaders(newHeaders);
+      stripConnectionHopByHopHeaders(newHeaders, {
+        preserveUpgrade: requestTraits?.isWsUpgrade === true,
+      });
       DROP_REQUEST_HEADER_SET.forEach((h) => newHeaders.delete(h));
       const adminCustomHeaders = /* @__PURE__ */ new Set();
       let adminCustomCookie = null;
@@ -21174,7 +21132,7 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
         retryTargetRecords,
         allowAutomaticRetry: allowTargetFailover,
         allowSameTargetRetry: !isNonIdempotent,
-        clientRedirectAuthPolicy: evaluateMediaClientRedirectAuthPolicy(newHeaders),
+        clientRedirectAuthPolicy: evaluateMediaClientRedirectAuthPolicy(newHeaders, requestUrl),
       };
     },
     buildProxyResponseHeaders(
@@ -21196,7 +21154,15 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
         (response.headers.has("Connection") || response.headers.has("Upgrade"))
       )
         modifiedHeaders.set("Connection", "Upgrade");
-      modifiedHeaders.set("Access-Control-Allow-Origin", finalOrigin);
+      if (finalOrigin) modifiedHeaders.set("Access-Control-Allow-Origin", finalOrigin);
+      else modifiedHeaders.delete("Access-Control-Allow-Origin");
+      if (
+        dynamicCors?.["Access-Control-Allow-Credentials"] === "true" &&
+        finalOrigin &&
+        finalOrigin !== "*"
+      )
+        modifiedHeaders.set("Access-Control-Allow-Credentials", "true");
+      else modifiedHeaders.delete("Access-Control-Allow-Credentials");
       if (dynamicCors && dynamicCors["Access-Control-Expose-Headers"])
         modifiedHeaders.set(
           "Access-Control-Expose-Headers",
@@ -21234,6 +21200,8 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
         // 206 是部分内容：共享缓存（CDN、代理、浏览器）都不能按“换一个偏移就能复用”来存它。
         response.status === 206 ||
         requestTraits.isManifest ||
+        requestTraits.isSegment ||
+        isM3u8HttpMediaType(response.headers.get("Content-Type")) ||
         requestTraits.isBigStream ||
         requestTraits.isSmartStrmMedia
       )
@@ -21271,15 +21239,24 @@ function defineProxyTransportMethods(dependencies = {}, kernel = {}) {
           activeTargetBase,
         );
         const auth = options.externalRedirectAuth;
-        if (!auth || auth.canDirect !== true || !/^https?:\/\//i.test(value)) return value;
-        try {
-          const externalUrl = new URL(value);
-          // 同源（Worker 自身）的代理跳转不需要把 token 写进 URL；只有外部主机才补查询鉴权。
-          if (options.workerOrigin && externalUrl.origin === options.workerOrigin) return value;
-          return appendMediaRedirectAuthToUrl(externalUrl, auth.policy, auth.mode).toString();
-        } catch {
-          return value;
-        }
+        if (!auth || (auth.canDirect !== true && !auth.policy?.auth?.token)) return value;
+        if (/^https?:\/\//i.test(value))
+          try {
+            const resolvedUrl = new URL(value);
+            return appendMediaRedirectAuthToUrl(resolvedUrl, auth.policy, auth.mode).toString();
+          } catch {
+            return value;
+          }
+        if (value.startsWith("/") && !value.startsWith("//"))
+          try {
+            const baseOrigin = options.workerOrigin || "https://worker.local";
+            const resolvedUrl = new URL(value, baseOrigin);
+            const authedUrl = appendMediaRedirectAuthToUrl(resolvedUrl, auth.policy, auth.mode);
+            return `${authedUrl.pathname}${authedUrl.search}${authedUrl.hash}`;
+          } catch {
+            return value;
+          }
+        return value;
       };
       if (directRedirectUrl) {
         sanitizeSyntheticRedirectHeaders(modifiedHeaders);
@@ -27489,7 +27466,6 @@ function buildCacheServices(dependencies = {}) {
         cleanMap(envState.CryptoKeyCache, (v) => v?.exp && v.exp < now, "crypto");
         state.phase = 3;
       } else if (state.phase === 3) {
-        cleanMap(envState.RateLimitCache, (v) => !v || v.resetAt < now, "rate");
         state.phase = 4;
       } else if (state.phase === 4) {
         state.phase = 5;

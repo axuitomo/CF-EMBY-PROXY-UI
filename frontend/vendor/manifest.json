@@ -42,9 +42,9 @@
       "treeShaken": true,
       "note": "只注册仪表盘折线图用到的 controller/element/scale/plugin",
       "upstreamBytes": 205615,
-      "bytes": 168666,
-      "sha256": "c52fa10989a9c9352e9993a52faa4dec87b2ec6a369fdb2abfb90c105a7ac109",
-      "gzipBytes": 59112,
+      "bytes": 170298,
+      "sha256": "22ef0745c8cf0638de52e27cd34bd263abcff2cf347f15dfab532e510a8d9e4c",
+      "gzipBytes": 59839,
       "upstreamGzipBytes": 69637
     },
     {

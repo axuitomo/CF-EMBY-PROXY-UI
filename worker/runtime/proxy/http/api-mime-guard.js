@@ -13,7 +13,7 @@ export function guardApiResponseMime(execution, upstreamState, options = {}) {
     response.status === 101 ||
     response.status === 204 ||
     response.status === 205 ||
-    response.status === 304
+    (response.status >= 300 && response.status < 400)
   )
     return upstreamState;
   const sanitizePath =

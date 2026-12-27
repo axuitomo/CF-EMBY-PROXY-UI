@@ -8,10 +8,6 @@ on:
     - cron: "0 0 * * *" # 每天午夜执行自动同步
   workflow_dispatch: # 允许在 GitHub Actions 页面手动触发
 
-# 新增这一段：强制所有 JS Actions 使用 Node.js 24 运行，消除警告
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
 jobs:
   sync_with_upstream:
     name: Sync with Upstream
@@ -20,14 +16,14 @@ jobs:
 
     steps:
       - name: Checkout target repo
-        # 这里从 v4 升级到了 v6
+        # 统一对齐到 v7（Node 24 运行时与 ESM 迁移）
         uses: actions/checkout@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Sync Upstream
-        # 这里我帮你升到了这个插件最新的小版本 v3.4.1
-        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.1
+        # v3.4.2 起原生运行于 node24，无需再强制覆盖运行时
+        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.2
         with:
           target_repo_token: ${{ secrets.GITHUB_TOKEN }}
           upstream_sync_repo: axuitomo/CF-EMBY-PROXY-UI

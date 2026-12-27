@@ -133,16 +133,17 @@ if (findings.length > 0) {
 }
 
 if (runAudit) {
+  // 不加 --omit=dev：本仓所有工具链与本地/CI 运行时都在根 devDependencies，线上 JS 则走 CDN pin。
   const npmCliJs =
     process.env.npm_execpath ||
     path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
   const audit = fs.existsSync(npmCliJs)
-    ? spawnSync(process.execPath, [npmCliJs, "audit", "--omit=dev", "--audit-level=high"], {
+    ? spawnSync(process.execPath, [npmCliJs, "audit", "--audit-level=high"], {
         cwd: repositoryRoot,
         stdio: "inherit",
         shell: false,
       })
-    : spawnSync("npm", ["audit", "--omit=dev", "--audit-level=high"], {
+    : spawnSync("npm", ["audit", "--audit-level=high"], {
         cwd: repositoryRoot,
         stdio: "inherit",
         shell: false,

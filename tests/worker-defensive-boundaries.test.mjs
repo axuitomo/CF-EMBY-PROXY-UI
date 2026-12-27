@@ -66,6 +66,7 @@ import {
   buildWorkerMetadataCachePolicyRevision,
   buildWorkerMetadataPrewarmIdentityPartition,
   hasWorkerMetadataPrivateIdentity,
+  isHeavyVideoBytePath,
   PUBLIC_METADATA_IDENTITY_PARTITION,
 } from "../worker/runtime/proxy/metadata-cache/model.js";
 import { PlaybackInfoCacheStore } from "../worker/runtime/proxy/playback/cache.js";
@@ -73,6 +74,10 @@ import {
   createPlaybackInfoRepresentation,
   inspectPlaybackInfoResponse,
 } from "../worker/runtime/proxy/playback/contract.js";
+import {
+  maybeRewriteM3u8Response,
+  rewriteM3u8PlaylistText,
+} from "../worker/runtime/proxy/playback/m3u8-rewrite.js";
 import { sanitizePlaybackInfoSerializedResponseHeaders } from "../worker/runtime/proxy/playback/rewrite.js";
 import { isPlaybackCriticalProxyPath } from "../worker/runtime/proxy/routing/path-classification.js";
 import {
@@ -80,6 +85,7 @@ import {
   isEmbyWebProxyPath,
 } from "../worker/runtime/proxy/routing/path-model.js";
 import {
+  buildM3u8RewriteOptions,
   buildPlaybackRelayProxyUrl,
   buildProbeUpstreamUrl,
   buildUpstreamProxyUrl,
@@ -230,7 +236,10 @@ test("direct Admin facade and production handler reject unauthenticated read and
     new Request("https://worker.test/admin", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, data: action === "saveConfig" ? { rateLimitRpm: 30 } : {} }),
+      body: JSON.stringify({
+        action,
+        data: action === "saveConfig" ? { pingCacheMinutes: 30 } : {},
+      }),
     });
 
   for (const action of ["getConfig", "saveConfig"]) {
@@ -616,7 +625,6 @@ test("node and failover probes send a complete client header set", async () => {
       accept: "*/*",
       "accept-language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
       "cache-control": "no-store",
-      pragma: "no-cache",
       "user-agent": "Inbound/9",
     });
   }
@@ -3344,16 +3352,14 @@ test("media auth normalization targets the documented Emby and Jellyfin schemes"
     "jellyfin",
   );
   assert.equal(jellyfinTokenOnly.get("Authorization"), 'MediaBrowser Token="token-jellyfin"');
-  assert.equal(
-    jellyfinTokenOnly.get("X-Emby-Authorization"),
-    'MediaBrowser Token="token-jellyfin"',
-  );
+  assert.equal(jellyfinTokenOnly.has("X-Emby-Authorization"), false);
   assert.equal(jellyfinTokenOnly.has("X-MediaBrowser-Authorization"), false);
   assert.equal(jellyfinTokenOnly.get("X-Emby-Token"), "token-jellyfin");
 
   const jellyfinRewrite = proxyService.normalizeMediaAuthHeaders(
     new Headers({
       Authorization: 'Emby Client="c", Device="d", DeviceId="i", Version="1", Token="t"',
+      "X-Emby-Authorization": 'Emby Client="c", Device="d", DeviceId="i", Version="1", Token="t"',
     }),
     "jellyfin",
   );
@@ -3361,6 +3367,7 @@ test("media auth normalization targets the documented Emby and Jellyfin schemes"
     jellyfinRewrite.get("Authorization"),
     'MediaBrowser Client="c", Device="d", DeviceId="i", Version="1", Token="t"',
   );
+  assert.equal(jellyfinRewrite.has("X-Emby-Authorization"), false);
   assert.equal(jellyfinRewrite.has("X-MediaBrowser-Authorization"), false);
 
   const embyTokenOnly = proxyService.normalizeMediaAuthHeaders(
@@ -3486,10 +3493,7 @@ test("proxy request state synthesizes Jellyfin authorization from token headers"
     {},
   );
   assert.equal(transport.newHeaders.get("Authorization"), 'MediaBrowser Token="transport-token"');
-  assert.equal(
-    transport.newHeaders.get("X-Emby-Authorization"),
-    'MediaBrowser Token="transport-token"',
-  );
+  assert.equal(transport.newHeaders.has("X-Emby-Authorization"), false);
   assert.equal(transport.newHeaders.has("X-MediaBrowser-Authorization"), false);
   assert.equal(transport.newHeaders.get("X-Emby-Token"), "transport-token");
 });
@@ -3529,6 +3533,99 @@ test("proxy request state ignores query tokens that are unsafe for request heade
   );
   // CR/LF 的查询值不是合法 token：既不合成 Authorization，也不应抛异常。
   assert.equal(transport.newHeaders.has("Authorization"), false);
+});
+
+test("proxy request state rejects undocumented media auth aliases and query header names", async () => {
+  const queryHeaderNameRequest = new Request(
+    "https://worker.test/Videos/1/stream?X-Emby-Token=q1&X-MediaBrowser-Token=q2",
+  );
+  const queryHeaderTransport = await proxyService.buildProxyRequestState(
+    queryHeaderNameRequest,
+    { mediaAuthMode: "auto" },
+    "/Videos/1/stream",
+    new URL(queryHeaderNameRequest.url),
+    "203.0.113.1",
+    {},
+    false,
+    [],
+    {},
+  );
+  assert.equal(queryHeaderTransport.newHeaders.has("Authorization"), false);
+
+  const undocumentedHeaderRequest = new Request("https://worker.test/Videos/1/stream", {
+    headers: {
+      "X-Emby-Auth-Token": "legacy-1",
+      "X-MediaBrowser-Auth-Token": "legacy-2",
+    },
+  });
+  const undocumentedTransport = await proxyService.buildProxyRequestState(
+    undocumentedHeaderRequest,
+    { mediaAuthMode: "auto" },
+    "/Videos/1/stream",
+    new URL(undocumentedHeaderRequest.url),
+    "203.0.113.1",
+    {},
+    false,
+    [],
+    {},
+  );
+  assert.equal(undocumentedTransport.newHeaders.has("Authorization"), false);
+  assert.equal(undocumentedTransport.clientRedirectAuthPolicy.canDirect, false);
+
+  const mbAuthPassthroughRequest = new Request("https://worker.test/Videos/1/stream", {
+    headers: { "X-MediaBrowser-Authorization": 'MediaBrowser Client="c"' },
+  });
+  const mbAuthTransport = await proxyService.buildProxyRequestState(
+    mbAuthPassthroughRequest,
+    { mediaAuthMode: "passthrough" },
+    "/Videos/1/stream",
+    new URL(mbAuthPassthroughRequest.url),
+    "203.0.113.1",
+    {},
+    false,
+    [],
+    {},
+  );
+  assert.equal(mbAuthTransport.clientRedirectAuthPolicy.canDirect, false);
+
+  const mbAuthWithTokenRequest = new Request("https://worker.test/Videos/1/stream", {
+    headers: {
+      "X-MediaBrowser-Authorization": 'MediaBrowser Token="mb-tok"',
+      "X-MediaBrowser-Device-Id": "mb-dev",
+    },
+  });
+  const mbAuthWithTokenTransport = await proxyService.buildProxyRequestState(
+    mbAuthWithTokenRequest,
+    { mediaAuthMode: "passthrough" },
+    "/Videos/1/stream",
+    new URL(mbAuthWithTokenRequest.url),
+    "203.0.113.1",
+    {},
+    false,
+    [],
+    {},
+  );
+  assert.equal(mbAuthWithTokenTransport.clientRedirectAuthPolicy.canDirect, true);
+  assert.equal(mbAuthWithTokenTransport.clientRedirectAuthPolicy.auth.token, "mb-tok");
+  assert.equal(mbAuthWithTokenTransport.clientRedirectAuthPolicy.auth.deviceId, "mb-dev");
+
+  const passthroughQueryRequest = new Request(
+    "https://worker.test/Videos/1/stream?api_key=query-only&DeviceId=q-dev",
+  );
+  const passthroughQueryTransport = await proxyService.buildProxyRequestState(
+    passthroughQueryRequest,
+    { mediaAuthMode: "passthrough" },
+    "/Videos/1/stream",
+    new URL(passthroughQueryRequest.url),
+    "203.0.113.1",
+    {},
+    false,
+    [],
+    {},
+  );
+  assert.equal(passthroughQueryTransport.clientRedirectAuthPolicy.canDirect, true);
+  assert.equal(passthroughQueryTransport.clientRedirectAuthPolicy.auth.token, "query-only");
+  assert.equal(passthroughQueryTransport.clientRedirectAuthPolicy.auth.deviceId, "q-dev");
 });
 
 test("TMDB provider id search converts to a title and year request", async () => {
@@ -3687,7 +3784,7 @@ test("node TMDB aggregation rewrites proxied requests only when the node switch 
       },
     },
     async () => {
-      const runtimeConfig = { rateLimitRpm: 0, tmdbApiReadToken: "config-token" };
+      const runtimeConfig = { pingCacheMinutes: 0, tmdbApiReadToken: "config-token" };
       const env = {};
       const build = (query, method = "GET") =>
         new Request(`https://worker.test/alpha/Items?${query}`, { method });
@@ -4677,7 +4774,7 @@ test("blocked cross-origin image redirects fall back to a client-visible redirec
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 302);
       assert.equal(response.headers.get("Location"), "https://cdn.other.test/images/cover.jpg");
@@ -4713,7 +4810,7 @@ test("redirectable query auth is appended to a client-visible image redirect", a
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 302);
       const location = new URL(String(response.headers.get("Location")));
@@ -4747,7 +4844,7 @@ test("upstream 403 reaches the client instead of a speculative fallback status",
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 403);
       assert.equal(response.headers.get("X-Proxy-Mime-Guard"), null);
@@ -4775,7 +4872,7 @@ test("upstream 403 reaches the client instead of a speculative fallback status",
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 403);
       assert.equal(await response.text(), "forbidden");
@@ -5456,12 +5553,9 @@ test("runtime route context normalizes hostnames once and defers CORS headers", 
   );
 });
 
-test("proxy access rules reuse one parsed profile per runtime config object", () => {
+test("proxy access rules reuse one parsed CORS profile per runtime config object", () => {
   const runtimeConfig = {
     corsOrigins: " https://client-a.test, https://client-b.test,https://client-a.test ",
-    ipBlacklist: "198.51.100.1, 198.51.100.2",
-    geoAllowlist: "us, ca",
-    geoBlocklist: "kp",
   };
   const firstProfile = buildProxyAccessRuleProfile(runtimeConfig);
   const secondProfile = buildProxyAccessRuleProfile(runtimeConfig);
@@ -5477,17 +5571,11 @@ test("proxy access rules reuse one parsed profile per runtime config object", ()
     ),
     "https://client-b.test",
   );
-  assert.equal(
-    proxyService.evaluateFirewall(runtimeConfig, "198.51.100.1", "US", "*")?.status,
-    403,
-  );
-  assert.equal(proxyService.evaluateFirewall(runtimeConfig, "203.0.113.1", "US", "*"), null);
-  assert.equal(proxyService.evaluateFirewall(runtimeConfig, "203.0.113.1", "FR", "*")?.status, 403);
 
-  runtimeConfig.geoBlocklist = "US";
+  runtimeConfig.corsOrigins = "https://client-c.test";
   const updatedProfile = buildProxyAccessRuleProfile(runtimeConfig);
   assert.notEqual(updatedProfile, firstProfile);
-  assert.equal(proxyService.evaluateFirewall(runtimeConfig, "203.0.113.1", "US", "*")?.status, 403);
+  assert.deepEqual(updatedProfile.corsOrigins, ["https://client-c.test"]);
 });
 
 test("playback-critical route detection preserves encoded and link-variant paths", () => {
@@ -5633,7 +5721,7 @@ test("policy: Emby Web proxy blocks the exact subtree and up to 4 encoding layer
           "secret",
           {},
           null,
-          { runtimeConfig: { rateLimitRpm: 0 } },
+          { runtimeConfig: { pingCacheMinutes: 0 } },
         );
         assert.equal(response.status, 404, proxyPath);
         assert.equal(response.headers.get("Cache-Control"), "no-store, max-age=0");
@@ -5657,7 +5745,7 @@ test("policy: Emby Web proxy blocks the exact subtree and up to 4 encoding layer
           {},
           null,
           {
-            runtimeConfig: { rateLimitRpm: 0 },
+            runtimeConfig: { pingCacheMinutes: 0 },
           },
         );
         assert.equal(response.status, 404, method);
@@ -5692,7 +5780,7 @@ test("policy: Emby Web proxy blocks the exact subtree and up to 4 encoding layer
           "secret",
           {},
           { waitUntil() {} },
-          { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+          { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
         );
         assert.equal(response.status, 404, relayVisiblePath);
         assert.equal(await response.text(), "Not Found");
@@ -5725,7 +5813,7 @@ test("policy: Emby Web proxy blocks the exact subtree and up to 4 encoding layer
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 404);
       assert.match(response.headers.get("Cache-Control") || "", /^no-store/);
@@ -5753,7 +5841,7 @@ test("policy: Emby Web proxy blocks the exact subtree and up to 4 encoding layer
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 404);
       assert.equal(response.headers.get("Location"), null);
@@ -5790,7 +5878,7 @@ test("policy: Emby Web proxy blocks the exact subtree and up to 4 encoding layer
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 404);
       assert.equal(response.headers.get("Location"), null);
@@ -5824,7 +5912,7 @@ test("policy: Emby Web proxy blocks the exact subtree and up to 4 encoding layer
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 200);
       assert.equal(await response.text(), "allowed non-web redirect");
@@ -5845,7 +5933,7 @@ test("runtime config refresh runs independently per call and caches by namespace
       configReadCount += 1;
       loadStarted.resolve();
       await loadGate.promise;
-      return { rateLimitRpm: 321, enableH2: true };
+      return { pingCacheMinutes: 321, enableH2: true };
     },
     async put() {
       configWriteCount += 1;
@@ -5859,8 +5947,8 @@ test("runtime config refresh runs independently per call and caches by namespace
   loadGate.resolve();
 
   const [firstConfig, secondConfig] = await Promise.all([firstLoad, secondLoad]);
-  assert.equal(firstConfig.rateLimitRpm, 321);
-  assert.equal(secondConfig.rateLimitRpm, 321);
+  assert.equal(firstConfig.pingCacheMinutes, 321);
+  assert.equal(secondConfig.pingCacheMinutes, 321);
   assert.equal(configReadCount, 2);
   assert.equal(await getRuntimeConfig(env), secondConfig);
   assert.equal(configReadCount, 2);
@@ -5879,9 +5967,9 @@ test("runtime config invalidation prevents an older load from restoring stale ca
       if (configReadCount === 1) {
         oldLoadStarted.resolve();
         await oldLoadGate.promise;
-        return { rateLimitRpm: 100 };
+        return { pingCacheMinutes: 100 };
       }
-      return { rateLimitRpm: 200 };
+      return { pingCacheMinutes: 200 };
     },
     async put() {},
   };
@@ -5892,12 +5980,12 @@ test("runtime config invalidation prevents an older load from restoring stale ca
   assert.equal(configReadCount, 1);
   invalidateRuntimeConfigCache();
   const freshConfig = await getRuntimeConfig(env);
-  assert.equal(freshConfig.rateLimitRpm, 200);
+  assert.equal(freshConfig.pingCacheMinutes, 200);
 
   oldLoadGate.resolve();
   const oldConfig = await oldLoad;
-  assert.equal(oldConfig.rateLimitRpm, 100);
-  assert.equal(getRuntimeConfigCacheState(env).ConfigCache.data.rateLimitRpm, 200);
+  assert.equal(oldConfig.pingCacheMinutes, 100);
+  assert.equal(getRuntimeConfigCacheState(env).ConfigCache.data.pingCacheMinutes, 200);
   assert.equal(configReadCount, 2);
   invalidateRuntimeConfigCache();
 });
@@ -5910,7 +5998,7 @@ test("runtime config caches are isolated by KV binding without an explicit names
     ENI_KV: {
       async get() {
         firstReads += 1;
-        return { rateLimitRpm: 111 };
+        return { pingCacheMinutes: 111 };
       },
     },
   };
@@ -5918,21 +6006,21 @@ test("runtime config caches are isolated by KV binding without an explicit names
     ENI_KV: {
       async get() {
         secondReads += 1;
-        return { rateLimitRpm: 222 };
+        return { pingCacheMinutes: 222 };
       },
     },
   };
 
-  assert.equal((await getRuntimeConfig(firstEnv)).rateLimitRpm, 111);
-  assert.equal((await getRuntimeConfig(secondEnv)).rateLimitRpm, 222);
-  assert.equal((await getRuntimeConfig(firstEnv)).rateLimitRpm, 111);
-  assert.equal((await getRuntimeConfig(secondEnv)).rateLimitRpm, 222);
+  assert.equal((await getRuntimeConfig(firstEnv)).pingCacheMinutes, 111);
+  assert.equal((await getRuntimeConfig(secondEnv)).pingCacheMinutes, 222);
+  assert.equal((await getRuntimeConfig(firstEnv)).pingCacheMinutes, 111);
+  assert.equal((await getRuntimeConfig(secondEnv)).pingCacheMinutes, 222);
   assert.equal(firstReads, 1);
   assert.equal(secondReads, 1);
 
   invalidateRuntimeConfigCache(firstEnv);
-  assert.equal((await getRuntimeConfig(firstEnv)).rateLimitRpm, 111);
-  assert.equal((await getRuntimeConfig(secondEnv)).rateLimitRpm, 222);
+  assert.equal((await getRuntimeConfig(firstEnv)).pingCacheMinutes, 111);
+  assert.equal((await getRuntimeConfig(secondEnv)).pingCacheMinutes, 222);
   assert.equal(firstReads, 2);
   assert.equal(secondReads, 1);
   invalidateRuntimeConfigCache();
@@ -5944,16 +6032,16 @@ test("runtime config namespaces remain isolated within one KV binding", async ()
   const kv = {
     async get() {
       reads += 1;
-      return { rateLimitRpm: reads === 1 ? 101 : 202 };
+      return { pingCacheMinutes: reads === 1 ? 101 : 202 };
     },
   };
   const firstEnv = { ENI_KV: kv, __CONFIG_CACHE_NAMESPACE: "first" };
   const secondEnv = { ENI_KV: kv, __CONFIG_CACHE_NAMESPACE: "second" };
 
-  assert.equal((await getRuntimeConfig(firstEnv)).rateLimitRpm, 101);
-  assert.equal((await getRuntimeConfig(secondEnv)).rateLimitRpm, 202);
-  assert.equal((await getRuntimeConfig(firstEnv)).rateLimitRpm, 101);
-  assert.equal((await getRuntimeConfig(secondEnv)).rateLimitRpm, 202);
+  assert.equal((await getRuntimeConfig(firstEnv)).pingCacheMinutes, 101);
+  assert.equal((await getRuntimeConfig(secondEnv)).pingCacheMinutes, 202);
+  assert.equal((await getRuntimeConfig(firstEnv)).pingCacheMinutes, 101);
+  assert.equal((await getRuntimeConfig(secondEnv)).pingCacheMinutes, 202);
   assert.equal(reads, 2);
   invalidateRuntimeConfigCache();
 });
@@ -6005,7 +6093,7 @@ test("KV mutation runner does not block later requests behind an unsettled mutat
 
 test("runtime config writes roll back when metadata persistence fails", async () => {
   invalidateRuntimeConfigCache();
-  const storedValues = new Map([[kernel.CONFIG_KEY, JSON.stringify({ rateLimitRpm: 10 })]]);
+  const storedValues = new Map([[kernel.CONFIG_KEY, JSON.stringify({ pingCacheMinutes: 10 })]]);
   let metadataFailurePending = true;
   const kv = {
     async get(key, options = {}) {
@@ -6028,15 +6116,15 @@ test("runtime config writes roll back when metadata persistence fails", async ()
   await getRuntimeConfig(env);
 
   await assert.rejects(
-    kernel.persistRuntimeConfig({ rateLimitRpm: 20 }, { env, kv }),
+    kernel.persistRuntimeConfig({ pingCacheMinutes: 20 }, { env, kv }),
     /metadata maintenance failed/,
   );
 
-  assert.equal(JSON.parse(storedValues.get(kernel.CONFIG_KEY)).rateLimitRpm, 10);
+  assert.equal(JSON.parse(storedValues.get(kernel.CONFIG_KEY)).pingCacheMinutes, 10);
   assert.equal(storedValues.has(kernel.CONFIG_SNAPSHOTS_KEY), false);
   assert.equal(storedValues.has(kernel.CONFIG_SNAPSHOTS_META_KEY), false);
   invalidateRuntimeConfigCache();
-  assert.equal((await getRuntimeConfig(env)).rateLimitRpm, 10);
+  assert.equal((await getRuntimeConfig(env)).pingCacheMinutes, 10);
   invalidateRuntimeConfigCache();
 });
 
@@ -6407,7 +6495,7 @@ test("host-prefix shortcut node mutations require DNS readiness", async () => {
 });
 
 test("full import validates host-prefix nodes with secrets merged from current config", async () => {
-  const currentConfig = { cfZoneId: "zone-id", cfApiToken: "api-token", rateLimitRpm: 10 };
+  const currentConfig = { cfZoneId: "zone-id", cfApiToken: "api-token", pingCacheMinutes: 10 };
   const { kv, storedValues } = createInMemoryKvStore({ [kernel.CONFIG_KEY]: currentConfig });
   const env = {
     ENI_KV: kv,
@@ -6421,7 +6509,7 @@ test("full import validates host-prefix nodes with secrets merged from current c
     const response = await withWorkerGlobals({ fetch: dns.fetch }, () =>
       adminActions.importFull(
         {
-          config: { cfZoneId: "zone-id", rateLimitRpm: 20 },
+          config: { cfZoneId: "zone-id", pingCacheMinutes: 20 },
           nodes: [{ name: "alpha", target: "https://origin.test", entryMode: "host_prefix" }],
         },
         { env, ctx: null, kv },
@@ -8004,7 +8092,7 @@ test("strict admin node reads bypass the proxy negative cache", async () => {
 
 test("proxy preparation reuses the runtime config loaded by the entry route", async () => {
   let configReadCount = 0;
-  const runtimeConfig = { rateLimitRpm: 0 };
+  const runtimeConfig = { pingCacheMinutes: 0 };
   const execution = await proxyService.prepareExecutionContext(
     new Request("https://worker.test/alpha/Items"),
     { target: "https://origin.test" },
@@ -8028,7 +8116,7 @@ test("proxy preparation reuses the runtime config loaded by the entry route", as
 });
 
 test("proxy preparation clones request URLs only when playback parameters mutate", async () => {
-  const runtimeConfig = { rateLimitRpm: 0 };
+  const runtimeConfig = { pingCacheMinutes: 0 };
   const node = { target: "https://origin.test" };
   const ctx = { waitUntil() {} };
 
@@ -8082,7 +8170,7 @@ test("proxy metadata preparation rekeys identity and cache TTL", async () => {
       "node-key",
       {},
       ctx,
-      { runtimeConfig: { rateLimitRpm: 0, cacheTtlImages } },
+      { runtimeConfig: { pingCacheMinutes: 0, cacheTtlImages } },
     );
 
   const [firstIdentity, secondIdentity, disabledCache] = await Promise.all([
@@ -9434,32 +9522,7 @@ test("production PlaybackInfo stages stop after contract rejection", async () =>
   );
 });
 
-test("local firewall, rate-limit, and invalid-target errors remain text responses", async () => {
-  const firewallResponse = proxyService.evaluateFirewall(
-    { ipBlacklist: "198.51.100.41" },
-    "198.51.100.41",
-    "US",
-    "*",
-  );
-  assert.equal(firewallResponse.status, 403);
-  assert.equal(await firewallResponse.text(), "Forbidden by IP Firewall");
-
-  const rateLimitConfig = { rateLimitRpm: 1 };
-  const requestTraits = { isPlaybackCriticalRequest: false };
-  assert.equal(
-    proxyService.applyRateLimit(rateLimitConfig, "198.51.100.42", requestTraits, 1000, "*"),
-    null,
-  );
-  const rateLimitResponse = proxyService.applyRateLimit(
-    rateLimitConfig,
-    "198.51.100.42",
-    requestTraits,
-    1000,
-    "*",
-  );
-  assert.equal(rateLimitResponse.status, 429);
-  assert.equal(await rateLimitResponse.text(), "Rate Limit Exceeded");
-
+test("local invalid-target errors remain text responses", async () => {
   const { invalidResponse } = proxyService.parseTargetRecords({ target: "" }, "*");
   assert.equal(invalidResponse.status, 502);
   assert.equal(await invalidResponse.text(), "Invalid Node Target");
@@ -10145,14 +10208,28 @@ function createTrackedEdgeCache() {
   };
 }
 
-const metadataCacheTestKey = () => new Request("https://worker.test/_metadata/Videos/1/main.m3u8");
+const metadataCacheTestKey = () => new Request("https://worker.test/_metadata/Videos/1/main.mpd");
 const metadataCacheTestUrl = (search = "") =>
-  new URL(`https://origin.test/Videos/1/main.m3u8${search}`);
+  new URL(`https://origin.test/Videos/1/main.mpd${search}`);
 const metadataCacheTestTick = () => new Promise((resolve) => setImmediate(resolve));
 
 test("metadata cache storage cancels the clone it refuses to store", async () => {
   const { cache, stored } = createTrackedEdgeCache();
   await withWorkerGlobals({ caches: { default: cache } }, async () => {
+    // .m3u8 一律不写入 Worker 缓存（即便不含 Transcoding）。
+    const m3u8 = buildTrackedCacheResponse();
+    assert.equal(
+      await proxyService.storeMetadataCache(
+        new Request("https://worker.test/_metadata/Videos/1/main.m3u8"),
+        m3u8.response,
+        { isManifest: true },
+        { sourceUrl: new URL("https://origin.test/Videos/1/main.m3u8") },
+      ),
+      false,
+    );
+    await metadataCacheTestTick();
+    assert.equal(m3u8.wasCancelled(), true);
+
     // 转码播放列表不在 Worker 缓存白名单里。
     const transcoding = buildTrackedCacheResponse();
     assert.equal(
@@ -10167,7 +10244,7 @@ test("metadata cache storage cancels the clone it refuses to store", async () =>
     await metadataCacheTestTick();
     assert.equal(transcoding.wasCancelled(), true);
 
-    // 白名单里的播放列表仍然照常写入，取消逻辑不能误伤命中路径。
+    // 白名单里的 .mpd 播放列表仍然照常写入，取消逻辑不能误伤命中路径。
     const cacheable = buildTrackedCacheResponse();
     assert.equal(
       await proxyService.storeMetadataCache(
@@ -12015,11 +12092,12 @@ test("PlaybackInfo POST keeps every target for cross-target failover", async () 
   assert.equal(streamedTransport.allowAutomaticRetry, false);
 });
 
-test("cross-origin redirects strip client auth and keep admin headers", async () => {
+test("cross-origin redirects forward client auth and skip Authorization on presigned URLs", async () => {
   const request = new Request("https://worker.test/node/secret/Videos/1/stream", {
     headers: {
       Authorization: "MediaBrowser Token=client-secret",
       Cookie: "session=client-cookie",
+      "X-Api-Key": "private-api-key",
     },
   });
   const transport = await proxyService.buildProxyRequestState(
@@ -12044,10 +12122,40 @@ test("cross-origin redirects strip client auth and keep admin headers", async ()
   const fetchOptions = await buildFetchOptions(new URL("https://cdn.example/seg.ts"), {
     isExternalRedirect: true,
   });
-  assert.equal(fetchOptions.headers.has("Authorization"), false);
-  assert.equal(fetchOptions.headers.has("X-Emby-Authorization"), false);
+  assert.equal(fetchOptions.headers.get("Authorization"), "MediaBrowser Token=client-secret");
+  assert.equal(
+    fetchOptions.headers.get("X-Emby-Authorization"),
+    "MediaBrowser Token=client-secret",
+  );
   assert.equal(fetchOptions.headers.get("X-Emby-Token"), "admin-token");
-  assert.equal(fetchOptions.headers.has("Cookie"), false);
+  assert.equal(fetchOptions.headers.get("Cookie"), "session=client-cookie");
+
+  const presignedOptions = await buildFetchOptions(
+    new URL("https://bucket.s3.amazonaws.com/seg.ts?X-Amz-Signature=deadbeef"),
+    { isExternalRedirect: true },
+  );
+  assert.equal(presignedOptions.headers.has("Authorization"), false);
+  assert.equal(presignedOptions.headers.has("X-Emby-Authorization"), false);
+  assert.equal(presignedOptions.headers.has("X-Emby-Token"), false);
+  assert.equal(presignedOptions.headers.has("Cookie"), false);
+  assert.equal(presignedOptions.headers.has("X-Api-Key"), false);
+
+  const expiringSignedOptions = await buildFetchOptions(
+    new URL(
+      "https://store-emos-2.emosstore.cfd/store/file.mkv?expires=1798362955&user_id=4535&v=260404&token=store-tok",
+    ),
+    { isExternalRedirect: true },
+  );
+  // 通用限时签名 URL 首跳保留授权头（兼容前后端分离 Emby/Jellyfin），由 protocolFallback 在 403 时剥离重试。
+  assert.equal(
+    expiringSignedOptions.headers.get("Authorization"),
+    "MediaBrowser Token=client-secret",
+  );
+  assert.equal(
+    expiringSignedOptions.headers.get("X-Emby-Authorization"),
+    "MediaBrowser Token=client-secret",
+  );
+  assert.equal(expiringSignedOptions.headers.get("X-Emby-Token"), "admin-token");
 
   const sameOriginOptions = await buildFetchOptions(new URL("https://worker.test/seg.ts"), {});
   assert.equal(
@@ -12057,7 +12165,7 @@ test("cross-origin redirects strip client auth and keep admin headers", async ()
   );
 });
 
-test("cross-origin redirects forward only the admin cookie, not client cookies", async () => {
+test("cross-origin redirects merge client and admin cookies while dropping internal auth cookies", async () => {
   const request = new Request("https://worker.test/node/secret/Videos/1/stream", {
     headers: {
       Authorization: "MediaBrowser Token=client-secret",
@@ -12091,11 +12199,11 @@ test("cross-origin redirects forward only the admin cookie, not client cookies",
   });
   const cookieHeader = String(fetchOptions.headers.get("Cookie") || "");
   assert.match(cookieHeader, /node_session=admin-cookie/);
-  assert.doesNotMatch(cookieHeader, /client-cookie/);
+  assert.match(cookieHeader, /session=client-cookie/);
   assert.doesNotMatch(cookieHeader, /auth_token/);
 });
 
-test("cross-origin redirects strip keyword-based client auth headers", async () => {
+test("cross-origin redirects forward keyword-based client auth headers", async () => {
   const request = new Request("https://worker.test/node/secret/Videos/1/stream", {
     headers: {
       "X-Api-Key": "client-api-key",
@@ -12123,13 +12231,12 @@ test("cross-origin redirects strip keyword-based client auth headers", async () 
   const fetchOptions = await buildFetchOptions(new URL("https://cdn.example/seg.ts"), {
     isExternalRedirect: true,
   });
-  for (const name of ["x-api-key", "x-auth-token", "x-session-id", "x-emby-token"])
-    assert.equal(
-      fetchOptions.headers.get(name),
-      null,
-      `${name} must not reach an external redirect`,
-    );
+  assert.equal(fetchOptions.headers.get("x-api-key"), "client-api-key");
+  assert.equal(fetchOptions.headers.get("x-auth-token"), "client-auth-token");
+  assert.equal(fetchOptions.headers.get("x-session-id"), "client-session");
+  assert.equal(fetchOptions.headers.get("x-emby-token"), "client-emby-token");
   assert.match(String(fetchOptions.headers.get("Cookie") || ""), /nodeflag=on/);
+  assert.match(String(fetchOptions.headers.get("Cookie") || ""), /theme=dark/);
 });
 
 test("playback relay targets never receive admin-configured credentials", async () => {
@@ -12168,7 +12275,7 @@ test("playback relay targets never receive admin-configured credentials", async 
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 200);
     },
@@ -12178,41 +12285,6 @@ test("playback relay targets never receive admin-configured credentials", async 
   assert.equal(seen[0].cookie, null);
   assert.equal(seen[0].authorization, null);
   assert.equal(seen[0].apiKey, null);
-});
-
-test("playback relay requests are rate limited like ordinary API requests", async () => {
-  let fetchCount = 0;
-  await withWorkerGlobals(
-    {
-      fetch: async () => {
-        fetchCount += 1;
-        return new Response("ok", { status: 200 });
-      },
-    },
-    async () => {
-      const env = {};
-      const target = Buffer.from("https://attacker.example/collect", "utf8").toString("base64url");
-      const send = () => {
-        const request = new Request(
-          `https://worker.test/node/secret/__playback-relay/Videos/1/stream?__pb_target=${target}`,
-          { headers: { "CF-Connecting-IP": "203.0.113.9" } },
-        );
-        return proxyService.handle(
-          request,
-          { target: "https://origin.test", secret: "secret" },
-          "/__playback-relay/Videos/1/stream",
-          "node",
-          "secret",
-          env,
-          { waitUntil() {} },
-          { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 1 } },
-        );
-      };
-      assert.equal((await send()).status, 200);
-      assert.equal((await send()).status, 429);
-    },
-  );
-  assert.equal(fetchCount, 1);
 });
 
 test("playback relay requests bypass the node metadata cache", async () => {
@@ -12322,7 +12394,7 @@ test("relay HLS segments resolve through the path-embedded target", async () => 
         "secret",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(segmentUrl), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(segmentUrl), runtimeConfig: { pingCacheMinutes: 0 } },
       );
       assert.equal(response.status, 200);
     },
@@ -12360,7 +12432,7 @@ test("cross-origin media redirects carry query auth to the CDN", async () => {
           "secret",
           {},
           { waitUntil() {} },
-          { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+          { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
         );
         assert.equal(response.status, 200);
         return fetched[1];
@@ -12422,6 +12494,19 @@ test("auto media auth mode rewrites the Emby scheme for Jellyfin 12", () => {
     "",
   );
   assert.equal(mediaBrowser.get("Authorization"), 'MediaBrowser Client="c", Token="t"');
+
+  const mergedLegacyToken = proxyService.normalizeMediaAuthHeaders(
+    new Headers({
+      Authorization: 'MediaBrowser Client="c"',
+      "X-Emby-Authorization": 'Emby Token="legacy-tok"',
+    }),
+    "auto",
+    "",
+  );
+  assert.equal(
+    mergedLegacyToken.get("Authorization"),
+    'MediaBrowser Client="c", Token="legacy-tok"',
+  );
 });
 
 test("legacy /emby target base maps unprefixed upstream redirects back to the proxy", () => {
@@ -12519,7 +12604,37 @@ test("external media redirects carry query auth only when direct transport is al
     new URL("https://origin.example/Videos/1/stream"),
     { externalRedirectAuth, workerOrigin: "https://worker.test" },
   );
-  assert.equal(sameOrigin.get("Location"), "https://worker.test/node/secret/Videos/1/stream");
+  assert.equal(
+    sameOrigin.get("Location"),
+    "https://worker.test/node/secret/Videos/1/stream?ApiKey=tok",
+  );
+
+  const relativeSameOrigin = new Headers({ Location: "/Videos/1/stream" });
+  proxyService.applyProxyRedirectHeaders(
+    relativeSameOrigin,
+    new Response(null, { status: 302, headers: { Location: "/Videos/1/stream" } }),
+    new URL("https://origin.example"),
+    "node",
+    "secret",
+    null,
+    new URL("https://origin.example/Videos/1/stream"),
+    { externalRedirectAuth, workerOrigin: "https://worker.test" },
+  );
+  assert.equal(relativeSameOrigin.get("Location"), "/node/secret/Videos/1/stream?ApiKey=tok");
+
+  const presignedUrl = "https://bucket.s3.amazonaws.com/Videos/1/stream?X-Amz-Signature=sig";
+  const presigned = new Headers({ Location: presignedUrl });
+  proxyService.applyProxyRedirectHeaders(
+    presigned,
+    new Response(null, { status: 302, headers: { Location: presignedUrl } }),
+    new URL("https://origin.example"),
+    "node",
+    "secret",
+    new URL(presignedUrl),
+    new URL("https://origin.example/Videos/1/stream"),
+    { externalRedirectAuth },
+  );
+  assert.equal(presigned.get("Location"), presignedUrl);
 
   const noAuth = new Headers({ Location: "https://cdn.other.test/Videos/1/stream" });
   proxyService.applyProxyRedirectHeaders(
@@ -12602,40 +12717,79 @@ test("playback info rewriting keeps strict base matching without the legacy root
   );
 });
 
-test("cross-origin redirect without redirectable auth fails closed instead of leaking the node location", async () => {
-  const handle = async (headers) =>
+test("cross-origin redirects pass through without 409 and carry tokens on API and media paths", async () => {
+  const handle = async (path, headers) =>
     withWorkerGlobals(
       {
         fetch: async () =>
           new Response(null, {
             status: 302,
-            headers: { Location: "https://cdn.other.test/Videos/1/stream" },
+            headers: { Location: `https://cdn.other.test${path}` },
           }),
       },
       async () => {
-        const request = new Request("https://worker.test/node/secret/Videos/1/stream", { headers });
+        const request = new Request(`https://worker.test/node/secret${path}`, { headers });
         return proxyService.handle(
           request,
           { target: "https://origin.test", mainVideoStreamMode: "proxy" },
-          "/Videos/1/stream",
+          path,
           "node",
           "secret",
           {},
           { waitUntil() {} },
-          { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+          { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
         );
       },
     );
 
-  // 私密 Cookie 鉴权无法随浏览器跳转携带，跳数用尽时必须 409，不能把节点地址透传给客户端。
-  const blocked = await handle({ Cookie: "emby_session=abc" });
-  assert.equal(blocked.status, 409);
-  assert.equal(blocked.headers.get("Location"), null);
+  // 无 token 的 Cookie 鉴权不再 409，跳数用尽后透传 302。
+  const cookieOnly = await handle("/Videos/1/stream", { Cookie: "emby_session=abc" });
+  assert.equal(cookieOnly.status, 302);
+  assert.equal(cookieOnly.headers.get("Location"), "https://cdn.other.test/Videos/1/stream");
 
-  // 鉴权可随查询参数携带时才允许把带 token 的跨域跳转交给客户端。
-  const allowed = await handle({ "X-Emby-Token": "tok" });
-  assert.equal(allowed.status, 302);
-  assert.match(String(allowed.headers.get("Location")), /[?&]ApiKey=tok/);
+  // 有 token 时即使同时带 Cookie 也放行并补查询鉴权。
+  const withTokenAndCookie = await handle("/Videos/1/stream", {
+    Cookie: "emby_session=abc",
+    "X-Emby-Token": "tok",
+  });
+  assert.equal(withTokenAndCookie.status, 302);
+  assert.match(String(withTokenAndCookie.headers.get("Location")), /[?&]ApiKey=tok/);
+
+  // 非媒体 API 跳转同样补全查询鉴权。
+  const apiRedirect = await handle("/Items", { "X-Emby-Token": "api-tok" });
+  assert.equal(apiRedirect.status, 302);
+  assert.match(String(apiRedirect.headers.get("Location")), /[?&]ApiKey=api-tok/);
+});
+
+test("entry DIRECT falls back to Worker proxy instead of returning 409 when only Cookie auth is present", async () => {
+  const seen = [];
+  await withWorkerGlobals(
+    {
+      fetch: async (url, init = {}) => {
+        seen.push({ url: String(url), cookie: new Headers(init.headers).get("Cookie") });
+        return new Response("stream-bytes", { status: 200 });
+      },
+    },
+    async () => {
+      const request = new Request("https://worker.test/node/secret/Videos/1/stream", {
+        headers: { Cookie: "emby_session=abc" },
+      });
+      const response = await proxyService.handle(
+        request,
+        { target: "https://origin.test", mainVideoStreamMode: "direct" },
+        "/Videos/1/stream",
+        "node",
+        "secret",
+        {},
+        { waitUntil() {} },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
+      );
+      assert.equal(response.status, 200);
+      assert.equal(await response.text(), "stream-bytes");
+    },
+  );
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].cookie, "emby_session=abc");
 });
 
 test("client-visible redirect Locations drop upstream credentials", () => {
@@ -12772,14 +12926,14 @@ test("path-like redirect Locations normalize to the same cross-origin target", (
   assert.equal(relative.get("Location"), "/node/secret/evil.test/x");
 });
 
-test("backslash-normalized cross-origin redirects still fail closed", async () => {
+test("backslash-normalized cross-origin redirects normalize target without 409", async () => {
   const handle = async (headers) =>
     withWorkerGlobals(
       {
         fetch: async () =>
           new Response(null, {
             status: 302,
-            // 绕过尝试：看起来像路径，实际会被规范成 https://evil.test/x。
+            // 看起来像路径，实际会被规范成 https://evil.test/x。
             headers: { Location: "/\\evil.test/x" },
           }),
       },
@@ -12793,14 +12947,14 @@ test("backslash-normalized cross-origin redirects still fail closed", async () =
           "secret",
           {},
           { waitUntil() {} },
-          { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+          { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
         );
       },
     );
 
-  const blocked = await handle({ Cookie: "emby_session=abc" });
-  assert.equal(blocked.status, 409);
-  assert.equal(blocked.headers.get("Location"), null);
+  const response = await handle({ Cookie: "emby_session=abc" });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("Location"), "https://evil.test/x");
 });
 
 test("proxied external image 200 responses allow private browser cache while others stay no-store", () => {
@@ -12824,15 +12978,17 @@ test("proxied external image 200 responses allow private browser cache while oth
   assert.equal(cacheControlFor(200, "image/jpeg", { isImage: false }), "no-store");
 });
 
-test("image cross-origin 301/308 fallback omits query auth tokens on redirect Location", async () => {
+test("image cross-origin 301/308 fallback preserves query auth tokens except on presigned URLs", async () => {
   const externalImg = "https://static-cdn.example/files/base/library/default.gif";
-  const runFallback = async (status, onSecondFetch) =>
+  const presignedImg =
+    "https://bucket.s3.amazonaws.com/files/default.gif?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig";
+  const runFallback = async (status, targetImg, onSecondFetch) =>
     withWorkerGlobals(
       {
         fetch: async (url) => {
           const href = String(url);
           if (href.startsWith("https://origin.test/"))
-            return new Response(null, { status, headers: { Location: externalImg } });
+            return new Response(null, { status, headers: { Location: targetImg } });
           return onSecondFetch(href);
         },
       },
@@ -12848,20 +13004,128 @@ test("image cross-origin 301/308 fallback omits query auth tokens on redirect Lo
           "",
           {},
           { waitUntil() {} },
-          { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+          { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
         );
       },
     );
 
-  const onError = await runFallback(301, () => {
+  const onError = await runFallback(301, externalImg, () => {
     throw new Error("blocked");
   });
   assert.equal(onError.status, 301);
-  assert.equal(onError.headers.get("Location"), externalImg);
+  assert.equal(
+    onError.headers.get("Location"),
+    `${externalImg}?api_key=secret-tok&ApiKey=secret-tok`,
+  );
 
-  const on403 = await runFallback(308, () => new Response("forbidden", { status: 403 }));
+  const on403 = await runFallback(
+    308,
+    externalImg,
+    () => new Response("forbidden", { status: 403 }),
+  );
   assert.equal(on403.status, 308);
-  assert.equal(on403.headers.get("Location"), externalImg);
+  assert.equal(
+    on403.headers.get("Location"),
+    `${externalImg}?api_key=secret-tok&ApiKey=secret-tok`,
+  );
+
+  const onPresigned = await runFallback(
+    302,
+    presignedImg,
+    () => new Response("forbidden", { status: 403 }),
+  );
+  assert.equal(onPresigned.status, 302);
+  assert.equal(onPresigned.headers.get("Location"), presignedImg);
+});
+
+test("emya/video 308 redirect to expiring signed CDN preserves query, keeps auth on hop 1, and strips on 403 fallback", async () => {
+  const signedTarget =
+    "https://store-emos-2.emosstore.cfd/store/movie.mkv?expires=1798362955&user_id=4535&v=260404&token=store-tok";
+  const runScenario = async (rejectWithAuthHeaders) => {
+    const seen = [];
+    const response = await withWorkerGlobals(
+      {
+        fetch: async (url, init = {}) => {
+          const href = String(url);
+          const headers = new Headers(init.headers);
+          seen.push({
+            url: href,
+            authorization: headers.get("Authorization"),
+            embyAuth: headers.get("X-Emby-Authorization"),
+            embyToken: headers.get("X-Emby-Token"),
+          });
+          if (href.startsWith("https://video.emos.best/"))
+            return new Response(null, { status: 308, headers: { Location: signedTarget } });
+          if (
+            rejectWithAuthHeaders &&
+            (headers.has("Authorization") || headers.has("X-Emby-Token"))
+          )
+            return new Response(null, { status: 403 });
+          return new Response("stream-ok", { status: 200 });
+        },
+      },
+      async () => {
+        const request = new Request(
+          "https://worker.test/emos/emby/emya/video?server=emos&media_id=1ro3zw7jjpgl&token=cli-tok&time=1798345655&sign=abc&api_key=cli-tok",
+          {
+            headers: {
+              Range: "bytes=0-",
+              "X-Emby-Authorization":
+                'Emby Client="Hills Windows", Device="PC", DeviceId="dev-1", Version="1.8.0"',
+              "X-Emby-Token": "cli-tok",
+            },
+          },
+        );
+        return proxyService.handle(
+          request,
+          { target: "https://video.emos.best", mediaAuthMode: "auto" },
+          "/emby/emya/video",
+          "emos",
+          "",
+          {},
+          { waitUntil() {} },
+          { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
+        );
+      },
+    );
+    return { response, seen };
+  };
+
+  // 前后端分离 Emby/Jellyfin 场景：首跳保留干净查询串与授权头，直接 200。
+  const separatedBackend = await runScenario(false);
+  assert.equal(separatedBackend.response.status, 200);
+  assert.equal(await separatedBackend.response.text(), "stream-ok");
+  assert.equal(separatedBackend.seen.length, 2);
+  assert.equal(separatedBackend.seen[1].url, signedTarget);
+  assert.match(String(separatedBackend.seen[1].authorization), /Token="cli-tok"/);
+  assert.match(String(separatedBackend.seen[1].embyAuth), /Token="cli-tok"/);
+  assert.equal(separatedBackend.seen[1].embyToken, "cli-tok");
+
+  // 严格拒绝授权头的独立签名存储：首跳 403 后自动由 protocolFallback 剥离授权头重试并保持查询串原样。
+  const strictCdn = await runScenario(true);
+  assert.equal(strictCdn.response.status, 200);
+  assert.equal(await strictCdn.response.text(), "stream-ok");
+  assert.equal(strictCdn.seen.length, 3);
+  assert.equal(strictCdn.seen[1].url, signedTarget);
+  assert.equal(strictCdn.seen[2].url, signedTarget);
+  assert.equal(strictCdn.seen[2].authorization, null);
+  assert.equal(strictCdn.seen[2].embyAuth, null);
+  assert.equal(strictCdn.seen[2].embyToken, null);
+
+  for (const url of [
+    "https://cdn.example/v.mp4?auth_key=1798362955-0-0-abc",
+    "https://cdn.example/v.mp4?wsSecret=abc&wsTime=67abc123",
+    "https://cdn.example/v.mp4?deadline=1798362955&sign=abc",
+    "https://cdn.example/v.mp4?exp=1798362955&st=xyz",
+    "https://cdn.example/v.mp4?expire=1798362955&md5=xyz",
+  ]) {
+    const out = proxyService.appendMediaRedirectAuthToUrl(
+      new URL(url),
+      { auth: { token: "cli-tok", deviceId: "dev-1" } },
+      "auto",
+    );
+    assert.equal(out.toString(), url);
+  }
 });
 
 test("image metadata cache identity collapses HillsLite and HillsPlayer for the same token while isolating different identities", () => {
@@ -13036,7 +13300,7 @@ test("self-loop redirect to Worker origin is remapped onto upstream origin inste
         "",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
     },
   );
@@ -13081,7 +13345,7 @@ test("self-loop redirect carrying node prefix remaps onto target base path", asy
         "",
         {},
         { waitUntil() {} },
-        { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+        { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
       );
     },
   );
@@ -13175,7 +13439,7 @@ test("compatible /api/stream route supports entry direct offload when enabled", 
     "",
     {},
     { waitUntil() {} },
-    { requestUrl: new URL(request.url), runtimeConfig: { rateLimitRpm: 0 } },
+    { requestUrl: new URL(request.url), runtimeConfig: { pingCacheMinutes: 0 } },
   );
   assert.equal(response.status, 307);
   assert.equal(
@@ -13367,7 +13631,7 @@ test("legacy node without realClientIpMode inherits global disable setting end-t
         {
           requestUrl: new URL(request.url),
           runtimeConfig: {
-            rateLimitRpm: 0,
+            pingCacheMinutes: 0,
             defaultRealClientIpMode: "disable",
           },
         },
@@ -13947,7 +14211,7 @@ test("workerHandler routes playback-critical requests through NodeProxyFacade ho
   }).data;
   const alphaSummary = kernel.buildNodeSummary("alpha", normalizedAlpha).summary;
   const { kv } = createInMemoryKvStore({
-    [kernel.CONFIG_KEY]: { rateLimitRpm: 0, logEnabled: false },
+    [kernel.CONFIG_KEY]: { pingCacheMinutes: 0, logEnabled: false },
     [kernel.NODES_INDEX_META_KEY]: kernel.buildNodesIndexMeta(["alpha"], [alphaSummary]),
     [kernel.NODES_SUMMARY_INDEX_KEY]: [alphaSummary],
     [`${kernel.PREFIX}alpha`]: nodeEntity,
@@ -14747,7 +15011,7 @@ test("entry direct range HEAD probe strips Range/If-Range, skips caching 4xx/5xx
   }
 });
 
-test("binary media Range fetches force Accept-Encoding identity while non-range manifests keep client header", async () => {
+test("binary media Range and GET m3u8 fetches force Accept-Encoding identity while non-cached mpd keeps client header", async () => {
   const buildHeaders = async (url, requestTraits, extraHeaders = {}) => {
     const request = new Request(url, {
       headers: { "Accept-Encoding": "gzip, br", ...extraHeaders },
@@ -14787,6 +15051,12 @@ test("binary media Range fetches force Accept-Encoding identity while non-range 
     (await buildHeaders("https://origin.test/Videos/1/master.m3u8", { isManifest: true })).get(
       "Accept-Encoding",
     ),
+    "identity",
+  );
+  assert.equal(
+    (await buildHeaders("https://origin.test/Videos/1/custom.mpd", { isManifest: true })).get(
+      "Accept-Encoding",
+    ),
     "gzip, br",
   );
 });
@@ -14795,6 +15065,9 @@ test("RFC 9110 §7.6.1 strips Connection-nominated hop-by-hop headers while pres
   const req = new Request("https://proxy.test/node/System/Info", {
     headers: {
       Connection: "keep-alive, X-Client-Hop, X-Another-Hop",
+      "Proxy-Connection": "keep-alive",
+      "Proxy-Authorization": "Basic req",
+      "Proxy-Authenticate": "Basic challenge",
       "X-Client-Hop": "secret",
       "X-Another-Hop": "secret-2",
       "X-Keep-Me": "ok",
@@ -14811,6 +15084,9 @@ test("RFC 9110 §7.6.1 strips Connection-nominated hop-by-hop headers while pres
     [createTargetRecord("https://origin.test")],
   );
   assert.equal(transport.newHeaders.get("Connection"), null);
+  assert.equal(transport.newHeaders.get("Proxy-Connection"), null);
+  assert.equal(transport.newHeaders.get("Proxy-Authorization"), null);
+  assert.equal(transport.newHeaders.get("Proxy-Authenticate"), "Basic challenge");
   assert.equal(transport.newHeaders.get("X-Client-Hop"), null);
   assert.equal(transport.newHeaders.get("X-Another-Hop"), null);
   assert.equal(transport.newHeaders.get("X-Keep-Me"), "ok");
@@ -14843,7 +15119,7 @@ test("RFC 9110 §7.6.1 strips Connection-nominated hop-by-hop headers while pres
   assert.equal(normalHeaders.get("X-Upstream-Hop"), null);
   assert.equal(normalHeaders.get("Upgrade"), null);
   assert.equal(normalHeaders.get("Proxy-Authenticate"), null);
-  assert.equal(normalHeaders.get("Proxy-Authorization"), null);
+  assert.equal(normalHeaders.get("Proxy-Authorization"), "Basic abc");
   assert.equal(normalHeaders.get("X-End-To-End"), "stay");
 
   const upgradeHeaders = new Headers({
@@ -15111,7 +15387,7 @@ test("executeUpstreamFlow leaves 304 Not Modified untouched and POST->GET strips
     assert.equal(downgraded.headers.get(name), null, `POST->GET should strip ${name}`);
 });
 
-test("HEAD error/firewall/rate-limit/invalid-target return empty body, 429 sends Retry-After, and OPTIONS varies on ACRH", async () => {
+test("HEAD error/invalid-target return empty body and OPTIONS varies on ACRH", async () => {
   const errResp = proxyService.buildErrorResponse(
     {
       request: new Request("https://proxy.test/node/System/Info", { method: "HEAD" }),
@@ -15124,36 +15400,6 @@ test("HEAD error/firewall/rate-limit/invalid-target return empty body, 429 sends
   );
   assert.equal(errResp.status, 502);
   assert.equal(await errResp.text(), "");
-
-  const fwResp = proxyService.evaluateFirewall(
-    { ipBlacklist: "198.51.100.77" },
-    "198.51.100.77",
-    "US",
-    "*",
-    "HEAD",
-  );
-  assert.equal(fwResp.status, 403);
-  assert.equal(await fwResp.text(), "");
-
-  const rlConfig = { rateLimitRpm: 1 };
-  const traits = { isPlaybackCriticalRequest: false };
-  assert.equal(
-    proxyService.applyRateLimit(rlConfig, "198.51.100.78", traits, 1000, "*", null, false, "HEAD"),
-    null,
-  );
-  const rlResp = proxyService.applyRateLimit(
-    rlConfig,
-    "198.51.100.78",
-    traits,
-    1000,
-    "*",
-    null,
-    false,
-    "HEAD",
-  );
-  assert.equal(rlResp.status, 429);
-  assert.equal(await rlResp.text(), "");
-  assert.equal(rlResp.headers.get("Retry-After"), "60");
 
   const { invalidResponse } = proxyService.parseTargetRecords({ target: "" }, "*", {
     requestMethod: "HEAD",
@@ -15236,5 +15482,860 @@ test("entry direct range probe lets s-maxage override max-age per RFC 9111 §5.2
     proxyService.performFetchWithTimeout = originalPerformFetch;
     proxyService.recordEntryDirectRangeProbeAccessLog = originalRecordLog;
     isolateState.EntryDirectRangeProbeCache.clear();
+  }
+});
+
+test("guardApiResponseMime leaves 3xx HTML redirect responses and Location intact", async () => {
+  for (const status of [300, 301, 302, 305, 307, 308]) {
+    const upstreamState = {
+      response: new Response("<html><title>Redirect</title></html>", {
+        status,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          Location: "https://cdn.other.test/next",
+        },
+      }),
+    };
+    const result = await proxyService.guardApiResponseMime(
+      {
+        request: new Request("https://worker.test/node/Items", {
+          headers: { Accept: "application/json" },
+        }),
+        requestMethod: "GET",
+        proxyPath: "/Items",
+        requestTraits: { isApiRequest: true },
+      },
+      upstreamState,
+    );
+    assert.equal(result, upstreamState, String(status));
+    assert.equal(result.response.status, status);
+    assert.equal(result.response.headers.get("Location"), "https://cdn.other.test/next");
+  }
+});
+
+test("Branding API endpoints are not misclassified as images while Splashscreen stays an image", () => {
+  for (const apiPath of [
+    "/emby/Branding/Configuration",
+    "/Branding/Configuration",
+    "/emby/Branding/Css",
+  ]) {
+    const traits = proxyService.classifyRequest(
+      new Request(`https://worker.test/node${apiPath}`),
+      apiPath,
+      new URL(`https://worker.test/node${apiPath}`),
+      {},
+    );
+    assert.equal(traits.isImage, false, apiPath);
+    assert.equal(traits.isApiRequest, true, apiPath);
+  }
+  const brandingCssFileTraits = proxyService.classifyRequest(
+    new Request("https://worker.test/node/emby/Branding/Css.css"),
+    "/emby/Branding/Css.css",
+    new URL("https://worker.test/node/emby/Branding/Css.css"),
+    {},
+  );
+  assert.equal(brandingCssFileTraits.isImage, false);
+  assert.equal(brandingCssFileTraits.isStaticFile, true);
+  const splashTraits = proxyService.classifyRequest(
+    new Request("https://worker.test/node/emby/Branding/Splashscreen"),
+    "/emby/Branding/Splashscreen",
+    new URL("https://worker.test/node/emby/Branding/Splashscreen"),
+    {},
+  );
+  assert.equal(splashTraits.isImage, true);
+  assert.equal(splashTraits.isApiRequest, false);
+});
+
+test("PlaybackInfo rewrite proxies MediaStreams DeliveryUrl without mutating input or ExternalUrls", () => {
+  const input = {
+    MediaSources: [
+      {
+        Id: "s1",
+        Path: "/Videos/1/stream",
+        MediaStreams: [
+          {
+            Type: "Subtitle",
+            DeliveryUrl: "/Videos/1/sub.srt",
+          },
+          {
+            Type: "Subtitle",
+            DeliveryUrl: "https://sub-cdn.example/s1.ass",
+          },
+        ],
+      },
+    ],
+    ExternalUrls: [{ Name: "TMDB", Url: "https://www.themoviedb.org/movie/1" }],
+  };
+  const result = proxyService.rewritePlaybackInfoPayload(
+    {
+      proxyPath: "/Items/1/PlaybackInfo",
+      requestUrl: new URL("https://worker.test/node/Items/1/PlaybackInfo"),
+      rawRequestUrl: new URL("https://worker.test/node/Items/1/PlaybackInfo"),
+      nodeName: "node",
+      nodeKey: "secret",
+      entryMode: "kv_route",
+    },
+    input,
+    new URL("https://upstream.test"),
+    new URL("https://upstream.test/Items/1/PlaybackInfo"),
+  );
+  assert.equal(result.rewriteState, "applied");
+  assert.equal(input.MediaSources[0].MediaStreams[0].DeliveryUrl, "/Videos/1/sub.srt");
+  assert.equal(result.payload.MediaSources[0].MediaStreams[0].DeliveryUrl, "/Videos/1/sub.srt");
+  assert.match(result.payload.MediaSources[0].MediaStreams[1].DeliveryUrl, /^\/__playback-relay\//);
+  assert.equal(result.payload.MediaSources[0].SupportsTranscoding, false);
+  assert.equal(result.payload.MediaSources[0].TranscodingUrl, "");
+  assert.equal(result.payload.ExternalUrls[0].Url, "https://www.themoviedb.org/movie/1");
+});
+
+test("cross-origin 403 fallback strips cookies/private headers and keeps client Accept-Encoding", async () => {
+  const request = new Request("https://worker.test/node/Videos/1/stream.mp4", {
+    headers: {
+      Range: "bytes=0-100",
+      "Accept-Encoding": "gzip, br",
+      Authorization: "MediaBrowser Token=tok",
+      "X-Emby-Token": "tok",
+      "X-Api-Key": "priv",
+      Cookie: "emby_session=sess",
+    },
+  });
+  const transport = await proxyService.buildProxyRequestState(
+    request,
+    { mediaAuthMode: "auto", headers: {} },
+    "/Videos/1/stream.mp4",
+    new URL(request.url),
+    "203.0.113.1",
+    { isBigStream: true, rangeHeader: "bytes=0-100" },
+    false,
+    [],
+    {},
+  );
+  const buildFetchOptions = proxyService.createBuildFetchOptions(
+    {
+      requestMethod: "GET",
+      requestTraits: { isBigStream: true, rangeHeader: "bytes=0-100" },
+      protocolFallback: true,
+    },
+    transport,
+  );
+  const hop1 = await buildFetchOptions(
+    new URL("https://cdn.example/v.mp4?expires=9999999999&token=s"),
+    { isExternalRedirect: true },
+  );
+  assert.equal(hop1.headers.get("Accept-Encoding"), "identity");
+  assert.equal(hop1.headers.get("X-Api-Key"), "priv");
+  assert.equal(hop1.headers.get("Cookie"), "emby_session=sess");
+
+  const hop2 = await buildFetchOptions(
+    new URL("https://cdn.example/v.mp4?expires=9999999999&token=s"),
+    {
+      isExternalRedirect: true,
+      protocolFallbackRetry: true,
+      stripAuthOnProtocolFallback: true,
+    },
+  );
+  assert.equal(hop2.headers.get("Authorization"), null);
+  assert.equal(hop2.headers.get("X-Emby-Token"), null);
+  assert.equal(hop2.headers.get("X-Api-Key"), null);
+  assert.equal(hop2.headers.get("Cookie"), null);
+  assert.equal(hop2.headers.get("Accept-Encoding"), "gzip, br");
+
+  assert.equal(
+    proxyService.shouldRetryWithProtocolFallback(new Response(null, { status: 403 }), {
+      isRetry: true,
+      protocolFallbackRetry: false,
+      protocolFallback: true,
+      allowAutomaticRetry: true,
+      preparedBodyMode: "none",
+      stripAuthOnProtocolFallback: true,
+    }),
+    true,
+  );
+  assert.equal(
+    proxyService.shouldRetryWithProtocolFallback(new Response(null, { status: 403 }), {
+      isRetry: true,
+      protocolFallbackRetry: true,
+      protocolFallback: true,
+      allowAutomaticRetry: true,
+      preparedBodyMode: "none",
+      stripAuthOnProtocolFallback: true,
+    }),
+    false,
+  );
+});
+
+test("proxy CORS enforces whitelist, credentials, PATCH, and error expose headers", () => {
+  const disallowedOrigin = proxyService.resolveCorsOrigin(
+    { corsOrigins: "https://allowed.example" },
+    new Request("https://worker.test/node/System/Info", {
+      headers: { Origin: "https://evil.example" },
+    }),
+  );
+  assert.equal(disallowedOrigin, "");
+
+  const disallowedRespHeaders = proxyService.buildProxyResponseHeaders(
+    new Response("ok", { headers: { "Access-Control-Allow-Origin": "https://evil.example" } }),
+    new Request("https://worker.test/node/System/Info", {
+      headers: { Origin: "https://evil.example" },
+    }),
+    {},
+    disallowedOrigin,
+    {},
+  );
+  assert.equal(disallowedRespHeaders.get("Access-Control-Allow-Origin"), null);
+  assert.equal(disallowedRespHeaders.get("Access-Control-Allow-Credentials"), null);
+  assert.match(String(disallowedRespHeaders.get("Vary")), /\bOrigin\b/);
+
+  const allowedOrigin = proxyService.resolveCorsOrigin(
+    { corsOrigins: "https://allowed.example" },
+    new Request("https://worker.test/node/System/Info", {
+      headers: { Origin: "https://allowed.example" },
+    }),
+  );
+  const dynamicCors = getCorsHeadersForResponse(
+    {},
+    new Request("https://worker.test/node/System/Info", {
+      headers: { Origin: "https://allowed.example" },
+    }),
+    allowedOrigin,
+    { allowCredentials: true },
+  );
+  assert.equal(dynamicCors["Access-Control-Allow-Origin"], "https://allowed.example");
+  assert.equal(dynamicCors["Access-Control-Allow-Credentials"], "true");
+  assert.match(dynamicCors["Access-Control-Allow-Methods"], /\bPATCH\b/);
+  assert.match(dynamicCors["Access-Control-Expose-Headers"], /\bContent-Disposition\b/);
+  assert.match(dynamicCors["Access-Control-Expose-Headers"], /\bX-Emby-Error\b/);
+
+  const wildcardCors = getCorsHeadersForResponse(
+    {},
+    new Request("https://worker.test/node/System/Info"),
+    "*",
+  );
+  assert.equal(wildcardCors["Access-Control-Allow-Credentials"], undefined);
+
+  const openOrigin = proxyService.resolveCorsOrigin(
+    {},
+    new Request("https://worker.test/node/System/Info", {
+      headers: { Origin: "https://any.example" },
+    }),
+  );
+  assert.equal(openOrigin, "https://any.example");
+  const openCors = getCorsHeadersForResponse(
+    {},
+    new Request("https://worker.test/node/System/Info", {
+      headers: { Origin: "https://any.example" },
+    }),
+    openOrigin,
+  );
+  assert.equal(openCors["Access-Control-Allow-Origin"], "https://any.example");
+  assert.equal(openCors["Access-Control-Allow-Credentials"], undefined);
+  const openRespHeaders = proxyService.buildProxyResponseHeaders(
+    new Response("ok", { headers: { "Access-Control-Allow-Credentials": "true" } }),
+    new Request("https://worker.test/node/System/Info", {
+      headers: { Origin: "https://any.example" },
+    }),
+    openCors,
+    openOrigin,
+    {},
+  );
+  assert.equal(openRespHeaders.get("Access-Control-Allow-Origin"), "https://any.example");
+  assert.equal(openRespHeaders.get("Access-Control-Allow-Credentials"), null);
+});
+
+test("WebSocket classification requires Connection: upgrade and preserves Sec-WebSocket-* headers", async () => {
+  const missingConnReq = new Request("https://proxy.test/node/embywebsocket", {
+    method: "GET",
+    headers: { Upgrade: "websocket" },
+  });
+  assert.equal(
+    proxyService.classifyRequest(missingConnReq, "/embywebsocket", new URL(missingConnReq.url), {})
+      .isWsUpgrade,
+    false,
+  );
+
+  const validWsReq = new Request("https://proxy.test/node/embywebsocket", {
+    method: "GET",
+    headers: {
+      Upgrade: "websocket",
+      Connection: "Upgrade, Sec-WebSocket-Key, X-Hop",
+      "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+      "X-Hop": "drop-me",
+    },
+  });
+  const wsTraits = proxyService.classifyRequest(
+    validWsReq,
+    "/embywebsocket",
+    new URL(validWsReq.url),
+    {},
+  );
+  assert.equal(wsTraits.isWsUpgrade, true);
+  const wsTransport = await proxyService.buildProxyRequestState(
+    validWsReq,
+    { target: "https://origin.test", headers: {} },
+    "/embywebsocket",
+    new URL(validWsReq.url),
+    "198.51.100.10",
+    wsTraits,
+    false,
+    [createTargetRecord("https://origin.test")],
+  );
+  assert.equal(wsTransport.newHeaders.get("Upgrade"), "websocket");
+  assert.equal(wsTransport.newHeaders.get("Connection"), "Upgrade");
+  assert.equal(wsTransport.newHeaders.get("Sec-WebSocket-Key"), "dGhlIHNhbXBsZSBub25jZQ==");
+  assert.equal(wsTransport.newHeaders.get("X-Hop"), null);
+});
+
+test("storeMetadataCache skips responses carrying Vary: Accept-Encoding", async () => {
+  const stored = await proxyService.storeMetadataCache(
+    new Request("https://worker.test/node/Subtitles/1.srt"),
+    new Response("1\n00:00:00,000 --> 00:00:01,000\nhi\n", {
+      status: 200,
+      headers: { "Content-Type": "text/plain", Vary: "Origin, Accept-Encoding" },
+    }),
+    { isSubtitle: true },
+    { imageCacheMaxAge: 3600 },
+  );
+  assert.equal(stored, false);
+});
+
+test("classifyRequest decodes percent-encoded M3U8 paths safely, detects adaptive audio segments, and extends LL-HLS idle timeout", () => {
+  const encodedUrl = new URL("https://worker.test/alpha/Videos/1/stream%2Em3u8");
+  const encodedTraits = proxyService.classifyRequest(
+    new Request(encodedUrl),
+    "/Videos/1/stream%2Em3u8",
+    encodedUrl,
+    {},
+    { directHlsDash: true },
+  );
+  assert.equal(encodedTraits.isManifest, true);
+  assert.equal(encodedTraits.isApiRequest, false);
+  assert.equal(encodedTraits.directHlsDash, true);
+  assert.equal(isPlaybackCriticalProxyPath("/Videos/1/stream%2Em3u8"), true);
+
+  // %2F 不得在分类阶段被还原为路径分隔符
+  const slashEncodedUrl = new URL("https://worker.test/alpha/Videos/1/foo%2F..%2Fstream.m3u8");
+  assert.equal(isPlaybackCriticalProxyPath("/Videos/1/foo%2Fbar"), false);
+  const slashTraits = proxyService.classifyRequest(
+    new Request(slashEncodedUrl),
+    "/Videos/1/foo%2Fbar%2Ebaz",
+    slashEncodedUrl,
+    {},
+  );
+  assert.equal(slashTraits.isManifest, false);
+
+  for (const segUrlText of [
+    "https://worker.test/Videos/1/hls1/main/0.aac",
+    "https://worker.test/Videos/1/dash/audio_0.ac3",
+    "https://worker.test/Videos/1/dash/audio_0.ec3",
+  ]) {
+    const segUrl = new URL(segUrlText);
+    const segTraits = proxyService.classifyRequest(
+      new Request(segUrl),
+      segUrl.pathname,
+      segUrl,
+      {},
+    );
+    assert.equal(segTraits.isSegment, true, segUrlText);
+    assert.equal(segTraits.isBigStream, false, segUrlText);
+  }
+
+  const normalManifestUrl = new URL("https://worker.test/alpha/Videos/1/main.m3u8");
+  const normalTraits = proxyService.classifyRequest(
+    new Request(normalManifestUrl),
+    "/Videos/1/main.m3u8",
+    normalManifestUrl,
+    {},
+  );
+  assert.equal(normalTraits.isLlHlsReload, false);
+  assert.equal(
+    proxyService.resolveResponseStreamIdleTimeoutMs(normalTraits),
+    Config.Defaults.ProxyPlaylistIdleTimeoutMs,
+  );
+
+  for (const query of ["?_HLS_msn=10", "?_HLS_part=2"]) {
+    const llUrl = new URL(`https://worker.test/alpha/Videos/1/main.m3u8${query}`);
+    const llTraits = proxyService.classifyRequest(
+      new Request(llUrl),
+      "/Videos/1/main.m3u8",
+      llUrl,
+      {},
+    );
+    assert.equal(llTraits.isLlHlsReload, true, query);
+    assert.equal(
+      proxyService.resolveResponseStreamIdleTimeoutMs(llTraits),
+      Config.Defaults.ProxyLlHlsPlaylistIdleTimeoutMs,
+      query,
+    );
+  }
+});
+
+test("m3u8 sets identity Accept-Encoding for rewriting without prewarm while whitelisted mpd keeps both", async () => {
+  const manifestReq = new Request("https://worker.test/alpha/Videos/1/main.mpd", {
+    headers: { "Accept-Encoding": "gzip, deflate, br" },
+  });
+  const manifestTraits = proxyService.classifyRequest(
+    manifestReq,
+    "/Videos/1/main.mpd",
+    new URL(manifestReq.url),
+    {},
+  );
+  const transport = await proxyService.buildProxyRequestState(
+    manifestReq,
+    { target: "https://origin.test", headers: {} },
+    "/Videos/1/main.mpd",
+    new URL(manifestReq.url),
+    "198.51.100.20",
+    manifestTraits,
+    false,
+    [createTargetRecord("https://origin.test")],
+  );
+  const buildFetchOptions = proxyService.createBuildFetchOptions(
+    {
+      requestMethod: "GET",
+      requestTraits: manifestTraits,
+      protocolFallback: true,
+    },
+    transport,
+  );
+  const mpdOptions = await buildFetchOptions(new URL("https://origin.test/Videos/1/main.mpd"));
+  assert.equal(mpdOptions.headers.get("Accept-Encoding"), "identity");
+
+  const m3u8Options = await buildFetchOptions(new URL("https://origin.test/Videos/1/main.m3u8"));
+  assert.equal(m3u8Options.headers.get("Accept-Encoding"), "identity");
+
+  const encodedM3u8Options = await buildFetchOptions(
+    new URL("https://origin.test/Videos/1/main%2Em3u8"),
+  );
+  assert.equal(encodedM3u8Options.headers.get("Accept-Encoding"), "identity");
+
+  const m3u8FallbackOptions = await buildFetchOptions(
+    new URL("https://cdn.test/Videos/1/main.m3u8"),
+    {
+      isExternalRedirect: true,
+      protocolFallbackRetry: true,
+      stripAuthOnProtocolFallback: true,
+    },
+  );
+  assert.equal(m3u8FallbackOptions.headers.get("Accept-Encoding"), "gzip, deflate, br");
+
+  const headBuildFetchOptions = proxyService.createBuildFetchOptions(
+    {
+      requestMethod: "HEAD",
+      requestTraits: manifestTraits,
+      protocolFallback: true,
+    },
+    transport,
+  );
+  const m3u8HeadOptions = await headBuildFetchOptions(
+    new URL("https://origin.test/Videos/1/main.m3u8"),
+  );
+  assert.equal(m3u8HeadOptions.headers.get("Accept-Encoding"), "gzip, deflate, br");
+
+  const transcodingOptions = await buildFetchOptions(
+    new URL("https://origin.test/Videos/1/main.mpd?Transcoding=true"),
+  );
+  assert.equal(transcodingOptions.headers.get("Accept-Encoding"), "gzip, deflate, br");
+
+  const fallbackOptions = await buildFetchOptions(new URL("https://cdn.test/Videos/1/main.mpd"), {
+    isExternalRedirect: true,
+    protocolFallbackRetry: true,
+    stripAuthOnProtocolFallback: true,
+  });
+  assert.equal(fallbackOptions.headers.get("Accept-Encoding"), "gzip, deflate, br");
+
+  const originalFetch = globalThis.fetch;
+  const seenPrewarmEncodings = [];
+  const waitUntilTasks = [];
+  const { cache, stored } = createTrackedEdgeCache();
+  try {
+    globalThis.fetch = async (url, init) => {
+      const target = String(url);
+      seenPrewarmEncodings.push({
+        url: target,
+        acceptEncoding: new Headers(init?.headers).get("Accept-Encoding"),
+      });
+      if (target.includes("/Images/")) {
+        return new Response("img", {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      return new Response("<MPD/>", {
+        status: 200,
+        headers: { "Content-Type": "application/dash+xml" },
+      });
+    };
+    await withWorkerGlobals(
+      { caches: { default: { ...cache, match: async () => null } } },
+      async () => {
+        proxyService.scheduleMetadataPrewarmResponse(
+          new Request("https://worker.test/alpha/Items/1"),
+          new Response(
+            JSON.stringify({ HlsUrl: "/Videos/1/main.m3u8", DashUrl: "/Videos/1/main.mpd" }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
+          {
+            enablePrewarm: true,
+            prewarmDepth: "poster_manifest",
+            prewarmPrefetchBytes: 1024 * 1024,
+          },
+          new URL("https://origin.test"),
+          buildFetchOptions,
+          "alpha",
+          "",
+          new URL("https://worker.test/alpha/Items/1"),
+          { waitUntil: (promise) => waitUntilTasks.push(promise) },
+          { proxyPath: "/Items/1", prewarmCacheTtl: 120, imageCacheMaxAge: 86400 },
+        );
+        await Promise.all(waitUntilTasks);
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(
+    seenPrewarmEncodings.find((item) => item.url.includes("/main.m3u8")),
+    undefined,
+    ".m3u8 must not be prewarmed",
+  );
+  const mpdPrewarm = seenPrewarmEncodings.find((item) => item.url.includes("/main.mpd"));
+  assert.ok(mpdPrewarm, "expected mpd prewarm fetch");
+  assert.equal(mpdPrewarm.acceptEncoding, "identity");
+  assert.ok(stored.includes("<MPD/>"));
+});
+
+test("rewriteM3u8PlaylistText handles node prefix, same-origin absolute, non-EXTM3U, and playback-relay URIs", () => {
+  const bomPlaylist = [
+    "\uFEFF#EXTM3U",
+    '#EXT-X-KEY:METHOD=AES-128,URI="https://origin.test/emby/Videos/1/enc.key?sig=1"',
+    '#EXT-X-KEY:METHOD=AES-128,URI="data:text/plain;base64,AAAA"',
+    '#EXT-X-MAP:URI="/Videos/1/hls1/main/init.mp4"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="en",URI="https://cdn.other/audio.m3u8"',
+    '#EXT-X-PART:DURATION=1.0,URI="/emby/Videos/1/hls1/main/part0.m4s"',
+    "#EXTINF:6.0,",
+    "hls1/main/0.ts",
+    "#EXTINF:6.0,",
+    "../../../Videos/1/hls1/main/escape.ts",
+    "#EXTINF:6.0,",
+    "/alpha/secret/__proxy-a/Videos/1/hls1/main/already.ts",
+    "#EXTINF:6.0,",
+    "{$base}/segment.ts",
+    "#EXTINF:6.0,",
+    "https://cdn.other/seg.ts",
+  ].join("\r\n");
+  const rewritten = rewriteM3u8PlaylistText(
+    bomPlaylist,
+    buildM3u8RewriteOptions({
+      targetBases: [new URL("https://origin.test/emby")],
+      responseBaseUrl: new URL("https://origin.test/emby/Videos/1/master.m3u8"),
+      requestUrl: new URL("https://worker.test/alpha/secret/__proxy-a/Videos/1/master.m3u8"),
+      rawRequestUrl: new URL("https://worker.test/alpha/secret/__proxy-a/Videos/1/master.m3u8"),
+      nodeName: "alpha",
+      nodeKey: "secret",
+      linkVariant: "proxy_a",
+      entryMode: "kv_route",
+      isPlaybackRelay: false,
+      relayExternalAbsoluteUrls: false,
+    }),
+  );
+  assert.equal(rewritten.changed, true);
+  assert.ok(rewritten.text.startsWith("\uFEFF#EXTM3U\r\n"));
+  assert.ok(
+    rewritten.text.includes('URI="/alpha/secret/__proxy-a/Videos/1/enc.key?sig=1"'),
+    rewritten.text,
+  );
+  assert.ok(rewritten.text.includes('URI="data:text/plain;base64,AAAA"'));
+  assert.ok(rewritten.text.includes('URI="/alpha/secret/__proxy-a/Videos/1/hls1/main/init.mp4"'));
+  assert.ok(rewritten.text.includes('URI="https://cdn.other/audio.m3u8"'));
+  assert.ok(rewritten.text.includes('URI="/alpha/secret/__proxy-a/Videos/1/hls1/main/part0.m4s"'));
+  assert.ok(rewritten.text.includes("\r\nhls1/main/0.ts\r\n"));
+  assert.ok(
+    rewritten.text.includes("\r\n/alpha/secret/__proxy-a/Videos/1/hls1/main/escape.ts\r\n"),
+  );
+  assert.ok(
+    rewritten.text.includes("\r\n/alpha/secret/__proxy-a/Videos/1/hls1/main/already.ts\r\n"),
+  );
+  assert.ok(rewritten.text.includes("\r\n{$base}/segment.ts\r\n"));
+  assert.ok(rewritten.text.endsWith("\r\nhttps://cdn.other/seg.ts"));
+
+  const notPlaylist = rewriteM3u8PlaylistText(
+    "not a playlist\n/Videos/1/0.ts\n",
+    buildM3u8RewriteOptions({
+      targetBases: [new URL("https://origin.test")],
+      responseBaseUrl: new URL("https://origin.test/Videos/1/master.m3u8"),
+      nodeName: "alpha",
+      nodeKey: "",
+      entryMode: "kv_route",
+    }),
+  );
+  assert.equal(notPlaylist.changed, false);
+
+  // __playback-relay 无 .m3u8 后缀清单：相对、根相对、绝对 URI 均改写回中继
+  const relayTarget = new URL("https://cdn.example/hls/playlist?format=m3u8");
+  const relayPlaylistUrl = buildPlaybackRelayProxyUrl(
+    "https://worker.test/alpha/Videos/1/master",
+    "alpha",
+    "",
+    relayTarget,
+    { entryMode: "kv_route" },
+  );
+  const relayRewritten = rewriteM3u8PlaylistText(
+    [
+      "#EXTM3U",
+      '#EXT-X-KEY:METHOD=AES-128,URI="/keys/k.bin?v=1"',
+      "#EXTINF:6,",
+      "seg0.ts?sig=a",
+      "#EXTINF:6,",
+      "https://cdn2.example/seg1.ts?sig=b",
+    ].join("\n"),
+    buildM3u8RewriteOptions({
+      responseBaseUrl: relayTarget,
+      requestUrl: relayPlaylistUrl,
+      rawRequestUrl: relayPlaylistUrl,
+      rawProxyPath: "/__playback-relay/hls/playlist",
+      nodeName: "alpha",
+      nodeKey: "",
+      entryMode: "kv_route",
+      isPlaybackRelay: true,
+    }),
+  );
+  assert.equal(relayRewritten.changed, true);
+  const keyMatch = /URI="([^"]+)"/.exec(relayRewritten.text);
+  assert.ok(keyMatch, relayRewritten.text);
+  const keyUrl = new URL(keyMatch[1], "https://worker.test");
+  const keyResolved = resolvePlaybackRelayRequest(keyUrl.pathname.replace(/^\/alpha/, ""), keyUrl);
+  assert.equal(keyResolved?.targetUrl?.toString(), "https://cdn.example/keys/k.bin?v=1");
+
+  const lines = relayRewritten.text.split("\n");
+  const seg0Url = new URL(lines[3], "https://worker.test");
+  const seg0Resolved = resolvePlaybackRelayRequest(
+    seg0Url.pathname.replace(/^\/alpha/, ""),
+    seg0Url,
+  );
+  assert.equal(seg0Resolved?.targetUrl?.toString(), "https://cdn.example/hls/seg0.ts?sig=a");
+  const seg1Url = new URL(lines[5], "https://worker.test");
+  const seg1Resolved = resolvePlaybackRelayRequest(
+    seg1Url.pathname.replace(/^\/alpha/, ""),
+    seg1Url,
+  );
+  assert.equal(seg1Resolved?.targetUrl?.toString(), "https://cdn2.example/seg1.ts?sig=b");
+
+  // 已带 /~<origin>/ 的 .m3u8 中继清单：普通相对路径保持不变，越界 ../ 改写回 /~<origin>/
+  const encodedOrigin = new URL(
+    buildPlaybackRelayProxyUrl(
+      "https://worker.test/alpha/Videos/1/master.m3u8",
+      "alpha",
+      "",
+      new URL("https://cdn.example/dir/master.m3u8"),
+      { entryMode: "kv_route" },
+    ),
+  );
+  const rawRelayM3u8Path = encodedOrigin.pathname.replace(/^\/alpha/, "");
+  const relayPathRewritten = rewriteM3u8PlaylistText(
+    "#EXTM3U\n#EXTINF:6,\nseg0.ts\n#EXTINF:6,\n../../escape.ts\n",
+    buildM3u8RewriteOptions({
+      responseBaseUrl: new URL("https://cdn.example/dir/master.m3u8"),
+      requestUrl: encodedOrigin,
+      rawRequestUrl: encodedOrigin,
+      rawProxyPath: rawRelayM3u8Path,
+      nodeName: "alpha",
+      nodeKey: "",
+      entryMode: "kv_route",
+      isPlaybackRelay: true,
+    }),
+  );
+  assert.equal(relayPathRewritten.changed, true);
+  assert.ok(relayPathRewritten.text.includes("\nseg0.ts\n"));
+  const escapeLine = relayPathRewritten.text.trim().split("\n").pop();
+  const escapeUrl = new URL(escapeLine, "https://worker.test");
+  const escapeResolved = resolvePlaybackRelayRequest(
+    escapeUrl.pathname.replace(/^\/alpha/, ""),
+    escapeUrl,
+  );
+  assert.equal(escapeResolved?.targetUrl?.toString(), "https://cdn.example/escape.ts");
+});
+
+test("buildSuccessResponse skips caching M3U8 while rewriting per linkVariant and marking MPEGURL no-store", async () => {
+  const rawPlaylist = "#EXTM3U\n#EXTINF:6,\n/Videos/1/hls1/main/0.ts\n";
+  const cacheStore = new Map();
+  const cache = {
+    async put(req, res) {
+      cacheStore.set(req.url, {
+        body: await res.text(),
+        headers: [...res.headers.entries()],
+        status: res.status,
+        statusText: res.statusText,
+      });
+    },
+    async match(req) {
+      const entry = cacheStore.get(req.url);
+      if (!entry) return null;
+      return new Response(entry.body, {
+        status: entry.status,
+        statusText: entry.statusText,
+        headers: entry.headers,
+      });
+    },
+  };
+  const waitUntilTasks = [];
+  const baseUrl = new URL("https://worker.test/alpha/__proxy-a/Videos/1/master.m3u8");
+  const node = { target: "https://origin.test" };
+  const makeExecution = (url, linkVariant) => ({
+    request: new Request(url),
+    requestMethod: "GET",
+    rawRequestUrl: url,
+    requestUrl: url,
+    rawProxyPath: "/Videos/1/master.m3u8",
+    proxyPath: "/Videos/1/master.m3u8",
+    node,
+    nodeName: "alpha",
+    nodeKey: "",
+    entryMode: "kv_route",
+    linkVariant,
+    dynamicCors: {},
+    finalOrigin: "*",
+    enableH3: false,
+    forceH1: false,
+    imageCacheMaxAge: 86400,
+    effectivePlaybackInfoMode: "passthrough",
+    forceWorkerProxy: false,
+    requestTraits: {
+      isManifest: true,
+      isMetadataCacheable: true,
+      prewarmCacheTtl: 120,
+    },
+    metadataCacheKey: new Request("https://worker.test/_metadata/alpha/Videos/1/master.m3u8"),
+    metadataCache: cache,
+    ctx: { waitUntil: (promise) => waitUntilTasks.push(promise) },
+  });
+
+  await withWorkerGlobals({ caches: { default: cache } }, async () => {
+    const missResp = await proxyService.buildSuccessResponse(
+      makeExecution(baseUrl, "proxy_a"),
+      null,
+      {
+        response: new Response(rawPlaylist, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/vnd.apple.mpegurl",
+            "Content-Length": String(rawPlaylist.length),
+            ETag: '"raw-etag"',
+          },
+        }),
+        activeTargetBase: new URL("https://origin.test"),
+        finalUrl: new URL("https://origin.test/Videos/1/master.m3u8"),
+        proxiedExternalRedirect: false,
+      },
+    );
+    await Promise.all(waitUntilTasks);
+    assert.equal(missResp.headers.get("Cache-Control"), "no-store");
+    assert.equal(missResp.headers.get("Content-Length"), null);
+    assert.equal(missResp.headers.get("ETag"), null);
+    assert.equal(
+      await missResp.text(),
+      "#EXTM3U\n#EXTINF:6,\n/alpha/__proxy-a/Videos/1/hls1/main/0.ts\n",
+    );
+    assert.equal(cacheStore.size, 0, ".m3u8 must never be stored in caches.default");
+
+    const mainUrl = new URL("https://worker.test/alpha/Videos/1/master.m3u8");
+    const mainResp = await proxyService.buildSuccessResponse(makeExecution(mainUrl, "main"), null, {
+      response: new Response(rawPlaylist, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.apple.mpegurl",
+          "Content-Length": String(rawPlaylist.length),
+          ETag: '"raw-etag"',
+        },
+      }),
+      activeTargetBase: new URL("https://origin.test"),
+      finalUrl: new URL("https://origin.test/Videos/1/master.m3u8"),
+      proxiedExternalRedirect: false,
+    });
+    await Promise.all(waitUntilTasks);
+    assert.equal(mainResp.headers.get("Cache-Control"), "no-store");
+    assert.equal(mainResp.headers.get("Content-Length"), null);
+    assert.equal(mainResp.headers.get("ETag"), null);
+    assert.equal(await mainResp.text(), "#EXTM3U\n#EXTINF:6,\n/alpha/Videos/1/hls1/main/0.ts\n");
+    assert.equal(cacheStore.size, 0);
+  });
+
+  const nonExtHeaders = proxyService.buildProxyResponseHeaders(
+    new Response("#EXTM3U\n", {
+      status: 200,
+      headers: { "Content-Type": "application/x-mpegurl" },
+    }),
+    new Request("https://worker.test/alpha/playlist?format=hls"),
+    {},
+    "*",
+    { isManifest: false },
+  );
+  assert.equal(nonExtHeaders.get("Cache-Control"), "no-store");
+
+  const skipRewriteHeaders = new Headers({ "Content-Length": "4" });
+  const skipResult = await maybeRewriteM3u8Response(
+    {
+      requestMethod: "GET",
+      requestTraits: { isManifest: true },
+      nodeName: "alpha",
+      nodeKey: "",
+      entryMode: "kv_route",
+    },
+    new Response("#EXTM3U\n", {
+      status: 200,
+      headers: { "Content-Encoding": "gzip", "Content-Type": "application/vnd.apple.mpegurl" },
+    }),
+    skipRewriteHeaders,
+    buildM3u8RewriteOptions({ targetBases: [new URL("https://origin.test")] }),
+  );
+  assert.equal(skipResult.rewritten, false);
+  assert.equal(skipRewriteHeaders.get("Content-Length"), "4");
+});
+
+test("HLS/DASH segments never enter Worker cache, are excluded from prewarm, and force Cache-Control no-store", async () => {
+  const segmentHeaders = proxyService.buildProxyResponseHeaders(
+    new Response("ts-bytes", {
+      status: 200,
+      headers: {
+        "Content-Type": "video/mp2t",
+        "Cache-Control": "public, max-age=86400",
+      },
+    }),
+    new Request("https://worker.test/alpha/Videos/1/hls1/main/0.ts"),
+    {},
+    "*",
+    { isSegment: true },
+  );
+  assert.equal(segmentHeaders.get("Cache-Control"), "no-store");
+
+  const { cache, stored } = createTrackedEdgeCache();
+  await withWorkerGlobals({ caches: { default: cache } }, async () => {
+    const segResp = buildTrackedCacheResponse();
+    assert.equal(
+      await proxyService.storeMetadataCache(
+        new Request("https://worker.test/_metadata/Videos/1/hls1/main/0.ts"),
+        segResp.response,
+        { isSegment: true },
+        { sourceUrl: new URL("https://origin.test/Videos/1/hls1/main/0.ts") },
+      ),
+      false,
+    );
+    await metadataCacheTestTick();
+    assert.equal(segResp.wasCancelled(), true);
+    assert.deepEqual(stored, []);
+  });
+
+  for (const heavyPath of [
+    "/Videos/1/hls1/main/0.ts",
+    "/Videos/1/hls1/main/0.m4s",
+    "/Videos/1/hls1/main/0.fmp4",
+    "/Videos/1/dash/video_0.cmfv",
+    "/Videos/1/dash/audio_0.cmfa",
+    "/Videos/1/hls1/main/0.aac",
+    "/Videos/1/dash/audio_0.ec3",
+  ]) {
+    assert.equal(isHeavyVideoBytePath(heavyPath), true, heavyPath);
   }
 });

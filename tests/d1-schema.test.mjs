@@ -284,12 +284,12 @@ test("repeated current-schema initialization is idempotent", async () => {
 
 test("runtime config persistence is KV-only", async () => {
   const kv = createKv();
-  await kv.put(kernel.CONFIG_KEY, JSON.stringify({ rateLimitRpm: 12 }));
+  await kv.put(kernel.CONFIG_KEY, JSON.stringify({ pingCacheMinutes: 12 }));
   const env = { ENI_KV: kv };
 
-  const saved = await kernel.persistRuntimeConfig({ rateLimitRpm: 20 }, { env, kv });
-  assert.equal(saved.rateLimitRpm, 20);
-  assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).rateLimitRpm, 20);
+  const saved = await kernel.persistRuntimeConfig({ pingCacheMinutes: 20 }, { env, kv });
+  assert.equal(saved.pingCacheMinutes, 20);
+  assert.equal((await kv.get(kernel.CONFIG_KEY, { type: "json" })).pingCacheMinutes, 20);
 });
 
 test("a true affinity conflict fails before schema writes", async () => {
@@ -1592,10 +1592,26 @@ test("LIKE log search rejects patterns above the D1 byte limit", async () => {
 
 test("current schema initializes against the workerd D1 API", { timeout: 30_000 }, async () => {
   const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
-    compatibilityDate: "2026-03-13",
-    d1Databases: ["DB"],
+    workers: [
+      {
+        config: {
+          name: "cf-emby-proxy-ui-d1-test",
+          compatibilityDate: "2026-03-13",
+          manifest: {
+            mainModule: "worker.js",
+            modules: {
+              "worker.js": {
+                type: "esm",
+                contents: "export default { fetch() { return new Response('ok'); } }",
+              },
+            },
+          },
+          env: {
+            DB: { type: "d1", id: "DB" },
+          },
+        },
+      },
+    ],
   });
   try {
     const db = await miniflare.getD1Database("DB");

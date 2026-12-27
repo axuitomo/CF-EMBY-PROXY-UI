@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-V20.6-2563eb">
+  <img alt="version" src="https://img.shields.io/badge/version-V20.7-2563eb">
   <img alt="platform" src="https://img.shields.io/badge/platform-Cloudflare%20Workers-orange">
   <img alt="storage" src="https://img.shields.io/badge/storage-KV%20%2B%20D1-green">
   <img alt="ui" src="https://img.shields.io/badge/panel-SaaS%20UI-purple">
@@ -17,7 +17,7 @@ CF-EMBY-PROXY-UI 用一台 Cloudflare Worker 给多台 Emby / Jellyfin 服务器
 - 配置与节点存在 KV（`ENI_KV`），日志与统计存在 D1（`DB`，可选）
 - 大视频流尽量不经过 Worker 内存，交给 Cloudflare 数据面转发
 
-> 当前 **V20.6** 加固了 Range 请求与 HLS/DASH 分片处理：跨源 `30x` 跳转跟随会剥离原源站 `If-Range` 并保留 `Range`（`playbackRelay` 首跳保留 `If-Range`）；`/hls*` 与 `/dash` 下的 `.mp4` / `.fmp4` / `.cmfv` / `.cmfa` 分片统一归类为 `segment`，`static=true` / `download=true` 判定改为大小写不敏感；CORS `Access-Control-Expose-Headers` 补充暴露 `Accept-Ranges` 与 `ETag`；无鉴权直连 Range 的 `HEAD` 探测剥离 `Range` / `If-Range`、仅负缓存 `200`/`204`/`206`、遵守 `Cache-Control` / `Expires` TTL 且不再做跨请求共享；二进制媒体 `Range` 请求强制 `Accept-Encoding: identity`。逐条变更见 [CHANGELOG.md](./CHANGELOG.md)。
+> 当前 **V20.7** 新增 `m3u8` 播放列表与 `MediaStreams[].DeliveryUrl` 代理改写，`.m3u8` 与分片统一改为不入 Worker 缓存、不预热（仅保留白名单 `.mpd`），并为 LL-HLS 刷新请求放宽空闲超时至 `30s`；下线内置「安全防护」设置（IP/地域防火墙与单 IP 限流）；同步调整 CORS 白名单回显、重定向鉴权与预签名 URL 剥离、WebSocket/协议头语义，并升级 `.nvmrc`（`26.15.1`）、`wrangler`、`miniflare@5`、`vite` 及 GitHub Actions `v7`。逐条变更见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ![CF-EMBY-PROXY-UI 管理后台截图](https://web.axuitomo.qzz.io/api/p/img/github/PixPin_2026-08-03_14-00-35.png?download=true&sign=TltPfTfUurzkQ5FsY4rpQ1Wd%2Bwu1Oji3rC%2FVo2NbV%2BM%3D%3A0)
 
@@ -70,15 +70,15 @@ CF-EMBY-PROXY-UI 用一台 Cloudflare Worker 给多台 Emby / Jellyfin 服务器
 
 ### 媒体场景优化
 
-- 海报、封面、字幕、白名单播放列表做轻量边缘缓存与预热，视频主字节流保持薄透传
-- 缓存键会清洗 Token、设备号、播放会话等噪声参数，提升跨用户命中率；转码 `m3u8` 不入缓存
+- 海报、封面、字幕、白名单 `.mpd` 播放列表做轻量边缘缓存与预热；`.m3u8`、HLS/DASH 分片与视频主字节流一律不入 Worker 缓存、不预热（统一保持薄透传与 `no-store`）
+- 图片缓存键按 token 归一化提升同用户跨设备命中；白名单 `.mpd` 播放列表按完整身份与会话参数分区（不直接暴露在缓存键 URL 中），避免串用 `PlaySessionId` / `DeviceId`
 - 受管流的空闲超时只统计「等上游读」，客户端暂停或慢链路不会误杀上游连接
 - 非 `GET/HEAD` 请求只有 `Content-Length` 明确且不超过 256 KiB 才缓冲重试，其余保持流式转发
 
 ### 安全与可观测性
 
 - JWT 登录；绑定 D1 时按 IP 统计密码错误，连续 5 次锁定 15 分钟
-- 国家/地区白名单或黑名单、IP 黑名单、单 IP 每分钟限速、CORS 白名单
+- CORS 白名单（地区/IP 防护与限速建议直接用 Cloudflare 边缘 WAF / Rate Limiting）
 - 敏感操作需要 `X-Admin-Confirm` 确认头；`ADMIN_PATH` 可自定义，降低固定路径扫描命中率
 - 日志写入 D1、按保留天数定时清理、Telegram 日报与阈值告警
 
@@ -91,7 +91,7 @@ CF-EMBY-PROXY-UI 用一台 Cloudflare Worker 给多台 Emby / Jellyfin 服务器
 | 路由模式 | 透明反代、同源 30x 继续代理、源站直连节点                                 |
 | 主视频流 | 节点级 `mainVideoStreamMode`：直连 / 代理 / 跟随全局                      |
 | 缓存     | 静态资源与字幕边缘缓存、视频透传、元数据轻量预热                          |
-| 安全     | Geo 白名单/黑名单、IP 黑名单、单 IP 限速、真实客户端 IP 透传模式          |
+| 安全     | 真实客户端 IP 透传模式、CORS 白名单、后台登录失败锁定                     |
 | 兼容补丁 | `Authorization` / `X-Emby-Authorization` / `X-MediaBrowser-Authorization` |
 | 协议优化 | `compat` / `balanced` / `aggressive` 档位、403 重试与协议回退             |
 | 日志监控 | D1 请求日志、签名预览与预算整理、Telegram 日报                            |
@@ -141,9 +141,9 @@ CF-EMBY-PROXY-UI 用一台 Cloudflare Worker 给多台 Emby / Jellyfin 服务器
 - **节点管理**：搜索节点、导入/导出配置、单节点或全局 GET 健康探测
 - **日志记录**：按日期范围查询请求记录、初始化 DB、手动清理
 - **DNS 编辑**：站点级草稿编辑、推荐优选域名、CNAME 历史回填、实用链接
-- **设置页**：系统 UI、DNS 设置、代理与网络、静态资源策略、安全防护、日志设置、监控告警、账号设置、备份与恢复
+- **设置页**：系统 UI、DNS 设置、代理与网络、静态资源策略、日志设置、监控告警、账号设置、备份与恢复
 
-默认进入新手模式，只隐藏「代理与网络」和「安全防护」两栏；切到高手模式才会展开这两栏和更细的调优字段。每个分区有哪些开关、字段取值上限、备份与恢复口径，见 [`docs/panel.md`](./docs/panel.md)。
+默认进入新手模式，只隐藏「代理与网络」栏；切到高手模式才会展开这一栏和更细的调优字段。每个分区有哪些开关、字段取值上限、备份与恢复口径，见 [`docs/panel.md`](./docs/panel.md)。
 
 ## 文档导航
 
@@ -162,7 +162,7 @@ CF-EMBY-PROXY-UI 用一台 Cloudflare Worker 给多台 Emby / Jellyfin 服务器
 
 ## 常见问题
 
-**报 403 / Access Denied？** 依次检查：节点路径是否写错、节点设了密钥但 URL 没带密钥、`ENI_KV` 是否绑定（未绑定管理 API 返回 `503 KV_NOT_CONFIGURED`、节点路由 404）、是否命中地区或 IP 防火墙、是否触发单 IP 限速。
+**报 403 / Access Denied？** 依次检查：节点路径是否写错、节点设了密钥但 URL 没带密钥、`ENI_KV` 是否绑定（未绑定管理 API 返回 `503 KV_NOT_CONFIGURED`、节点路由 404）、Cloudflare WAF / 安全规则是否拦截。
 
 **登录后台失败？** 检查 `JWT_SECRET` 是否配置、`ADMIN_PASS` 是否正确、首次部署是否完成初始化；绑定 D1 时同一 IP 连续输错 5 次会被锁 15 分钟。
 

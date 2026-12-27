@@ -456,6 +456,82 @@ export function buildPlaybackRelayProxyUrl(requestUrl, name, key, targetUrl, opt
   return relayUrl;
 }
 
+export function buildPlaybackRelayPathTargetUri(proxyPrefix = "", resolvedUrl) {
+  const normalizedPrefix = proxyPrefix === "/" ? "" : String(proxyPrefix || "");
+  return `${normalizedPrefix}/${PLAYBACK_RELAY_SEGMENT}/~${encodeBase64UrlUtf8(resolvedUrl.origin)}${resolvedUrl.pathname}${resolvedUrl.search}${resolvedUrl.hash}`;
+}
+
+export function buildM3u8RewriteOptions(options = {}) {
+  const targetBases = (Array.isArray(options.targetBases) ? options.targetBases : [])
+    .map((value) => {
+      if (value instanceof URL) return value;
+      const text = String(value || "").trim();
+      if (!text) return null;
+      try {
+        return new URL(text);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  const requestUrl =
+    options.requestUrl instanceof URL
+      ? options.requestUrl
+      : options.requestUrl
+        ? new URL(String(options.requestUrl))
+        : null;
+  const rawRequestUrl =
+    options.rawRequestUrl instanceof URL
+      ? options.rawRequestUrl
+      : options.rawRequestUrl
+        ? new URL(String(options.rawRequestUrl))
+        : requestUrl;
+  const isPlaybackRelay = options.isPlaybackRelay === true;
+  const proxyPrefix = buildProxyPrefix(options.nodeName, options.nodeKey, {
+    linkVariant: options.linkVariant,
+    entryMode: options.entryMode,
+  });
+  const normalizedPrefix = proxyPrefix === "/" ? "" : proxyPrefix;
+  const relayPathTargetMatch = isPlaybackRelay
+    ? /^\/__playback-relay\/~([^/]+)(?:\/|$)/i.exec(String(options.rawProxyPath || ""))
+    : null;
+  return {
+    responseBaseUrl: options.responseBaseUrl || targetBases[0] || null,
+    rawRequestUrl,
+    proxyPrefix: normalizedPrefix,
+    expectedRelayPrefix: relayPathTargetMatch
+      ? `${normalizedPrefix}/${PLAYBACK_RELAY_SEGMENT}/~${relayPathTargetMatch[1]}/`
+      : "",
+    isPlaybackRelay,
+    relayExternalAbsoluteUrls: isPlaybackRelay || options.relayExternalAbsoluteUrls === true,
+    buildRelayUrl(resolvedUrl) {
+      const relayUrl = buildPlaybackRelayProxyUrl(
+        requestUrl || rawRequestUrl || "https://playback-relay.local/",
+        options.nodeName,
+        options.nodeKey,
+        resolvedUrl,
+        {
+          linkVariant: options.linkVariant,
+          entryMode: options.entryMode,
+        },
+      );
+      return `${relayUrl.pathname}${relayUrl.search}${relayUrl.hash}`;
+    },
+    buildRelayPathTargetUri(resolvedUrl) {
+      return buildPlaybackRelayPathTargetUri(normalizedPrefix, resolvedUrl);
+    },
+    resolveProxyPath(resolvedUrl) {
+      for (const base of targetBases) {
+        const matched = resolveProxyRelativePathFromUpstreamUrl(resolvedUrl, base, {
+          allowLegacyRootFallback: true,
+        });
+        if (matched.resolvedUrl && matched.proxyPath) return matched.proxyPath;
+      }
+      return null;
+    },
+  };
+}
+
 export function stripPlaybackInfoClientVisibleProxyRoot(
   proxyPath = "",
   name = "",
